@@ -144,6 +144,7 @@ impl RuntimeGuard {
         })
     }
 
+    #[allow(deprecated)]
     fn restore(&mut self) {
         if !self.active {
             return;

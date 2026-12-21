@@ -712,6 +712,7 @@ mod tests {
 
     /// Tar (sem gzip) com um único arquivo regular e caminho cru, sem as
     /// validações do crate `tar` — para testar caminhos maliciosos.
+    #[allow(dead_code)]
     fn raw_tar_entry(name: &str, data: &[u8]) -> Vec<u8> {
         let mut header = [0u8; 512];
         header[..name.len()].copy_from_slice(name.as_bytes());

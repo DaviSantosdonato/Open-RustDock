@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use rd_core::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::container::MountSpec;
+
 
 /// Mount já resolvido para o runtime (o volume nomeado já virou caminho no host).
 #[derive(Clone, Debug, Serialize, Deserialize)]

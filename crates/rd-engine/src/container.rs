@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -746,7 +746,7 @@ impl Engine {
 
     /// Manda um sinal (padrão SIGKILL) para o processo principal do contêiner.
     pub fn kill_container(&self, key: &str, signal: Option<&str>) -> Result<()> {
-        let mut rec = self.get_container(key)?;
+        let rec = self.get_container(key)?;
         if rec.state.status != Status::Running {
             return Err(Error::other(format!("o contêiner {} não está em execução", rec.config.name)));
         }
@@ -941,7 +941,6 @@ impl Engine {
                         let _ = f.seek(SeekFrom::Start(offset));
                         let mut chunk = Vec::new();
                         let _ = f.read_to_end(&mut chunk);
-                        offset += chunk.len() as u64;
                         partial.push_str(&String::from_utf8_lossy(&chunk).replace("\r\n", "\n"));
                         while let Some(pos) = partial.find('\n') {
                             let line = partial[..pos].to_string();

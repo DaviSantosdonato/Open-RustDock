@@ -779,6 +779,7 @@ impl<'a> StageBuilder<'a> {
         }
     }
 
+    #[allow(deprecated)]
     fn insert_file_at(&mut self, container_abs: &str, src: &Path, src_meta: &fs::Metadata) -> Result<()> {
         let cleaned = clean_container_path(container_abs)
             .ok_or_else(|| Error::other(format!("destino inválido: {container_abs}")))?;
