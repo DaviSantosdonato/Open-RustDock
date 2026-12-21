@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="pt-BR" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Open RustDock</title>
+  <link rel="icon" href="/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <img src="/logo.svg" alt="Logo do Open RustDock" width="44" height="44">
+        <div class="brand-text">
+          <strong>Open RustDock</strong>
+          <span>contêineres em Rust</span>
+        </div>
+      </div>
+
+      <nav class="nav" aria-label="Seções do painel">
+        <button type="button" class="nav-item is-active" data-view="overview">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="4.5" rx="1.5"/><rect x="13" y="10.5" width="7" height="9.5" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/></svg>
+          <span>Visão geral</span>
+        </button>
+        <button type="button" class="nav-item" data-view="containers">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 7v10l8 4 8-4V7l-8-4Zm0 0v18M4 7l8 4 8-4"/></svg>
+          <span>Contêineres</span>
+          <em class="nav-count" id="count-containers">0</em>
+        </button>
+        <button type="button" class="nav-item" data-view="images">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 4 8l8 4 8-4-8-4ZM4 12l8 4 8-4M4 16l8 4 8-4"/></svg>
+          <span>Imagens</span>
+          <em class="nav-count" id="count-images">0</em>
+        </button>
+        <button type="button" class="nav-item" data-view="volumes">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4" width="14" height="16" rx="2"/><path d="M5 9h14M10 4v5"/></svg>
+          <span>Volumes</span>
+          <em class="nav-count" id="count-volumes">0</em>
+        </button>
+        <button type="button" class="nav-item" data-view="networks">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c3.5 3.5 3.5 13.5 0 17M12 3.5c-3.5 3.5-3.5 13.5 0 17"/></svg>
+          <span>Redes</span>
+          <em class="nav-count" id="count-networks">0</em>
+        </button>
+      </nav>
+
+      <div class="side-foot">
+        <div class="side-foot-row">
+          <span class="micro-label">Motor</span>
+          <span class="pill" id="engine-pill">…</span>
+        </div>
+        <p class="side-note" id="side-version">—</p>
+        <p class="side-note">Os dados ficam só neste computador.</p>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-title">
+          <h1 id="view-title">Visão geral</h1>
+          <p id="view-sub" class="muted">Carregando o estado do armazenamento…</p>
+        </div>
+        <div class="top-actions">
+          <span class="live" id="conn"><i></i><span id="conn-text">conectando</span></span>
+          <button type="button" class="btn ghost" id="refresh" title="Atualizar agora">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.35-5.65M20 4v4h-4"/></svg>
+            <span>Atualizar</span>
+          </button>
+          <button type="button" class="btn ghost icon-only" id="theme" title="Alternar tema claro/escuro" aria-label="Alternar tema">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.2 5.2l1.6 1.6M17.2 17.2l1.6 1.6M5.2 18.8l1.6-1.6M17.2 6.8l1.6-1.6"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+      <section id="view" class="view" aria-live="polite"></section>
+    </main>
+  </div>
+
+  <div id="modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-card">
+      <header class="modal-head">
+        <div>
+          <span class="micro-label">Logs</span>
+          <h2 id="modal-title">—</h2>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn ghost" id="modal-reload">Recarregar</button>
+          <button type="button" class="btn ghost icon-only" id="modal-close" aria-label="Fechar">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+      </header>
+      <pre id="modal-body" class="logs"></pre>
+      <footer class="modal-foot">
+        <span class="muted" id="modal-hint">Mostrando as últimas 400 linhas (saída padrão e de erro juntas).</span>
+      </footer>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

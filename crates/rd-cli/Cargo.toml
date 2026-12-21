@@ -1,0 +1,32 @@
+[package]
+name = "rd-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Open RustDock — linha de comando e painel"
+
+[[bin]]
+name = "rustdock"
+path = "src/main.rs"
+
+[dependencies]
+rd-core = { path = "../rd-core" }
+rd-engine = { path = "../rd-engine" }
+anyhow.workspace = true
+chrono.workspace = true
+clap.workspace = true
+indicatif.workspace = true
+libc.workspace = true
+rand.workspace = true
+rpassword.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tiny_http.workspace = true
+reqwest.workspace = true
+hex.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

@@ -1,0 +1,23 @@
+//! Motor do Open RustDock: runtime de contêineres Linux (namespaces, cgroups,
+//! rede bridge própria via netlink, pty), builder de Dockerfile, imagens,
+//! registro, volumes e redes.
+//!
+//! O `rd-core` cuida do formato OCI, do store de blobs e do cliente de
+//! registro; este crate traz o comportamento de "motor" por cima.
+
+pub mod build;
+pub mod container;
+pub mod engine;
+pub mod network;
+pub mod runtime;
+pub mod util;
+pub mod volume;
+
+#[cfg(target_os = "linux")]
+pub mod netlink;
+
+pub use container::{
+    exit_code_of, ContainerConfig, ContainerRecord, ContainerState, CreateOptions, MountSpec,
+    PortSpec, Status,
+};
+pub use engine::{create_options_from_image, state_view, Engine, PullPolicy, ResolvedImage};

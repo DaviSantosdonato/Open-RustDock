@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Open RustDock">
+  <title>Open RustDock</title>
+  <rect width="512" height="512" rx="112" fill="#f9f8f4"/>
+  <g fill="none" stroke="#1b1f27" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="256" cy="118" r="30" stroke-width="22"/>
+    <path d="M256 150 V 404" stroke-width="30"/>
+    <path d="M176 190 H 336" stroke-width="28"/>
+    <path d="M124 300 C 124 366 176 414 256 414 C 336 414 388 366 388 300" stroke-width="34"/>
+    <path d="M124 300 L 100 270" stroke-width="34"/>
+    <path d="M388 300 L 412 270" stroke-width="34"/>
+  </g>
+  <rect x="210" y="288" width="92" height="74" rx="14" fill="#00e5ff"/>
+  <g fill="#1b1f27">
+    <rect x="232" y="304" width="9" height="42" rx="4.5"/>
+    <rect x="251.5" y="304" width="9" height="42" rx="4.5"/>
+    <rect x="271" y="304" width="9" height="42" rx="4.5"/>
+  </g>
+</svg>
