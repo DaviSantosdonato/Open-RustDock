@@ -321,6 +321,7 @@ fn download_and_verify(
 }
 
 /// Usado pelos testes: o mesmo cálculo do `sha256sum`.
+#[allow(dead_code)]
 pub fn sha256_file(path: &Path) -> Result<String> {
     let mut f = fs::File::open(path).with_context(|| format!("abrir {}", path.display()))?;
     let mut hasher = Sha256::new();
