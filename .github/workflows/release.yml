@@ -17,11 +17,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Baixar o codigo do repositorio
+        shell: bash
         run: |
-          git init
-          git remote add origin https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/OpenWorld-lab/Open-RustDock.git
-          git fetch --depth 1 origin ${{ github.ref }}
-          git checkout FETCH_HEAD
+          curl -sL https://github.com/OpenWorld-lab/Open-RustDock/archive/refs/heads/main.tar.gz -o source.tar.gz
+          tar xzf source.tar.gz --strip-components=1
+          rm -f source.tar.gz
 
       - name: Instalar Rust
         uses: actions-rust-lang/setup-rust-toolchain@v1
@@ -55,11 +55,11 @@ jobs:
       desktop_size: ${{ steps.hash-desktop.outputs.size }}
     steps:
       - name: Baixar o codigo do repositorio
+        shell: pwsh
         run: |
-          git init
-          git remote add origin https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/OpenWorld-lab/Open-RustDock.git
-          git fetch --depth 1 origin ${{ github.ref }}
-          git checkout FETCH_HEAD
+          Invoke-WebRequest -Uri "https://github.com/OpenWorld-lab/Open-RustDock/archive/refs/heads/main.tar.gz" -OutFile "source.tar.gz"
+          tar -xzf source.tar.gz --strip-components=1
+          Remove-Item source.tar.gz
 
       - name: Instalar Rust
         uses: actions-rust-lang/setup-rust-toolchain@v1
@@ -111,11 +111,11 @@ jobs:
       desktop_size: ${{ steps.hash-desktop.outputs.size }}
     steps:
       - name: Baixar o codigo do repositorio
+        shell: bash
         run: |
-          git init
-          git remote add origin https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/OpenWorld-lab/Open-RustDock.git
-          git fetch --depth 1 origin ${{ github.ref }}
-          git checkout FETCH_HEAD
+          curl -sL https://github.com/OpenWorld-lab/Open-RustDock/archive/refs/heads/main.tar.gz -o source.tar.gz
+          tar xzf source.tar.gz --strip-components=1
+          rm -f source.tar.gz
 
       - name: Instalar Rust
         uses: actions-rust-lang/setup-rust-toolchain@v1
@@ -161,11 +161,11 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v') || github.event.repository.default_branch == 'main'
     steps:
       - name: Baixar o codigo do repositorio
+        shell: bash
         run: |
-          git init
-          git remote add origin https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/OpenWorld-lab/Open-RustDock.git
-          git fetch --depth 1 origin ${{ github.ref }}
-          git checkout FETCH_HEAD
+          curl -sL https://github.com/OpenWorld-lab/Open-RustDock/archive/refs/heads/main.tar.gz -o source.tar.gz
+          tar xzf source.tar.gz --strip-components=1
+          rm -f source.tar.gz
 
       - name: Baixar todos os artifacts
         uses: actions/download-artifact@v4
@@ -178,7 +178,7 @@ jobs:
         run: |
           tag=${GITHUB_REF#refs/tags/}
           if [ -z "$tag" ]; then tag="v1.0.0"; fi
-          commit=$(git rev-parse --short HEAD)
+          commit="${GITHUB_SHA:0:7}"
           echo "tag=$tag" >> $GITHUB_OUTPUT
           echo "commit=$commit" >> $GITHUB_OUTPUT
 

@@ -15,11 +15,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Baixar o codigo do repositorio
+        shell: bash
         run: |
-          git init
-          git remote add origin https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/OpenWorld-lab/Open-RustDock.git
-          git fetch --depth 1 origin ${{ github.ref }}
-          git checkout FETCH_HEAD
+          curl -sL https://github.com/OpenWorld-lab/Open-RustDock/archive/refs/heads/main.tar.gz -o source.tar.gz
+          tar xzf source.tar.gz --strip-components=1
+          rm -f source.tar.gz
 
       - name: Instalar Rust
         uses: actions-rust-lang/setup-rust-toolchain@v1
