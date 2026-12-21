@@ -1,0 +1,204 @@
+name: release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  quality:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - name: cargo check --locked --workspace --tests
+        run: cargo check --locked --workspace --tests
+
+      - name: cargo test --locked --workspace
+        run: cargo test --locked --workspace
+
+      - name: cargo build --locked --release -p rd-cli -p rd-desktop
+        run: cargo build --locked --release -p rd-cli -p rd-desktop
+
+      - name: self-test
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            .\target\release\rustdock.exe self-test
+          else
+            ./target/release/rustdock self-test
+          fi
+
+  build-windows:
+    needs: quality
+    runs-on: windows-latest
+    outputs:
+      cli_hash: ${{ steps.hash-cli.outputs.sha256 }}
+      cli_size: ${{ steps.hash-cli.outputs.size }}
+      desktop_hash: ${{ steps.hash-desktop.outputs.sha256 }}
+      desktop_size: ${{ steps.hash-desktop.outputs.size }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - name: Build release (Windows)
+        run: cargo build --locked --release -p rd-cli -p rd-desktop
+
+      - name: Calcular SHA-256 do rustdock.exe
+        id: hash-cli
+        shell: pwsh
+        run: |
+          $p = "target/release/rustdock.exe"
+          $h = (Get-FileHash -Path $p -Algorithm SHA256).Hash.ToLower()
+          $s = (Get-Item $p).Length
+          echo "sha256=$h" >> $env:GITHUB_OUTPUT
+          echo "size=$s" >> $env:GITHUB_OUTPUT
+
+      - name: Calcular SHA-256 do rustdock-desktop.exe
+        id: hash-desktop
+        shell: pwsh
+        run: |
+          $p = "target/release/rustdock-desktop.exe"
+          $h = (Get-FileHash -Path $p -Algorithm SHA256).Hash.ToLower()
+          $s = (Get-Item $p).Length
+          echo "sha256=$h" >> $env:GITHUB_OUTPUT
+          echo "size=$s" >> $env:GITHUB_OUTPUT
+
+      - name: Upload rustdock.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustdock-exe
+          path: target/release/rustdock.exe
+
+      - name: Upload rustdock-desktop.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustdock-desktop-exe
+          path: target/release/rustdock-desktop.exe
+
+  build-linux:
+    needs: quality
+    runs-on: ubuntu-latest
+    outputs:
+      cli_hash: ${{ steps.hash-cli.outputs.sha256 }}
+      cli_size: ${{ steps.hash-cli.outputs.size }}
+      desktop_hash: ${{ steps.hash-desktop.outputs.sha256 }}
+      desktop_size: ${{ steps.hash-desktop.outputs.size }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - name: Build release (Linux)
+        run: cargo build --locked --release -p rd-cli -p rd-desktop
+
+      - name: Calcular SHA-256 do rustdock
+        id: hash-cli
+        run: |
+          p="target/release/rustdock"
+          h=$(sha256sum "$p" | cut -d' ' -f1)
+          s=$(stat -c%s "$p")
+          echo "sha256=$h" >> $GITHUB_OUTPUT
+          echo "size=$s" >> $GITHUB_OUTPUT
+
+      - name: Calcular SHA-256 do rustdock-desktop
+        id: hash-desktop
+        run: |
+          p="target/release/rustdock-desktop"
+          h=$(sha256sum "$p" | cut -d' ' -f1)
+          s=$(stat -c%s "$p")
+          echo "sha256=$h" >> $GITHUB_OUTPUT
+          echo "size=$s" >> $GITHUB_OUTPUT
+
+      - name: Upload rustdock-linux-x86_64
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustdock-linux
+          path: target/release/rustdock
+
+      - name: Upload rustdock-desktop-linux-x86_64
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustdock-desktop-linux
+          path: target/release/rustdock-desktop
+
+  release:
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v') || github.event.repository.default_branch == 'main'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Baixar todos os artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Determinar versão e commit
+        id: meta
+        run: |
+          tag=${GITHUB_REF#refs/tags/}
+          if [ -z "$tag" ]; then tag="v1.0.0"; fi
+          commit=$(git rev-parse --short HEAD)
+          echo "tag=$tag" >> $GITHUB_OUTPUT
+          echo "commit=$commit" >> $GITHUB_OUTPUT
+
+      - name: Gerar build.json
+        id: buildjson
+        run: |
+          cat > build.json <<EOF
+          {
+            "version": "${{ steps.meta.outputs.tag }}",
+            "commit": "${{ steps.meta.outputs.commit }}",
+            "artifacts": {
+              "rustdock.exe": {"sha256": "${{ needs.build-windows.outputs.cli_hash }}", "size": ${{ needs.build-windows.outputs.cli_size }}},
+              "rustdock-linux-x86_64": {"sha256": "${{ needs.build-linux.outputs.cli_hash }}", "size": ${{ needs.build-linux.outputs.cli_size }}},
+              "rustdock-desktop.exe": {"sha256": "${{ needs.build-windows.outputs.desktop_hash }}", "size": ${{ needs.build-windows.outputs.desktop_size }}},
+              "rustdock-desktop-linux-x86_64": {"sha256": "${{ needs.build-linux.outputs.desktop_hash }}", "size": ${{ needs.build-linux.outputs.desktop_size }}}
+            }
+          }
+          EOF
+          cat build.json
+
+      - name: Criar ou atualizar release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.tag }}
+          body: |
+            Open-RustDock ${{ steps.meta.outputs.tag }}
+
+            Binários:
+            - rustdock.exe (CLI, Windows)
+            - rustdock-linux-x86_64 (CLI, Linux)
+            - rustdock-desktop.exe (app desktop, Windows)
+            - rustdock-desktop-linux-x86_64 (app desktop, Linux)
+
+            Confira o SHA-256 de cada binário no `build.json` anexado antes de instalar.
+          files: |
+            build.json
+            dist/rustdock.exe
+            dist/rustdock-linux-x86_64
+            dist/rustdock-desktop.exe
+            dist/rustdock-desktop-linux-x86_64
+          draft: false
+          prerelease: false

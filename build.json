@@ -1,0 +1,22 @@
+{
+  "version": "0.1.0",
+  "commit": "dev",
+  "artifacts": {
+    "rustdock.exe": {
+      "sha256": "",
+      "size": 0
+    },
+    "rustdock-linux-x86_64": {
+      "sha256": "",
+      "size": 0
+    },
+    "rustdock-desktop.exe": {
+      "sha256": "",
+      "size": 0
+    },
+    "rustdock-desktop-linux-x86_64": {
+      "sha256": "",
+      "size": 0
+    }
+  }
+}

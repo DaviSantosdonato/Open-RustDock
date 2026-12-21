@@ -70,7 +70,7 @@ pub fn parse_port_spec(spec: &str) -> Result<PortSpec, String> {
             [ip, h, c] => (ip.to_string(), *h, *c),
             _ => {
                 return Err(format!(
-                    "porta inválida em -p {s}: use [ip:]porta_do_host:porta_do_contêiner (ex.: 8080:80)"
+                    "informe a porta do host e a do contêiner em -p {s} (ex.: 8080:80)"
                 ))
             }
         }
@@ -362,7 +362,7 @@ mod tests {
         assert_eq!((p.host_ip.as_str(), p.host_port, p.container_port, p.protocol.as_str()), ("0.0.0.0", 8080, 80, "tcp"));
         let p = parse_port_spec("127.0.0.1:5353:53/tcp").unwrap();
         assert_eq!((p.host_ip.as_str(), p.host_port, p.container_port), ("127.0.0.1", 5353, 53));
-        assert!(parse_port_spec("80").unwrap_err().contains("porta do host"));
+        assert!(parse_port_spec("80").unwrap_err().contains("informe a porta do host"));
         assert!(parse_port_spec("8080:80/udp").unwrap_err().contains("TCP"));
         assert!(parse_port_spec("0:80").is_err());
         assert!(parse_port_spec("70000:80").is_err());

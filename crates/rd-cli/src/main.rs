@@ -4,7 +4,7 @@ mod args;
 mod commands;
 mod parse;
 mod table;
-mod ui;
+mod desktop_api;
 mod update;
 
 use anyhow::Result;
@@ -64,6 +64,6 @@ fn real_main() -> Result<i32> {
         Cmd::Version => commands::cmd_version(),
         Cmd::SelfTest => commands::cmd_self_test(),
         Cmd::Update(a) => update::run(a.check),
-        Cmd::Ui(a) => ui::run(&a),
+        Cmd::DesktopApi => desktop_api::run(),
     }
 }

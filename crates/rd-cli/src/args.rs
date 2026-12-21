@@ -87,8 +87,9 @@ pub enum Cmd {
     /// Confere o armazenamento e o ambiente sem alterar nada
     #[command(name = "self-test")]
     SelfTest,
-    /// Abre o painel local no navegador
-    Ui(UiArgs),
+    /// Protocolo local do aplicativo desktop
+    #[command(name = "__desktop-api", hide = true)]
+    DesktopApi,
 
     // ---- subcomandos internos (chamados pelo próprio motor) ----
     #[command(name = "__supervise", hide = true)]
@@ -542,17 +543,4 @@ pub struct UpdateArgs {
     /// Só confere se há versão nova; não baixa nem instala
     #[arg(long)]
     pub check: bool,
-}
-
-#[derive(Args, Debug)]
-pub struct UiArgs {
-    /// Porta local do painel (padrão: 7878; 0 escolhe uma porta livre)
-    #[arg(long, default_value_t = 7878, value_name = "PORTA")]
-    pub port: u16,
-    /// Endereço de escuta (padrão: 127.0.0.1, só este computador)
-    #[arg(long, default_value = "127.0.0.1", value_name = "ENDEREÇO")]
-    pub host: String,
-    /// Não abre o navegador
-    #[arg(long = "no-open")]
-    pub no_open: bool,
 }

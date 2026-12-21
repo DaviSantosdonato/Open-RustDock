@@ -1,0 +1,40 @@
+name: quality
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - name: cargo check --locked --workspace --tests
+        run: cargo check --locked --workspace --tests
+
+      - name: cargo test --locked --workspace
+        run: cargo test --locked --workspace
+
+      - name: cargo build --locked --release -p rd-cli -p rd-desktop
+        if: matrix.os == 'windows-latest'
+        run: cargo build --locked --release -p rd-cli -p rd-desktop
+
+      - name: self-test (Windows)
+        if: matrix.os == 'windows-latest'
+        run: .\target\release\rustdock.exe self-test
+
+      - name: self-test (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: ./target/release/rustdock self-test
