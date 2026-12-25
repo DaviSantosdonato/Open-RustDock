@@ -1,4 +1,10 @@
+<p align="center"><img src="docs/banner.png" alt="Open RustDock" width="100%"></p>
+
+<div align="center">
+
 # Open-RustDock
+
+</div>
 
 Motor de contêineres Linux escrito em Rust, com linha de comando e aplicativo desktop nativo. O aplicativo usa o motor do RustDock e não precisa de navegador.
 
