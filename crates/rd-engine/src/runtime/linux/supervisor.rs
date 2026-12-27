@@ -63,14 +63,18 @@ pub fn supervise(id: &str) -> Result<i32> {
             let _ = engine.cleanup_removed_container(id);
             return Ok(code);
         }
-        if should_restart(&rec.config.restart, code, rec.state.restart_count) {
+        if !rec.state.stop_requested && should_restart(&rec.config.restart, code, rec.state.restart_count) {
             rec.state.restart_count += 1;
             rec.state.status = Status::Created;
             rec.state.pid = None;
             rec.state.error = None;
             let _ = engine.save_record(&rec);
             std::thread::sleep(Duration::from_millis(600));
-            continue;
+            // Alguém iniciou ou parou o contêiner enquanto esperávamos.
+            match engine.read_record(id) {
+                Ok(r) if r.state.status == Status::Created && !r.state.stop_requested => continue,
+                _ => return Ok(code),
+            }
         }
         return Ok(code);
     }
@@ -494,7 +498,9 @@ fn run_once(engine: &Engine, rec: &ContainerRecord, exe: &Path, attach: bool, at
     let _ = fs::remove_file(&spec_path);
 
     // ---------- estado: parado ----------
-    if let Ok(mut r) = engine.read_record(&id) {
+    // Se o contêiner já foi iniciado de novo, o registro é do outro supervisor.
+    let ours = |s: &crate::container::ContainerState| s.pid == Some(host_pid) || s.status == Status::Exited;
+    if let Some(mut r) = engine.read_record(&id).ok().filter(|r| ours(&r.state)) {
         r.state.status = Status::Exited;
         r.state.pid = None;
         r.state.exit_code = Some(code);

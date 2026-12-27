@@ -41,7 +41,7 @@ pub fn run_step(spec: &StepSpec) -> Result<i32> {
     cmd.arg("__step").arg(&spec_path);
     cmd.stdin(Stdio::null()).stdout(Stdio::inherit()).stderr(Stdio::inherit());
     let flags = if spec.isolate {
-        NsFlags { mount: true, uts: true, ipc: true, pid: false, net: false, user: rootless }
+        NsFlags { mount: true, uts: true, ipc: true, pid: true, net: false, user: rootless }
     } else {
         NsFlags { mount: false, uts: false, ipc: false, pid: false, net: false, user: false }
     };
@@ -115,6 +115,12 @@ pub fn step_process(spec_path: &Path) -> Result<i32> {
     }
     if pid == 0 {
         reset_signal_handlers_for_child();
+        if spec.isolate {
+            if let Err(e) = remount_proc() {
+                eprintln!("{prefix}{e}");
+                unsafe { libc::_exit(126) };
+            }
+        }
         apply_user(&resolved).unwrap_or_else(|e| {
             eprintln!("{prefix}não deu para trocar para o usuário: {e}");
             unsafe { libc::_exit(126) };

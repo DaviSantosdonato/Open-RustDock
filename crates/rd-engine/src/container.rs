@@ -131,6 +131,9 @@ fn default_stop_timeout() -> u64 {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ContainerState {
+    /// A pessoa mandou parar: a política de reinício não religa o contêiner.
+    #[serde(default)]
+    pub stop_requested: bool,
     pub status: Status,
     #[serde(default)]
     pub pid: Option<i32>,
@@ -158,6 +161,7 @@ impl Default for ContainerState {
     fn default() -> Self {
         ContainerState {
             status: Status::Created,
+            stop_requested: false,
             pid: None,
             exit_code: None,
             error: None,
@@ -628,6 +632,9 @@ impl Engine {
         } else {
             rec.state.ip = None;
         }
+        // Sem voltar para "criado", quem espera o início lê o "parado" antigo.
+        rec.state.status = Status::Created;
+        rec.state.stop_requested = false;
         rec.state.pid = None;
         rec.state.exit_code = None;
         rec.state.error = None;
@@ -706,6 +713,8 @@ impl Engine {
             return Ok(());
         }
         let Some(pid) = rec.state.pid else { return Ok(()) };
+        rec.state.stop_requested = true;
+        self.save_record(&rec)?;
         let sig = crate::util::parse_signal(&rec.config.stop_signal).unwrap_or(15);
         let _ = runtime::kill_pid(pid, sig);
         let secs = timeout.unwrap_or(rec.config.stop_timeout);

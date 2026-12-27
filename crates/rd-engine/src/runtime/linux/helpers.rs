@@ -335,6 +335,9 @@ pub fn wait_with_signals(pid: libc::pid_t, reap_orphans: bool) -> i32 {
             loop {
                 let mut st: libc::c_int = 0;
                 let rr = unsafe { libc::waitpid(-1, &mut st, libc::WNOHANG) };
+                if rr == pid {
+                    return raw_status_to_code(st);
+                }
                 if rr <= 0 {
                     break;
                 }
@@ -479,6 +482,9 @@ pub fn pivot_into(rootfs: &Path) -> io::Result<()> {
     if r != 0 {
         return Err(last_os("transformar rootfs em ponto de montagem"));
     }
+    // O diretório atual ainda aponta para a pasta por baixo da montagem nova;
+    // sem entrar de novo pelo caminho, o pivot_root responde EBUSY.
+    std::env::set_current_dir(rootfs).map_err(|e| io::Error::new(e.kind(), format!("chdir {}: {e}", rootfs.display())))?;
     let old = cstr(".rd-oldroot");
     let _ = fs::remove_dir_all(".rd-oldroot");
     fs::create_dir(".rd-oldroot")?;
@@ -492,6 +498,21 @@ pub fn pivot_into(rootfs: &Path) -> io::Result<()> {
         libc::umount2(old_abs.as_ptr(), libc::MNT_DETACH);
     }
     let _ = fs::remove_dir("/.rd-oldroot");
+    Ok(())
+}
+
+/// Troca o `/proc` pelo do PID namespace atual. Só o filho do fork está no
+/// namespace novo; o `/proc` montado pelo pai mostra os processos do host.
+pub fn remount_proc() -> io::Result<()> {
+    let tgt = cstr("/proc");
+    let fst = cstr("proc");
+    unsafe {
+        libc::umount2(tgt.as_ptr(), libc::MNT_DETACH);
+    }
+    let flags = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
+    if unsafe { libc::mount(fst.as_ptr(), tgt.as_ptr(), fst.as_ptr(), flags, std::ptr::null()) } != 0 {
+        return Err(last_os("montar /proc do contêiner"));
+    }
     Ok(())
 }
 

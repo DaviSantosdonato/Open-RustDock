@@ -174,6 +174,10 @@ pub fn init_process(spec_path: &Path) -> Result<i32> {
         if pid == 0 {
             // Filho: handlers padrão até o exec; troca de usuário e executa.
             reset_signal_handlers_for_child();
+            if let Err(e) = remount_proc() {
+                eprintln!("{prefix}{e}");
+                unsafe { libc::_exit(126) };
+            }
             apply_user(&resolved).unwrap_or_else(|e| {
                 eprintln!("{prefix}não deu para trocar para o usuário: {e}");
                 unsafe { libc::_exit(126) };
