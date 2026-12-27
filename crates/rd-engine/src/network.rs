@@ -88,18 +88,20 @@ pub struct Network {
     pub bridge: Option<String>,
     pub created: String,
     pub builtin: bool,
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
 }
 
 impl Network {
     fn isolated(name: &str, kind: &str, range: Range, created: String) -> Network {
         let bridge = Some(short_name("rdbr", name));
         let (subnet, gateway) = (Some(range.to_string()), Some(range.gateway().to_string()));
-        Network { name: name.into(), kind: kind.into(), subnet, gateway, bridge, created, builtin: kind != "custom" }
+        Network { name: name.into(), kind: kind.into(), subnet, gateway, bridge, created, builtin: kind != "custom", labels: BTreeMap::new() }
     }
 
     fn builtin() -> [Network; 3] {
         const SINCE: &str = "2026-01-01T00:00:00.000Z";
-        let bare = |name: &str| Network { name: name.into(), kind: name.into(), subnet: None, gateway: None, bridge: None, created: SINCE.into(), builtin: true };
+        let bare = |name: &str| Network { name: name.into(), kind: name.into(), subnet: None, gateway: None, bridge: None, created: SINCE.into(), builtin: true, labels: BTreeMap::new() };
         let range = Range::new(Ipv4Addr::new(172, 30, 0, 0), 16);
         [Network::isolated("bridge", "bridge", range, SINCE.into()), bare("host"), bare("none")]
     }
@@ -183,6 +185,10 @@ impl Engine {
     }
 
     pub fn create_network(&self, name: &str, subnet: Option<&str>) -> Result<Network> {
+        self.create_labeled_network(name, subnet, BTreeMap::new())
+    }
+
+    pub fn create_labeled_network(&self, name: &str, subnet: Option<&str>, labels: BTreeMap<String, String>) -> Result<Network> {
         if !valid_name(name) {
             return Err(Error::other(format!("nome de rede inválido: {name}")));
         }
@@ -200,7 +206,7 @@ impl Engine {
                     free_range(&taken)?
                 }
             };
-            let net = Network::isolated(name, "custom", range, now_rfc3339());
+            let net = Network { labels, ..Network::isolated(name, "custom", range, now_rfc3339()) };
             list.push(net.clone());
             Ok(net)
         })
@@ -226,7 +232,9 @@ impl Engine {
     pub fn network_usage(&self) -> Result<BTreeMap<String, usize>> {
         let mut usage = BTreeMap::new();
         for c in self.list_containers(true)? {
-            *usage.entry(c.config.network).or_insert(0) += 1;
+            for network in c.config.networks() {
+                *usage.entry(network.clone()).or_insert(0) += 1;
+            }
         }
         Ok(usage)
     }
@@ -239,7 +247,7 @@ impl Engine {
         let Some(range) = net.range().filter(|_| net.builtin) else { return Ok(net) };
         let ours = net.bridge_name();
         let host: Vec<Range> = host_ranges().into_iter().filter(|(iface, _)| *iface != ours).map(|(_, r)| r).collect();
-        let busy = || self.list_containers(false).is_ok_and(|l| l.iter().any(|c| c.config.network == name));
+        let busy = || self.list_containers(false).is_ok_and(|l| l.iter().any(|c| c.config.networks().any(|n| n == name)));
         if !host.iter().any(|h| h.overlaps(range)) || busy() {
             return Ok(net);
         }
@@ -260,8 +268,8 @@ impl Engine {
     pub(crate) fn allocate_ip(&self, net: &Network, id: &str) -> Result<String> {
         let range = net.range().ok_or_else(|| Error::other(format!("a rede {} não tem endereços", net.name)))?;
         let (mut mine, mut used) = (None, HashSet::new());
-        for c in self.list_containers(true)?.iter().filter(|c| c.config.network == net.name) {
-            let ip: Option<Ipv4Addr> = c.state.ip.as_ref().and_then(|ip| ip.parse().ok());
+        for c in self.list_containers(true)?.iter().filter(|c| c.config.networks().any(|n| *n == net.name)) {
+            let ip: Option<Ipv4Addr> = c.address(&net.name).and_then(|ip| ip.parse().ok());
             if c.config.id == id {
                 mine = ip.filter(|ip| range.contains(*ip));
             } else {

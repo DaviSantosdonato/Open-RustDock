@@ -60,14 +60,15 @@ pub fn exec(engine: &Engine, a: ExecArgs) -> Result<i32> {
     engine.exec_container(&a.container, a.command, a.env, a.workdir, a.user, a.tty).or_else(not_started)
 }
 
+pub fn tail(text: Option<&str>) -> Result<Option<usize>> {
+    match text {
+        None | Some("all") => Ok(None),
+        Some(n) => n.parse().map(Some).or_else(|_| bail!("--tail precisa ser um número de linhas ou all")),
+    }
+}
+
 pub fn logs(engine: &Engine, a: &LogsArgs) -> Result<i32> {
-    let tail = match a.tail.as_deref() {
-        None | Some("all") => None,
-        Some(n) => match n.parse() {
-            Ok(n) => Some(n),
-            Err(_) => bail!("--tail precisa ser um número de linhas ou all"),
-        },
-    };
+    let tail = tail(a.tail.as_deref())?;
     let mut out = std::io::stdout().lock();
     engine.container_logs(&a.container, tail, a.follow, &mut |line| {
         let _ = writeln!(out, "{line}").and_then(|_| out.flush());
@@ -75,11 +76,15 @@ pub fn logs(engine: &Engine, a: &LogsArgs) -> Result<i32> {
     Ok(0)
 }
 
-fn status(c: &ContainerRecord) -> String {
+pub fn status(c: &ContainerRecord) -> String {
     let s = &c.state;
     match s.status {
         Status::Created => "criado".into(),
-        Status::Running => format!("em execução há {}", s.started_at.as_deref().map_or("-".into(), |t| uptime_between(t, None))),
+        Status::Running => {
+            let time = s.started_at.as_deref().map_or("-".into(), |t| uptime_between(t, None));
+            let health = s.health.map_or(String::new(), |h| format!(" ({})", h.label()));
+            format!("em execução há {time}{health}")
+        }
         Status::Restarting => format!("reiniciando ({}ª vez)", s.restart_count),
         Status::Exited => {
             let when = relative_time(s.finished_at.as_deref().or(s.started_at.as_deref()).unwrap_or(&c.config.created));

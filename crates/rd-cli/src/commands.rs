@@ -1,6 +1,7 @@
 //! Um arquivo por assunto. Cada comando devolve o código de saída.
 
 pub mod build;
+pub mod compose;
 pub mod containers;
 pub mod create;
 pub mod images;

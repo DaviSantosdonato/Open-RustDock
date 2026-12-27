@@ -9,6 +9,16 @@ use crate::args::BuildArgs;
 use crate::output::{short_line, Progress};
 use crate::parse;
 
+pub fn show(event: BuildEvent, progress: &mut Progress) {
+    match event {
+        BuildEvent::Step { number, total, text } => println!("[{number}/{total}] {}", short_line(&text, 200)),
+        BuildEvent::StepDone { cached: true, .. } => println!("    ✓ do cache"),
+        BuildEvent::StepDone { elapsed_ms, .. } => println!("    ✓ concluído em {:.1} s", elapsed_ms as f64 / 1000.0),
+        BuildEvent::Download(event) => progress.event(event),
+        BuildEvent::Warning(text) => eprintln!("aviso: {text}"),
+    }
+}
+
 pub fn build(engine: &Engine, a: BuildArgs) -> Result<i32> {
     let options = BuildOptions {
         build_args: parse::build_args(&a.build_args)?,
@@ -22,13 +32,7 @@ pub fn build(engine: &Engine, a: BuildArgs) -> Result<i32> {
         platform: a.platform,
     };
     let mut progress = Progress::default();
-    let report = build::build(engine, &options, &mut |event| match event {
-        BuildEvent::Step { number, total, text } => println!("[{number}/{total}] {}", short_line(&text, 200)),
-        BuildEvent::StepDone { cached: true, .. } => println!("    ✓ do cache"),
-        BuildEvent::StepDone { elapsed_ms, .. } => println!("    ✓ concluído em {:.1} s", elapsed_ms as f64 / 1000.0),
-        BuildEvent::Download(event) => progress.event(event),
-        BuildEvent::Warning(text) => eprintln!("aviso: {text}"),
-    })?;
+    let report = build::build(engine, &options, &mut |event| show(event, &mut progress))?;
 
     println!();
     if report.tags.is_empty() {

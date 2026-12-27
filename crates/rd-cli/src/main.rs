@@ -2,6 +2,7 @@
 
 mod args;
 mod commands;
+mod compose;
 mod desktop_api;
 mod motor;
 mod output;
@@ -13,7 +14,7 @@ use clap::Parser;
 use rd_engine::{runtime, Engine};
 
 use args::{Cli, Cmd};
-use commands::{build, containers, create, images, networks, registry, system, volumes};
+use commands::{build, compose as compose_command, containers, create, images, networks, registry, system, volumes};
 
 fn main() {
     let code = run().unwrap_or_else(|e| {
@@ -66,6 +67,7 @@ fn run() -> Result<i32> {
         Cmd::Login(a) => registry::login(&engine()?, a),
         Cmd::Logout(a) => registry::logout(&engine()?, &a),
 
+        Cmd::Compose(a) => compose_command::run(&engine()?, a),
         Cmd::Volume(c) => volumes::run(&engine()?, c),
         Cmd::Network(c) => networks::run(&engine()?, c),
         Cmd::System(c) => system::run(&engine()?, c),
@@ -78,7 +80,7 @@ fn run() -> Result<i32> {
 
 /// Não deixam nada pela metade se forem interrompidos no meio da escrita.
 fn only_prints(command: &Cmd) -> bool {
-    use args::{NetworkCmd, SystemCmd, VolumeCmd};
+    use args::{ComposeArgs, ComposeCmd, NetworkCmd, SystemCmd, VolumeCmd};
     matches!(
         command,
         Cmd::Ps(_)
@@ -89,6 +91,7 @@ fn only_prints(command: &Cmd) -> bool {
             | Cmd::Search(_)
             | Cmd::Info
             | Cmd::Version
+            | Cmd::Compose(ComposeArgs { command: ComposeCmd::Ps { .. } | ComposeCmd::Logs { .. } | ComposeCmd::Config { .. } | ComposeCmd::Ls { .. }, .. })
             | Cmd::Volume(VolumeCmd::Ls { .. } | VolumeCmd::Inspect { .. })
             | Cmd::Network(NetworkCmd::Ls { .. } | NetworkCmd::Inspect { .. })
             | Cmd::System(SystemCmd::Df)

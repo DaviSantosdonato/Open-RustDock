@@ -16,7 +16,10 @@ use crate::network::Network;
 use crate::nft;
 use crate::runtime::BridgeNet;
 
-const INNER: &str = "eth0";
+/// Como a rede aparece dentro do contêiner.
+fn inner_name(position: usize) -> String {
+    format!("eth{position}")
+}
 
 fn unless_exists(done: io::Result<()>) -> io::Result<()> {
     match done {
@@ -29,13 +32,13 @@ fn unless_exists(done: io::Result<()>) -> io::Result<()> {
 pub struct Cable(String);
 
 impl Cable {
-    pub fn plug(net: &Network, id: &str, pid: i32, warnings: &mut Vec<String>) -> io::Result<Cable> {
+    pub fn plug(net: &Network, position: usize, id: &str, pid: i32, warnings: &mut Vec<String>) -> io::Result<Cable> {
         let links = Links::open()?;
         let bridge = ensure_bridge(&links, net, warnings)?;
         let name = crate::network::cable_name(&net.name, id);
         // Sobra de um desligamento forçado.
         let _ = links.delete(&name);
-        links.create_cable(&name, bridge, INNER, pid).doing("ligar o contêiner na rede")?;
+        links.create_cable(&name, bridge, &inner_name(position), pid).doing("ligar o contêiner na rede")?;
         Ok(Cable(name))
     }
 }
@@ -84,14 +87,17 @@ pub fn remove_bridge(name: &str) {
 }
 
 /// Liga a rede por dentro do contêiner.
-pub fn configure_inside(net: Option<&BridgeNet>) -> io::Result<()> {
+pub fn configure_inside(nets: &[BridgeNet]) -> io::Result<()> {
     let links = Links::open()?;
     links.set_up(index_of("lo")?)?;
-    if let Some(net) = net {
-        let eth = index_of(INNER)?;
+    for (i, net) in nets.iter().enumerate() {
+        let eth = index_of(&inner_name(i))?;
         links.add_address(eth, net.ip, net.prefix)?;
         links.set_up(eth)?;
-        links.add_default_route(eth, net.gateway)?;
+        // Para a internet, só por uma delas.
+        if i == 0 {
+            links.add_default_route(eth, net.gateway)?;
+        }
     }
     Ok(())
 }

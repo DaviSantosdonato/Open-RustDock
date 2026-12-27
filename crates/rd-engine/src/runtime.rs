@@ -22,6 +22,9 @@ pub struct BindMount {
     pub source: PathBuf,
     pub target: String,
     pub read_only: bool,
+    /// Pasta na memória: `source` traz as opções dela.
+    #[serde(default)]
+    pub in_memory: bool,
 }
 
 /// De onde vêm os arquivos do contêiner.
@@ -57,7 +60,8 @@ pub struct InitSpec {
     pub rootfs: Rootfs,
     pub hostname: String,
     pub mounts: Vec<BindMount>,
-    pub bridge: Option<BridgeNet>,
+    /// Uma por rede, a principal primeiro.
+    pub bridges: Vec<BridgeNet>,
     pub program: Program,
 }
 

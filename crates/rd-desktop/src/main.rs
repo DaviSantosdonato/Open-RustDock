@@ -58,6 +58,8 @@ struct Job {
     target: String,
     text: String,
     progress: Option<f32>,
+    /// O motor já contou o que está fazendo: vale mostrar.
+    told: bool,
 }
 
 struct Detail {
@@ -77,7 +79,10 @@ enum Status {
 enum Message {
     Prepared(u64, Result<Watch, Problem>),
     Changed(u64, Result<Value, String>),
-    Progress(u64, String, f32),
+    Progress(u64, String, Option<f32>),
+    /// O arquivo de projeto escolhido.
+    #[cfg(windows)]
+    Picked(std::path::PathBuf),
     Done(u64, Result<Value, String>),
     Logs(String, Result<Value, String>),
     Inspect(String, Result<Value, String>),
@@ -230,11 +235,11 @@ impl App {
     fn act(&mut self, ctx: &egui::Context, target: &str, doing: &str, payload: Value) {
         self.next_job += 1;
         let id = self.next_job;
-        self.jobs.push(Job { id, target: target.into(), text: doing.into(), progress: None });
+        self.jobs.push(Job { id, target: target.into(), text: doing.into(), progress: None, told: false });
         let (connection, tx, ctx) = (self.connection.clone(), self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             let result = backend::request(&connection, &payload, |p| {
-                let done = p["done"].as_f64().unwrap_or(0.0) as f32;
+                let done = p["done"].as_f64().map(|n| n as f32);
                 let _ = tx.send(Message::Progress(id, text(p, "text").into(), done));
                 ctx.request_repaint();
             });
@@ -255,7 +260,24 @@ impl App {
         self.toast = Some((message.into(), error, Instant::now()));
     }
 
-    fn receive(&mut self) {
+    /// Escolhe o arquivo do Compose e sobe o que ele descreve.
+    fn open_project(&mut self, _ctx: &egui::Context) {
+        #[cfg(windows)]
+        {
+            let (tx, ctx) = (self.tx.clone(), _ctx.clone());
+            std::thread::spawn(move || {
+                let picker = rfd::FileDialog::new().set_title("Escolha o arquivo do projeto").add_filter("Compose (compose.yaml)", &["yaml", "yml"]);
+                if let Some(path) = picker.pick_file() {
+                    let _ = tx.send(Message::Picked(path));
+                    ctx.request_repaint();
+                }
+            });
+        }
+        #[cfg(not(windows))]
+        self.open(Dialog::Name { title: "Abrir projeto", label: "Arquivo do projeto", hint: "/home/eu/loja/compose.yaml", action: "compose_up", value: String::new() });
+    }
+
+    fn receive(&mut self, _ctx: &egui::Context) {
         while let Ok(message) = self.rx.try_recv() {
             match message {
                 Message::Prepared(round, _) | Message::Changed(round, _) if round != self.round => {}
@@ -276,8 +298,14 @@ impl App {
                 Message::Progress(id, text, done) => {
                     if let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) {
                         job.text = text;
-                        job.progress = Some(done);
+                        job.progress = done;
+                        job.told = true;
                     }
+                }
+                #[cfg(windows)]
+                Message::Picked(path) => {
+                    let file = backend::linux_path(&path.to_string_lossy());
+                    self.act(_ctx, "", "Lendo o projeto", json!({"action": "compose_up", "file": file}));
                 }
                 Message::Done(id, result) => {
                     self.jobs.retain(|j| j.id != id);
@@ -382,6 +410,13 @@ impl App {
                     if theme::primary(ui, ph::PLUS, label).clicked() {
                         self.open(dialog);
                     }
+                    if self.page == Page::Containers {
+                        let button = theme::secondary(ui, &p, ph::FOLDER_OPEN, "Abrir projeto");
+                        if button.on_hover_text("Sobe os contêineres de um compose.yaml").clicked() {
+                            let ctx = ui.ctx().clone();
+                            self.open_project(&ctx);
+                        }
+                    }
                     ui.add(
                         egui::TextEdit::singleline(&mut self.search)
                             .hint_text(RichText::new(format!("{}  Buscar", ph::MAGNIFYING_GLASS)).color(p.text3))
@@ -400,20 +435,87 @@ impl App {
         if items.is_empty() {
             return self.welcome(ui);
         }
-        let p = self.palette;
-        let mut shown = 0;
-        for c in &items {
-            let (id, name, image) = (text(c, "id"), text(c, "name"), text(c, "image"));
-            if !self.matches(&[name, image]) {
-                continue;
+        let found: Vec<&Value> =
+            items.iter().filter(|c| self.matches(&[text(c, "name"), text(c, "image"), text(c, "project")])).collect();
+        let mut done: Vec<&str> = Vec::new();
+        for c in &found {
+            let project = text(c, "project");
+            if project.is_empty() {
+                self.container(ui, ctx, c);
+            } else if !done.contains(&project) {
+                done.push(project);
+                let all: Vec<&Value> = items.iter().filter(|c| text(c, "project") == project).collect();
+                self.project(ui, ctx, project, &all);
+                Frame::new().inner_margin(Margin { left: 24, ..Margin::ZERO }).show(ui, |ui| {
+                    for c in found.iter().filter(|c| text(c, "project") == project) {
+                        self.container(ui, ctx, c);
+                    }
+                });
             }
-            shown += 1;
+        }
+        self.nothing_found(ui, found.len());
+    }
+
+    /// A linha de um projeto do Compose, que mexe em todos os contêineres dele.
+    fn project(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, name: &str, all: &[&Value]) {
+        let p = self.palette;
+        let on = all.iter().filter(|c| is_on(c)).count();
+        let busy = self.busy(name);
+        let order = |action: &str| json!({"action": action, "project": name});
+        theme::card(&p).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.set_min_height(38.0);
+                ui.label(RichText::new(ph::STACK_SIMPLE).size(20.0).color(p.primary_ink));
+                ui.add_space(4.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_enabled_ui(!busy, |ui| {
+                        let more = theme::icon(ui, &p, ph::DOTS_THREE_VERTICAL, "Mais");
+                        egui::Popup::menu(&more).show(|ui| {
+                            ui.set_min_width(220.0);
+                            if menu_item(ui, ph::ARROWS_CLOCKWISE, "Aplicar mudanças do arquivo") {
+                                self.act(ctx, name, "Atualizando", order("compose_up"));
+                            }
+                            if on > 0 && menu_item(ui, ph::ARROW_CLOCKWISE, "Reiniciar tudo") {
+                                self.act(ctx, name, "Reiniciando", order("compose_restart"));
+                            }
+                            if menu_item(ui, ph::TRASH, "Remover projeto") {
+                                self.open(Dialog::Confirm {
+                                    title: format!("Remover o projeto {name}?"),
+                                    text: "Os contêineres e as redes dele são apagados. O arquivo, as imagens e os volumes com os dados ficam.".into(),
+                                    payload: order("compose_down"),
+                                });
+                            }
+                        });
+                        if on > 0 && theme::icon(ui, &p, ph::STOP, "Parar tudo").clicked() {
+                            self.act(ctx, name, "Parando", order("compose_stop"));
+                        }
+                        if on < all.len() && theme::icon(ui, &p, ph::PLAY, "Iniciar tudo").clicked() {
+                            self.act(ctx, name, "Iniciando", order("compose_start"));
+                        }
+                    });
+                    if busy {
+                        ui.add(egui::Spinner::new().size(18.0).color(p.primary));
+                    }
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.add(egui::Label::new(theme::strong(name, 15.0)).truncate());
+                        ui.add(egui::Label::new(theme::muted(&p, format!("Projeto  ·  {on} de {} rodando", all.len()))).truncate());
+                    });
+                });
+            });
+        });
+    }
+
+    fn container(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, c: &Value) {
+        let p = self.palette;
+        let (id, name, image) = (text(c, "id"), text(c, "name"), text(c, "image"));
+        {
             let running = is_on(c);
-            let busy = self.busy(id);
+            let busy = self.busy(id) || !text(c, "project").is_empty() && self.busy(text(c, "project"));
             theme::card(&p).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.set_min_height(38.0);
-                    let failed = !running && (c["exit_code"].as_i64().unwrap_or(0) != 0 || !text(c, "error").is_empty());
+                    let failed = !running && !c["stopped"].as_bool().unwrap_or(false) && (c["exit_code"].as_i64().unwrap_or(0) != 0 || !text(c, "error").is_empty());
                     theme::dot(ui, if running { p.success } else if failed { p.danger } else { p.text3 });
                     ui.add_space(4.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -430,7 +532,12 @@ impl App {
                             let state = if text(c, "status") == "restarting" {
                                 "caiu, ligando de novo".to_string()
                             } else if running {
-                                "rodando".to_string()
+                                match text(c, "health") {
+                                    "" => "rodando".to_string(),
+                                    "healthy" => "rodando, saudável".to_string(),
+                                    "unhealthy" => "rodando, com problema".to_string(),
+                                    _ => "rodando, verificando".to_string(),
+                                }
                             } else if failed {
                                 format!("parou com erro {}", c["exit_code"].as_i64().unwrap_or(1))
                             } else {
@@ -442,7 +549,6 @@ impl App {
                 });
             });
         }
-        self.nothing_found(ui, shown);
     }
 
     /// Da direita para a esquerda, na ordem em que aparecem.
@@ -452,19 +558,16 @@ impl App {
         let more = theme::icon(ui, &p, ph::DOTS_THREE_VERTICAL, "Mais");
         egui::Popup::menu(&more).show(|ui| {
             ui.set_min_width(170.0);
-            let item = |ui: &mut egui::Ui, icon: &str, label: &str| {
-                ui.add(egui::Button::new(format!("{icon}   {label}")).frame_when_inactive(false).min_size(Vec2::new(170.0, 32.0))).clicked()
-            };
-            if running && item(ui, ph::ARROW_CLOCKWISE, "Reiniciar") {
+            if running && menu_item(ui, ph::ARROW_CLOCKWISE, "Reiniciar") {
                 self.act(ctx, id, "Reiniciando", json!({"action": "restart", "id": id}));
             }
             #[cfg(windows)]
-            if running && item(ui, ph::TERMINAL_WINDOW, "Abrir terminal") {
+            if running && menu_item(ui, ph::TERMINAL_WINDOW, "Abrir terminal") {
                 if let Err(e) = backend::terminal(&self.connection, id) {
                     self.say(e, true);
                 }
             }
-            if item(ui, ph::TRASH, "Remover") {
+            if menu_item(ui, ph::TRASH, "Remover") {
                 self.open(Dialog::Confirm {
                     title: format!("Remover {name}?"),
                     text: "O que estiver só dentro do contêiner é apagado. Os volumes e as pastas ligadas ficam.".into(),
@@ -499,7 +602,7 @@ impl App {
         ui.vertical_centered(|ui| {
             ui.label(RichText::new(ph::CUBE).size(44.0).color(p.primary_ink));
             ui.label(theme::strong("Crie seu primeiro contêiner", 18.0));
-            ui.label(theme::muted(&p, "Escolha um pronto ou clique em Novo para usar qualquer imagem."));
+            ui.label(theme::muted(&p, "Escolha um pronto, clique em Novo para usar qualquer imagem ou abra um projeto do Compose."));
         });
         ui.add_space(20.0);
         ui.columns(3, |cols| {
@@ -806,7 +909,11 @@ impl App {
                     if focus {
                         field.request_focus();
                     }
-                    if *action == "pull" { "Baixar" } else { "Criar" }
+                    match *action {
+                        "pull" => "Baixar",
+                        "compose_up" => "Subir",
+                        _ => "Criar",
+                    }
                 }
                 Dialog::New(n) => {
                     ui.label(theme::strong("Novo contêiner", 18.0));
@@ -892,11 +999,15 @@ impl App {
                 if value.is_empty() {
                     return Err("Preencha o campo".into());
                 }
-                let (field, doing) = if *action == "pull" { ("image", format!("Baixando {value}")) } else { ("name", format!("Criando {value}")) };
+                let (field, doing) = match *action {
+                    "pull" => ("image", format!("Baixando {value}")),
+                    "compose_up" => ("file", "Lendo o projeto".to_string()),
+                    _ => ("name", format!("Criando {value}")),
+                };
                 self.act(ctx, value, &doing, json!({"action": action, field: value}));
             }
             Dialog::Confirm { payload, .. } => {
-                let target = ["id", "image", "name"].iter().find_map(|k| payload[k].as_str()).unwrap_or("").to_string();
+                let target = ["id", "image", "name", "project"].iter().find_map(|k| payload[k].as_str()).unwrap_or("").to_string();
                 self.act(ctx, &target, "Removendo", payload.clone());
             }
         }
@@ -906,17 +1017,18 @@ impl App {
     /// Downloads em andamento e o último aviso, sempre no mesmo lugar.
     fn notices(&mut self, ctx: &egui::Context) {
         let p = self.palette;
-        const STAY: Duration = Duration::from_secs(4);
-        if let Some((_, error, since)) = &self.toast {
+        if let Some((message, error, since)) = &self.toast {
             // Erro fica até a pessoa fechar.
             if !error {
-                match STAY.checked_sub(since.elapsed()) {
+                // Texto maior, mais tempo para ler.
+                let stay = Duration::from_millis(3000 + 60 * message.chars().count() as u64);
+                match stay.checked_sub(since.elapsed()) {
                     Some(left) => ctx.request_repaint_after(left),
                     None => self.toast = None,
                 }
             }
         }
-        let jobs: Vec<_> = self.jobs.iter().filter(|j| j.progress.is_some() || j.target.is_empty()).collect();
+        let jobs: Vec<_> = self.jobs.iter().filter(|j| j.told || j.target.is_empty()).collect();
         if jobs.is_empty() && self.toast.is_none() {
             return;
         }
@@ -971,7 +1083,7 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        self.receive();
+        self.receive(ctx);
         self.draw(ctx);
         #[cfg(feature = "roteiro")]
         ctx.request_repaint_after(Duration::from_millis(50));
@@ -1003,6 +1115,11 @@ impl App {
         self.dialogs(ctx);
         self.notices(ctx);
     }
+}
+
+fn menu_item(ui: &mut egui::Ui, icon: &str, label: &str) -> bool {
+    let size = Vec2::new(ui.min_size().x, 32.0);
+    ui.add(egui::Button::new(format!("{icon}   {label}")).frame_when_inactive(false).min_size(size)).clicked()
 }
 
 /// Ligado, ou caiu e está sendo ligado de novo: dá para parar.
@@ -1073,6 +1190,8 @@ mod tests {
             "containers": [
                 {"id": "a", "name": "site", "image": "nginx", "status": "running", "ports": ["8080->80/tcp"]},
                 {"id": "b", "name": "banco", "image": "postgres", "status": "exited", "status_label": "parado", "exit_code": 1, "ports": []},
+                {"id": "c", "name": "loja-web-1", "image": "web", "status": "running", "health": "healthy", "project": "loja", "ports": []},
+                {"id": "d", "name": "loja-db-1", "image": "db", "status": "exited", "status_label": "parado", "project": "loja", "ports": []},
             ],
             "images": [{"name": "nginx", "tag": "alpine", "size": 5}],
             "volumes": [{"name": "dados", "size": 5, "in_use": 1}],

@@ -99,18 +99,18 @@ impl Builder<'_> {
                     if source.is_dir { dir } else { dir.join("arquivo") }
                 }
             };
-            binds.push(BindMount { source, target: mount.target, read_only: mount.read_only });
+            binds.push(BindMount { source, target: mount.target, read_only: mount.read_only, in_memory: false });
         }
         if let Some(text) = script {
             let source = self.work.join(random_hex(6));
             fs::write(&source, text).map_err(|e| Error::io(&source, e))?;
             files::adjust(&source, (0, 0), 0o755)?;
-            binds.push(BindMount { source, target: argv[0].clone(), read_only: true });
+            binds.push(BindMount { source, target: argv[0].clone(), read_only: true, in_memory: false });
         }
         for file in ["/etc/resolv.conf", "/etc/hosts"].map(PathBuf::from) {
             // O passo usa a rede do computador, então os nomes também.
             if file.exists() {
-                binds.push(BindMount { target: file.display().to_string(), source: file, read_only: true });
+                binds.push(BindMount { target: file.display().to_string(), source: file, read_only: true, in_memory: false });
             }
         }
         // Dois builds não usam o mesmo cache juntos. Na mesma ordem sempre,

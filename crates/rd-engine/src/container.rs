@@ -10,9 +10,12 @@ use rd_core::Digest;
 use serde::{Deserialize, Serialize};
 
 mod create;
+mod health;
 mod lifecycle;
 mod logs;
 mod records;
+
+pub use health::{Health, Healthcheck, HealthOptions};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -41,9 +44,10 @@ impl Status {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MountSpec {
-    /// `bind` (pasta/arquivo do host) ou `volume` (volume nomeado do RustDock).
+    /// `bind` (pasta/arquivo do host), `volume` (volume do RustDock) ou `tmpfs`
+    /// (na memória, some quando o contêiner para).
     pub kind: String,
-    /// Caminho absoluto no host (bind) ou nome do volume.
+    /// Caminho absoluto no host, nome do volume ou opções do `tmpfs`.
     pub source: String,
     /// Caminho absoluto dentro do contêiner.
     pub target: String,
@@ -102,6 +106,17 @@ pub struct ContainerConfig {
     #[serde(default)]
     pub ports: Vec<PortSpec>,
     pub network: String,
+    /// Outras redes, além da principal.
+    #[serde(default)]
+    pub extra_networks: Vec<String>,
+    /// Outros nomes pelos quais os vizinhos de rede o encontram.
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    /// Nomes fixos para este contêiner, como `servidor:10.0.0.5`.
+    #[serde(default)]
+    pub extra_hosts: Vec<String>,
+    #[serde(default)]
+    pub healthcheck: Option<Healthcheck>,
     #[serde(default)]
     pub labels: BTreeMap<String, String>,
     #[serde(default)]
@@ -150,6 +165,12 @@ pub struct ContainerState {
     pub finished_at: Option<String>,
     #[serde(default)]
     pub ip: Option<String>,
+    /// O endereço em cada rede extra.
+    #[serde(default)]
+    pub extra_ips: BTreeMap<String, String>,
+    /// Só para quem tem verificação de saúde, e enquanto roda.
+    #[serde(default)]
+    pub health: Option<Health>,
     #[serde(default)]
     pub cgroup: Option<String>,
     #[serde(default)]
@@ -171,6 +192,8 @@ impl Default for ContainerState {
             started_at: None,
             finished_at: None,
             ip: None,
+            extra_ips: BTreeMap::new(),
+            health: None,
             cgroup: None,
             rootless: false,
             restart_count: 0,
@@ -186,6 +209,11 @@ pub struct ContainerRecord {
 }
 
 impl ContainerConfig {
+    /// Todas as redes, a principal primeiro.
+    pub fn networks(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.network).chain(&self.extra_networks)
+    }
+
     /// A política de reinício manda ligar de novo?
     pub fn should_restart(&self, code: i32, state: &ContainerState) -> bool {
         if state.stop_requested {
@@ -208,6 +236,11 @@ pub fn valid_restart(policy: &str) -> bool {
 }
 
 impl ContainerRecord {
+    /// O endereço nesta rede.
+    pub fn address(&self, network: &str) -> Option<&str> {
+        if self.config.network == network { self.state.ip.as_deref() } else { self.state.extra_ips.get(network).map(String::as_str) }
+    }
+
     pub fn short_id(&self) -> &str {
         &self.config.id[..self.config.id.len().min(12)]
     }
@@ -236,6 +269,11 @@ pub struct CreateOptions {
     pub mounts: Vec<MountSpec>,
     pub ports: Vec<PortSpec>,
     pub network: Option<String>,
+    pub extra_networks: Vec<String>,
+    pub aliases: Vec<String>,
+    pub extra_hosts: Vec<String>,
+    /// O que mudar na verificação de saúde da imagem.
+    pub healthcheck: HealthOptions,
     pub labels: BTreeMap<String, String>,
     pub memory: Option<u64>,
     pub cpus: Option<f64>,

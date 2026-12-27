@@ -90,6 +90,7 @@ pub fn prepare(engine: &Engine, a: &CommonRunArgs, on_event: &mut dyn FnMut(Prog
 fn resolve(engine: &Engine, mount: Mount) -> Result<MountSpec> {
     let (kind, source) = match mount.source {
         Source::Path(path) => ("bind", full_path(&path)?),
+        Source::Memory(options) => ("tmpfs", options),
         Source::Volume(name) => ("volume", engine.ensure_volume(name.as_deref(), name.is_none())?.name),
     };
     Ok(MountSpec { kind: kind.into(), source, target: mount.target, read_only: mount.read_only })

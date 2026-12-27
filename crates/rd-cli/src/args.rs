@@ -69,6 +69,8 @@ pub enum Cmd {
     Login(LoginArgs),
     /// Sai de um registro de imagens
     Logout(LogoutArgs),
+    /// Vários contêineres juntos, descritos em um compose.yaml
+    Compose(ComposeArgs),
     /// Volumes persistentes
     #[command(subcommand)]
     Volume(VolumeCmd),
@@ -158,7 +160,7 @@ pub struct CommonRunArgs {
     /// Monta um volume ou pasta: [origem:]destino[:ro]
     #[arg(short = 'v', long = "volume", value_name = "[ORIGEM:]DESTINO[:ro]")]
     pub volume: Vec<String>,
-    /// Montagem declarativa: type=bind|volume,source=...,target=...[,readonly]
+    /// Montagem declarativa: type=bind|volume|tmpfs,source=...,target=...[,readonly]
     #[arg(long = "mount", value_name = "ESPECIFICAÇÃO")]
     pub mount: Vec<String>,
     /// Rede: bridge (padrão), host, none ou uma rede criada com `network create`
@@ -438,6 +440,221 @@ pub struct LogoutArgs {
     /// Servidor do registro
     #[arg(value_name = "SERVIDOR", default_value = "docker.io")]
     pub server: String,
+}
+
+#[derive(Args, Debug)]
+pub struct ComposeArgs {
+    /// Arquivo do projeto (padrão: compose.yaml ou docker-compose.yml); pode repetir para juntar
+    #[arg(short = 'f', long, value_name = "ARQUIVO")]
+    pub file: Vec<PathBuf>,
+    /// Nome do projeto (padrão: o da pasta)
+    #[arg(short = 'p', long = "project-name", value_name = "NOME")]
+    pub project_name: Option<String>,
+    /// Liga os serviços deste perfil; pode repetir
+    #[arg(long, value_name = "PERFIL")]
+    pub profile: Vec<String>,
+    /// Arquivo de variáveis no lugar do .env da pasta
+    #[arg(long = "env-file", value_name = "ARQUIVO")]
+    pub env_file: Vec<PathBuf>,
+    /// Pasta de onde partem os caminhos do arquivo
+    #[arg(long = "project-directory", value_name = "PASTA")]
+    pub project_directory: Option<PathBuf>,
+    #[command(subcommand)]
+    pub command: ComposeCmd,
+}
+
+#[derive(Args, Debug)]
+pub struct ComposeUp {
+    /// Deixa rodando em segundo plano
+    #[arg(short = 'd', long)]
+    pub detach: bool,
+    /// Constrói as imagens de novo antes de subir
+    #[arg(long, conflicts_with = "no_build")]
+    pub build: bool,
+    /// Não constrói nada, mesmo se faltar
+    #[arg(long = "no-build")]
+    pub no_build: bool,
+    /// Quando baixar as imagens: missing, always ou never
+    #[arg(long, value_enum, value_name = "POLÍTICA")]
+    pub pull: Option<PullWhen>,
+    /// Recria os contêineres mesmo sem mudança
+    #[arg(long = "force-recreate", conflicts_with = "no_recreate")]
+    pub force_recreate: bool,
+    /// Não recria os que já existem, mesmo com mudança
+    #[arg(long = "no-recreate")]
+    pub no_recreate: bool,
+    /// Não sobe os serviços de que estes dependem
+    #[arg(long = "no-deps")]
+    pub no_deps: bool,
+    /// Remove contêineres de serviços que saíram do arquivo
+    #[arg(long = "remove-orphans")]
+    pub remove_orphans: bool,
+    /// Quantos contêineres de um serviço; pode repetir
+    #[arg(long, value_name = "SERVIÇO=NÚMERO")]
+    pub scale: Vec<String>,
+    /// Espera tudo ficar pronto e deixa em segundo plano
+    #[arg(long)]
+    pub wait: bool,
+    /// Desiste de esperar depois deste tempo
+    #[arg(long = "wait-timeout", value_name = "SEGUNDOS")]
+    pub wait_timeout: Option<u64>,
+    /// Segundos de espera antes do SIGKILL ao parar
+    #[arg(short = 't', long, value_name = "SEGUNDOS")]
+    pub timeout: Option<u64>,
+    /// Só estes serviços (e aqueles de que dependem)
+    #[arg(value_name = "SERVIÇO")]
+    pub services: Vec<String>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ComposeCmd {
+    /// Cria e inicia os contêineres do projeto
+    Up(ComposeUp),
+    /// Para e remove os contêineres e as redes do projeto
+    Down {
+        /// Apaga também os volumes do projeto, com os dados
+        #[arg(short = 'v', long)]
+        volumes: bool,
+        /// Remove também as imagens: local (as construídas aqui) ou all
+        #[arg(long, value_name = "QUAIS", value_parser = ["local", "all"])]
+        rmi: Option<String>,
+        /// Segundos de espera antes do SIGKILL
+        #[arg(short = 't', long, value_name = "SEGUNDOS")]
+        timeout: Option<u64>,
+        /// Aceito por compatibilidade: aqui sempre sai tudo do projeto
+        #[arg(long = "remove-orphans")]
+        remove_orphans: bool,
+    },
+    /// Lista os contêineres do projeto
+    Ps {
+        /// Mostra também os parados
+        #[arg(short = 'a', long)]
+        all: bool,
+        /// Mostra só os IDs
+        #[arg(short = 'q', long)]
+        quiet: bool,
+        #[arg(value_name = "SERVIÇO")]
+        services: Vec<String>,
+    },
+    /// Mostra o que os contêineres escreveram
+    Logs {
+        /// Continua acompanhando
+        #[arg(short = 'f', long)]
+        follow: bool,
+        /// Só as últimas N linhas de cada um
+        #[arg(short = 'n', long, value_name = "N")]
+        tail: Option<String>,
+        /// Sem o nome do contêiner em cada linha
+        #[arg(long = "no-log-prefix")]
+        no_log_prefix: bool,
+        #[arg(value_name = "SERVIÇO")]
+        services: Vec<String>,
+    },
+    /// Constrói as imagens dos serviços que têm build:
+    Build {
+        /// Ignora o cache
+        #[arg(long = "no-cache")]
+        no_cache: bool,
+        /// Confere se a imagem de base tem versão nova
+        #[arg(long)]
+        pull: bool,
+        #[arg(value_name = "SERVIÇO")]
+        services: Vec<String>,
+    },
+    /// Baixa as imagens do projeto
+    Pull {
+        #[arg(value_name = "SERVIÇO")]
+        services: Vec<String>,
+    },
+    /// Inicia os contêineres que já existem
+    Start {
+        #[arg(value_name = "SERVIÇO")]
+        services: Vec<String>,
+    },
+    /// Para os contêineres, sem remover
+    Stop {
+        /// Segundos de espera antes do SIGKILL
+        #[arg(short = 't', long, value_name = "SEGUNDOS")]
+        timeout: Option<u64>,
+        #[arg(value_name = "SERVIÇO")]
+        services: Vec<String>,
+    },
+    /// Reinicia os contêineres
+    Restart {
+        /// Segundos de espera antes do SIGKILL
+        #[arg(short = 't', long, value_name = "SEGUNDOS")]
+        timeout: Option<u64>,
+        #[arg(value_name = "SERVIÇO")]
+        services: Vec<String>,
+    },
+    /// Executa um comando no contêiner de um serviço
+    Exec {
+        /// Sem terminal virtual
+        #[arg(short = 'T', long = "no-tty")]
+        no_tty: bool,
+        /// Variável de ambiente (CHAVE=VALOR); pode repetir
+        #[arg(short = 'e', long = "env", value_name = "CHAVE=VALOR")]
+        env: Vec<String>,
+        /// Diretório de trabalho
+        #[arg(short = 'w', long, value_name = "DIRETÓRIO")]
+        workdir: Option<String>,
+        /// Usuário (nome ou uid[:gid])
+        #[arg(short = 'u', long, value_name = "USUÁRIO")]
+        user: Option<String>,
+        /// Qual deles, quando o serviço tem vários
+        #[arg(long, default_value_t = 1, value_name = "N")]
+        index: u32,
+        #[arg(value_name = "SERVIÇO")]
+        service: String,
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true, value_name = "COMANDO")]
+        command: Vec<String>,
+    },
+    /// Roda um comando em um contêiner novo de um serviço
+    Run {
+        /// Remove o contêiner quando terminar
+        #[arg(long)]
+        rm: bool,
+        /// Roda em segundo plano
+        #[arg(short = 'd', long)]
+        detach: bool,
+        /// Não sobe os serviços de que ele depende
+        #[arg(long = "no-deps")]
+        no_deps: bool,
+        /// Sem terminal virtual
+        #[arg(short = 'T', long = "no-tty")]
+        no_tty: bool,
+        /// Variável de ambiente (CHAVE=VALOR); pode repetir
+        #[arg(short = 'e', long = "env", value_name = "CHAVE=VALOR")]
+        env: Vec<String>,
+        /// Nome do contêiner
+        #[arg(long, value_name = "NOME")]
+        name: Option<String>,
+        #[arg(value_name = "SERVIÇO")]
+        service: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "COMANDO")]
+        command: Vec<String>,
+    },
+    /// Confere o arquivo e mostra como ficou
+    Config {
+        /// Só confere
+        #[arg(short = 'q', long)]
+        quiet: bool,
+        /// Mostra só os nomes dos serviços
+        #[arg(long)]
+        services: bool,
+        /// Mostra só as imagens
+        #[arg(long)]
+        images: bool,
+        /// Mostra só os volumes
+        #[arg(long)]
+        volumes: bool,
+    },
+    /// Lista os projetos que têm contêineres
+    Ls {
+        /// Mostra só os nomes
+        #[arg(short = 'q', long)]
+        quiet: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]

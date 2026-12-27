@@ -13,6 +13,8 @@ pub enum Source {
     Path(String),
     /// Um volume. Sem nome, é criado só para o contêiner.
     Volume(Option<String>),
+    /// Uma pasta na memória, com as opções dela.
+    Memory(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -101,10 +103,15 @@ pub fn mount(text: &str) -> Result<Mount> {
     let source = match kind {
         "bind" => Source::Path(source.ok_or_else(|| wrong("falta source=".into()))?),
         "volume" => Source::Volume(source),
-        "tmpfs" => return Err(wrong("type=tmpfs ainda não funciona".into())),
-        other => return Err(wrong(format!("type={other} não existe; use bind ou volume"))),
+        "tmpfs" => Source::Memory(memory_options(None, None)),
+        other => return Err(wrong(format!("type={other} não existe; use bind, volume ou tmpfs"))),
     };
     Ok(Mount { source, target, read_only })
+}
+
+pub fn memory_options(size: Option<u64>, mode: Option<u32>) -> String {
+    let size = size.map_or(String::new(), |n| format!(",size={n}"));
+    format!("mode={:o}{size}", mode.unwrap_or(0o1777))
 }
 
 /// `CHAVE=VALOR`. Só a chave quer dizer valor vazio.
@@ -203,7 +210,8 @@ mod tests {
         assert_eq!(full, Mount { source: Source::Volume(Some("dados".into())), target: "/dados".into(), read_only: true });
         assert_eq!(mount("type=bind,src=/tmp/a,dst=/a").unwrap().source, Source::Path("/tmp/a".into()));
         assert_eq!(mount("target=/x").unwrap().source, Source::Volume(None));
-        for bad in ["type=tmpfs,target=/t", "type=bind,target=/x", "type=bind,source=/x,target=rel", "source=x", "target=/x,nada=1"] {
+        assert_eq!(mount("type=tmpfs,target=/t").unwrap().source, Source::Memory("mode=1777".into()));
+        for bad in ["type=bind,target=/x", "type=bind,source=/x,target=rel", "source=x", "target=/x,nada=1"] {
             assert!(mount(bad).is_err(), "{bad}");
         }
     }

@@ -47,11 +47,10 @@ fn become_program(channel: &Channel, spec: &InitSpec) -> std::result::Result<Inf
     let name = cstring(&spec.hostname)?;
     check(unsafe { libc::sethostname(name.as_ptr(), spec.hostname.len()) }).doing("definir o nome da máquina")?;
     rootfs::detach_from_host()?;
-    if let Some(net) = &spec.bridge {
-        host_net::configure_inside(Some(net)).doing("ligar a rede")?;
-    } else {
-        // Na rede do computador o `lo` já existe e não é nosso para mexer.
-        let _ = host_net::configure_inside(None);
+    let network = host_net::configure_inside(&spec.bridges).doing("ligar a rede");
+    // Na rede do computador o `lo` já existe e não é nosso para mexer.
+    if !spec.bridges.is_empty() {
+        network?;
     }
     match rootfs::enter(&spec.rootfs, &spec.mounts, spec.program.tty)? {
         Some(pty) => {
@@ -116,7 +115,7 @@ pub fn run_step(step: &StepSpec) -> Result<i32> {
         rootfs: Rootfs::Folder(step.rootfs.clone()),
         hostname: "rustdock-build".into(),
         mounts: step.mounts.clone(),
-        bridge: None,
+        bridges: Vec::new(),
         program: step.program.clone(),
     };
     match run.begin(&spec) {

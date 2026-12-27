@@ -1,5 +1,7 @@
 //! Utilidades pequenas do motor.
 
+use std::time::Duration;
+
 use chrono::{SecondsFormat, Utc};
 
 /// Agora em RFC 3339 com milissegundos (UTC).
@@ -167,6 +169,27 @@ pub fn parse_bytes(s: &str) -> Result<u64, String> {
         return Err(format!("memória inválida: {s}"));
     }
     Ok((v * mult as f64) as u64)
+}
+
+/// `1h30m`, `1.5s`, `200ms`.
+pub fn parse_duration(text: &str) -> Option<Duration> {
+    let (mut total, mut rest) = (0.0, text);
+    while !rest.is_empty() {
+        let digits = rest.find(|c: char| !c.is_ascii_digit() && c != '.')?;
+        let unit_len = rest[digits..].find(|c: char| c.is_ascii_digit()).unwrap_or(rest.len() - digits);
+        let unit = match &rest[digits..digits + unit_len] {
+            "h" => 3600.0,
+            "m" => 60.0,
+            "s" => 1.0,
+            "ms" => 1e-3,
+            "us" | "µs" => 1e-6,
+            "ns" => 1e-9,
+            _ => return None,
+        };
+        total += rest[..digits].parse::<f64>().ok()? * unit;
+        rest = &rest[digits + unit_len..];
+    }
+    Duration::try_from_secs_f64(total).ok().filter(|_| !text.is_empty())
 }
 
 #[cfg(test)]

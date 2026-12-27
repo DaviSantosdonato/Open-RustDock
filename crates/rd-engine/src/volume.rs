@@ -31,6 +31,7 @@ pub struct Volume {
     pub mountpoint: String,
     pub size: u64,
     pub in_use: usize,
+    pub labels: BTreeMap<String, String>,
 }
 
 impl Engine {
@@ -44,6 +45,11 @@ impl Engine {
 
     /// O volume com esse nome, criado se faltar.
     pub fn ensure_volume(&self, name: Option<&str>, anonymous: bool) -> Result<VolumeMeta> {
+        self.ensure_labeled_volume(name, anonymous, BTreeMap::new())
+    }
+
+    /// As etiquetas só valem para um volume que ainda não existia.
+    pub fn ensure_labeled_volume(&self, name: Option<&str>, anonymous: bool, labels: BTreeMap<String, String>) -> Result<VolumeMeta> {
         let name = name.map_or_else(|| random_hex(32), str::to_string);
         if !valid_name(&name) {
             return Err(Error::other(format!("nome de volume inválido: {name}")));
@@ -53,7 +59,7 @@ impl Engine {
         }
         let data = self.volume_data_dir(&name);
         fs::create_dir_all(&data).map_err(|e| Error::io(&data, e))?;
-        let meta = VolumeMeta { name, created: now_rfc3339(), anonymous, labels: BTreeMap::new() };
+        let meta = VolumeMeta { name, created: now_rfc3339(), anonymous, labels };
         write_atomic(&self.volume_dir(&meta.name).join("volume.json"), &serde_json::to_vec_pretty(&meta)?)?;
         Ok(meta)
     }
@@ -88,6 +94,7 @@ impl Engine {
                     name: meta.name,
                     created: meta.created,
                     anonymous: meta.anonymous,
+                    labels: meta.labels,
                 }
             })
             .collect();

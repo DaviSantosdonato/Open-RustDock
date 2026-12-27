@@ -155,6 +155,12 @@ pub fn enter(rootfs: &Rootfs, mounts: &[BindMount], tty: bool) -> io::Result<Opt
     mount_sys(root)?;
     for m in mounts {
         let rel = Path::new(&m.target);
+        if m.in_memory {
+            let target = dir_inside(root, rel).doing(format_args!("preparar {}", m.target))?;
+            let read_only = if m.read_only { libc::MS_RDONLY } else { 0 };
+            mount_new(c"tmpfs", &target, libc::MS_NOSUID | libc::MS_NODEV | read_only, &m.source.to_string_lossy())?;
+            continue;
+        }
         let target = if m.source.is_dir() { dir_inside(root, rel) } else { file_inside(root, rel) };
         bind(&m.source, &target.doing(format_args!("preparar {}", m.target))?, m.read_only)?;
     }

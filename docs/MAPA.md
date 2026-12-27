@@ -19,9 +19,11 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 
 ## Etapa 2: igual ao Docker no dia a dia
 
-- [ ] Compose: `up`, `down`, `ps`, `logs`, `build`, com o mesmo `docker-compose.yml`.
+- [x] Compose: `up`, `down`, `ps`, `logs`, `build` e outros, com o mesmo `docker-compose.yml`, no terminal e no aplicativo.
+- [ ] Compose: `include`, `watch`, `network_mode: service:` e os campos que hoje só geram aviso.
 - [ ] Comandos que faltam: `stats`, `top`, `pause`, `unpause`, `rename`, `cp`, `diff`, `commit`, `save`, `load`, `export`, `import`, `port`, `attach`, `events`, `network connect` e `disconnect`, `container` e `image prune`.
-- [ ] Teste de saúde (`HEALTHCHECK`), IPv6, dispositivos e GPU.
+- [x] Teste de saúde (`HEALTHCHECK`), da imagem ou do Compose.
+- [ ] IPv6, dispositivos e GPU.
 - [ ] Contêineres com reinício automático voltam quando o computador liga.
 - [x] Camadas com overlayfs: o contêiner guarda só o que mudou, sem copiar a imagem.
 - [ ] Filtro de chamadas do sistema (seccomp) e opções `--cap-add`, `--cap-drop`, `--privileged` e `--read-only`.

@@ -2,11 +2,14 @@
 use anyhow::{bail, Result};
 use clap::Parser;
 use rd_core::registry::ProgressEvent;
+use rd_engine::build::BuildEvent;
 use rd_engine::{state_view, Engine};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::{BufRead, Read, Write};
 use std::time::{Duration, Instant};
+
+use crate::compose::{self, Say};
 
 const VERSION: u32 = 1;
 const MAX_REQUEST: u64 = 64 * 1024;
@@ -71,6 +74,26 @@ enum Request {
     RemoveNetwork {
         name: String,
     },
+    /// Sobe um projeto: de um arquivo novo ou, sem ele, do arquivo já usado.
+    ComposeUp {
+        #[serde(default)]
+        file: String,
+        #[serde(default)]
+        project: String,
+    },
+    ComposeStart {
+        project: String,
+    },
+    ComposeStop {
+        project: String,
+    },
+    ComposeRestart {
+        project: String,
+    },
+    /// Os volumes ficam.
+    ComposeDown {
+        project: String,
+    },
 }
 
 fn required(value: &str, field: &str) -> Result<()> {
@@ -113,6 +136,39 @@ impl Progress {
             let _ = line(&json!({"version": VERSION, "progress": {"text": text, "done": done}}));
         }
     }
+}
+
+/// Faz algo com um projeto, contando o andamento, e junta os avisos no fim.
+fn project(message: String, act: impl FnOnce(compose::Tell) -> Result<()>) -> Result<Value> {
+    let mut download = Progress::default().sink();
+    let mut warnings = Vec::new();
+    let note = |text: String, done: Option<f64>| {
+        let _ = line(&json!({"version": VERSION, "progress": {"text": text, "done": done}}));
+    };
+    act(&mut |say| match say {
+        Say::Download(event) | Say::Build(BuildEvent::Download(event)) => download(event),
+        Say::Build(BuildEvent::Step { number, total, .. }) => {
+            note(format!("Construindo: passo {number} de {total}"), Some((number - 1) as f64 / total.max(1) as f64))
+        }
+        Say::Build(BuildEvent::StepDone { .. }) => {}
+        Say::Warning(text) | Say::Build(BuildEvent::Warning(text)) => warnings.push(text),
+        Say::Doing(text) | Say::Done(text) => {
+            let mut letters = text.chars();
+            let first = letters.next().into_iter().flat_map(char::to_uppercase);
+            note(first.chain(letters).collect(), None)
+        }
+    })?;
+    let warnings: String = warnings.iter().map(|w| format!("\nAviso: {w}")).collect();
+    Ok(json!({"message": message + &warnings}))
+}
+
+fn project_containers(engine: &Engine, name: &str) -> Result<Vec<rd_engine::ContainerRecord>> {
+    required(name, "projeto")?;
+    let list = compose::containers(engine, name, &[])?;
+    if list.is_empty() {
+        bail!("o projeto {name} não tem contêineres");
+    }
+    Ok(list)
 }
 
 fn snapshot(engine: &Engine) -> Result<Value> {
@@ -243,6 +299,38 @@ fn execute(request: Request) -> Result<Value> {
             required(&name, "nome")?;
             engine.remove_network(&name)?;
             json!({"message": "Rede removida"})
+        }
+        Request::ComposeUp { file, project: name } => {
+            let files = match file.trim() {
+                "" => {
+                    let list = project_containers(&engine, &name)?;
+                    let files = list[0].config.labels.get(compose::FILES).map_or("", String::as_str);
+                    files.split(',').filter(|f| !f.is_empty()).map(Into::into).collect()
+                }
+                file => vec![file.into()],
+            };
+            if files.is_empty() {
+                bail!("não sei de qual arquivo veio o projeto {name}; abra o arquivo de novo");
+            }
+            let place = compose::Where { files, name: Some(name).filter(|n| !n.is_empty()), ..Default::default() };
+            let file = place.project()?;
+            project(format!("Projeto {} no ar", file.name), |tell| compose::up(&engine, &file, &Default::default(), tell).map(drop))?
+        }
+        Request::ComposeStart { project: name } => {
+            let list = project_containers(&engine, &name)?;
+            project(format!("Projeto {name} iniciado"), |tell| compose::start(&engine, list, tell))?
+        }
+        Request::ComposeStop { project: name } => {
+            let list = project_containers(&engine, &name)?;
+            project(format!("Projeto {name} parado"), |tell| compose::stop(&engine, list, None, tell))?
+        }
+        Request::ComposeRestart { project: name } => {
+            let list = project_containers(&engine, &name)?;
+            project(format!("Projeto {name} reiniciado"), |tell| compose::restart(&engine, list, None, tell))?
+        }
+        Request::ComposeDown { project: name } => {
+            project_containers(&engine, &name)?;
+            project(format!("Projeto {name} removido"), |tell| compose::down(&engine, &name, &Default::default(), tell))?
         }
     })
 }

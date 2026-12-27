@@ -21,14 +21,20 @@ impl Engine {
     /// Zera o que sobrou da vez passada e garante um endereço na rede. Chamado
     /// por quem já cuida do contêiner (`own_container`).
     pub(crate) fn prepare_start(&self, id: &str) -> Result<ContainerRecord> {
-        let network = self.usable_network(&self.read_record(id)?.config.network)?;
+        let config = self.read_record(id)?.config;
+        let network = self.usable_network(&config.network)?;
+        let extras = config.extra_networks.iter().map(|n| self.usable_network(n)).collect::<Result<Vec<_>>>()?;
         locked(&self.containers_lock(), || {
             let ip = match network.range() {
                 Some(_) => Some(self.allocate_ip(&network, id)?),
                 None => None,
             };
+            let mut extra_ips = std::collections::BTreeMap::new();
+            for net in &extras {
+                extra_ips.insert(net.name.clone(), self.allocate_ip(net, id)?);
+            }
             self.update_record(id, |r| {
-                r.state = super::ContainerState { ip, rootless: !runtime::is_root(), ..Default::default() };
+                r.state = super::ContainerState { ip, extra_ips, rootless: !runtime::is_root(), ..Default::default() };
             })
         })
     }

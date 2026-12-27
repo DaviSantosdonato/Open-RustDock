@@ -93,6 +93,12 @@ impl Engine {
             )));
         }
         let network = self.get_network(opts.network.as_deref().unwrap_or("bridge"))?;
+        for extra in &opts.extra_networks {
+            if !network.is_bridged() || !self.get_network(extra)?.is_bridged() {
+                return Err(Error::other(format!("as redes {} e {extra} não funcionam juntas", network.name)));
+            }
+        }
+        let healthcheck = opts.healthcheck.over(img.config.healthcheck.as_ref());
         let mut warnings = Vec::new();
         if !network.is_bridged() && !opts.ports.is_empty() {
             warnings.push(format!("as portas publicadas não valem na rede {}", network.name));
@@ -132,6 +138,10 @@ impl Engine {
             mounts,
             ports: opts.ports,
             network: network.name,
+            extra_networks: opts.extra_networks,
+            aliases: opts.aliases,
+            extra_hosts: opts.extra_hosts,
+            healthcheck,
             labels,
             memory: opts.memory,
             cpus: opts.cpus,

@@ -22,6 +22,10 @@ pub mod netlink;
 #[cfg(target_os = "linux")]
 mod nft;
 
+/// Etiquetas do Compose, as mesmas do Docker.
+pub const PROJECT: &str = "com.docker.compose.project";
+pub const SERVICE: &str = "com.docker.compose.service";
+
 pub use container::{
     exit_code_of, ContainerConfig, ContainerRecord, ContainerState, CreateOptions, MountSpec,
     PortSpec, Status,

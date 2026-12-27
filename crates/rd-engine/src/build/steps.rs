@@ -1,7 +1,6 @@
 //! As instruções do Dockerfile, menos o `FROM` e o `RUN`.
 
 use std::path::Path;
-use std::time::Duration;
 
 use rd_core::error::{Error, Result};
 use rd_core::layer::extract_layer;
@@ -13,7 +12,7 @@ use super::files::{self, Put, Source};
 use super::parse::{Heredoc, Instr, Lexer};
 use super::stage::Stage;
 use super::{expand, Builder};
-use crate::util::parse_signal;
+use crate::util::{parse_duration, parse_signal};
 
 impl Builder<'_> {
     /// Devolve `true` se o passo veio do cache.
@@ -23,10 +22,7 @@ impl Builder<'_> {
             "COPY" | "ADD" => return self.copy(stage, ins),
             "WORKDIR" => return self.workdir(stage, ins),
             "ARG" => self.arg(stage, ins)?,
-            "HEALTHCHECK" => {
-                stage.config.config.healthcheck = Some(healthcheck(ins)?);
-                self.warn("HEALTHCHECK fica gravado na imagem, mas o Open RustDock ainda não faz a verificação".into());
-            }
+            "HEALTHCHECK" => stage.config.config.healthcheck = Some(healthcheck(ins)?),
             _ => settings(stage, ins)?,
         }
         stage.note(&ins.text(), true);
@@ -306,7 +302,7 @@ fn healthcheck(ins: &Instr) -> Result<Value> {
     let mut out = json!({"Test": test});
     for (flag, field) in [("interval", "Interval"), ("timeout", "Timeout"), ("start-period", "StartPeriod"), ("start-interval", "StartInterval")] {
         if let Some(text) = ins.flag(flag) {
-            let time = duration(text).ok_or_else(|| ins.fail(format!("tempo inválido em --{flag}: '{text}' (use algo como 30s)")))?;
+            let time = parse_duration(text).ok_or_else(|| ins.fail(format!("tempo inválido em --{flag}: '{text}' (use algo como 30s)")))?;
             out[field] = json!(time.as_nanos() as u64);
         }
     }
@@ -316,31 +312,11 @@ fn healthcheck(ins: &Instr) -> Result<Value> {
     Ok(out)
 }
 
-/// `1h30m`, `1.5s`, `200ms`.
-fn duration(text: &str) -> Option<Duration> {
-    let (mut total, mut rest) = (0.0, text);
-    while !rest.is_empty() {
-        let digits = rest.find(|c: char| !c.is_ascii_digit() && c != '.')?;
-        let unit_len = rest[digits..].find(|c: char| c.is_ascii_digit()).unwrap_or(rest.len() - digits);
-        let unit = match &rest[digits..digits + unit_len] {
-            "h" => 3600.0,
-            "m" => 60.0,
-            "s" => 1.0,
-            "ms" => 1e-3,
-            "us" | "µs" => 1e-6,
-            "ns" => 1e-9,
-            _ => return None,
-        };
-        total += rest[..digits].parse::<f64>().ok()? * unit;
-        rest = &rest[digits + unit_len..];
-    }
-    Duration::try_from_secs_f64(total).ok().filter(|_| !text.is_empty())
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::parse::parse;
     use super::*;
+    use std::time::Duration;
     use rd_core::oci::ImageConfig;
 
     fn apply(text: &str) -> Result<Stage> {
@@ -384,6 +360,6 @@ mod tests {
         assert_eq!(h, json!({"Test": ["CMD-SHELL", "curl x"], "Interval": 90_000_000_000u64, "Retries": 2}));
         assert_eq!(healthcheck(&one("HEALTHCHECK CMD [\"a\"]")).unwrap()["Test"], json!(["CMD", "a"]));
         assert!(healthcheck(&one("HEALTHCHECK curl x")).is_err());
-        assert!(duration("5").is_none() && duration("").is_none() && duration("200ms") == Some(Duration::from_millis(200)));
+        assert!(parse_duration("5").is_none() && parse_duration("").is_none() && parse_duration("200ms") == Some(Duration::from_millis(200)));
     }
 }

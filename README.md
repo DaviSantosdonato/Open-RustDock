@@ -12,6 +12,7 @@ Motor de contêineres Linux escrito em Rust, com linha de comando e aplicativo d
 
 - Contêineres — criar com porta (TCP ou UDP), variáveis, pastas, volumes e rede; iniciar, parar, reiniciar, remover, abrir no navegador e ver os registros ao vivo.
 - Imagens OCI/Docker — baixar, listar, remover, construir com Dockerfile e enviar ao registro pela CLI.
+- Compose — subir vários contêineres juntos com um `compose.yaml`, pelo terminal ou pelo aplicativo.
 - Volumes e redes — listar, criar e remover.
 - Armazenamento local e comandos de diagnóstico pela CLI.
 
@@ -43,6 +44,27 @@ Os contêineres acessam a internet sem `iptables` instalado (o motor fala direto
 
 O que já funciona e o que ainda falta para chegar no Docker está no [mapa do projeto](docs/MAPA.md).
 
+## Subir vários contêineres juntos
+
+O `rustdock compose` lê o mesmo `compose.yaml` (ou `docker-compose.yml`) que o Docker Compose.
+
+```sh
+rustdock compose up -d      # cria e inicia tudo, na ordem certa
+rustdock compose ps         # mostra o que está no ar
+rustdock compose logs -f    # acompanha o que eles escrevem
+rustdock compose down       # remove contêineres e redes; os volumes ficam
+```
+
+Também há `build`, `pull`, `start`, `stop`, `restart`, `exec`, `run`, `config` e `ls`. Rodar `up` de novo recria só o que mudou no arquivo. O que ele aceita:
+
+- `depends_on` com espera pela saúde ou pelo fim do outro serviço, `healthcheck`, `profiles`, `scale` e `restart`;
+- `build`, `env_file`, `.env` com `${VARIAVEL:-padrão}`, `extends` e vários arquivos com `-f`;
+- volumes, pastas, `tmpfs`, `secrets` e `configs` de arquivo, várias redes com apelidos e faixas de portas.
+
+Campos do Docker que ainda não funcionam, como `privileged`, `cap_add`, `devices`, `dns` e `ulimits`, geram um aviso. `include` e `network_mode: service:` são recusados com o motivo.
+
+No aplicativo, clique em **Abrir projeto** e escolha o arquivo. Os contêineres do projeto aparecem juntos e podem ser iniciados, parados, atualizados e removidos de uma vez.
+
 ## Usar no Windows
 
 Abra o aplicativo. Na primeira vez ele cria o `open-rustdock`, um Linux só do motor no WSL 2, com nada além do próprio motor. Os outros Linux da pessoa não são alterados. Se o Windows ainda não tiver o WSL 2, o aplicativo oferece a instalação.
@@ -65,7 +87,7 @@ cargo check --workspace --locked
 
 Os crates `rd-core`, `rd-engine`, `rd-cli` e `rd-desktop` contêm respectivamente o armazenamento e os registros, o motor, a CLI e a janela nativa. O desktop conversa com a CLI por um protocolo JSON local via entrada e saída padrão, sem servidor HTTP.
 
-Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `construtor.sh`, `motor-dificil.sh`, `seg.sh` e os demais. Rode um de cada vez, porque eles usam as mesmas pastas. Testes unitários no Windows cobrem as partes portáveis.
+Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `construtor.sh`, `compose.sh`, `motor-dificil.sh`, `seg.sh` e os demais. Rode um de cada vez, porque eles usam as mesmas pastas. O `compose.sh` cria uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apaga. Testes unitários no Windows cobrem as partes portáveis.
 
 ## Telas
 
