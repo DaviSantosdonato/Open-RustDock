@@ -64,14 +64,21 @@ impl Engine {
         self.registry.push(&Reference::parse(image)?, on_event)
     }
 
-    /// Imagens cujo ID começa com `key`: todas as etiquetas da mesma imagem.
-    fn images_with_id(&self, key: &str) -> Result<Vec<ImageSummary>> {
-        let id = key.strip_prefix("sha256:").unwrap_or(key).to_ascii_lowercase();
-        if id.len() < 4 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+    /// Os nomes da imagem cujo ID começa com `key`.
+    fn names_by_id(&self, key: &str) -> Result<Vec<(Reference, Digest)>> {
+        let start = key.strip_prefix("sha256:").unwrap_or(key).to_ascii_lowercase();
+        if start.len() < 4 || !start.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Ok(Vec::new());
         }
-        let found: Vec<_> = self.list_images()?.into_iter().filter(|s| s.id.starts_with(&id)).collect();
-        if found.iter().any(|s| s.id != found[0].id) {
+        let (mut found, mut ids) = (Vec::new(), BTreeSet::new());
+        for (reference, digest) in self.store.names()? {
+            let Ok(manifest) = self.store.load_manifest(&digest) else { continue };
+            if manifest.config.digest.hex().starts_with(&start) {
+                ids.insert(manifest.config.digest);
+                found.push((reference, digest));
+            }
+        }
+        if ids.len() > 1 {
             return Err(Error::other(format!("mais de uma imagem começa com {key}; escreva mais do ID")));
         }
         Ok(found)
@@ -84,8 +91,7 @@ impl Engine {
                 return Ok((reference, digest));
             }
         }
-        let first = self.images_with_id(key)?.into_iter().next().ok_or_else(|| Error::ImageNotFound(key.to_string()))?;
-        Ok((Reference::parse(&first.repository)?.with_tag(&first.tag), first.manifest_digest.parse()?))
+        self.names_by_id(key)?.into_iter().next().ok_or_else(|| Error::ImageNotFound(key.to_string()))
     }
 
     /// A imagem pronta para uso, baixando se a política mandar.
@@ -98,7 +104,7 @@ impl Engine {
     ) -> Result<ResolvedImage> {
         let right_kind = |digest: &Digest| -> Result<bool> {
             let Some(platform) = platform else { return Ok(true) };
-            let (_, cfg) = self.store.load_config_for_manifest(digest)?;
+            let (_, cfg) = self.store.load_image(digest)?;
             let (os, arch) = (cfg.os.unwrap_or_default(), cfg.architecture.unwrap_or_default());
             Ok(Platform::parse(platform)?.matches(&os, &arch, cfg.variant.as_deref()))
         };
@@ -114,7 +120,7 @@ impl Engine {
                 self.find_image(key)?
             }
         };
-        let (manifest, config) = self.store.load_config_for_manifest(&manifest_digest)?;
+        let (manifest, config) = self.store.load_image(&manifest_digest)?;
         let rootfs = self.store.materialize_rootfs(&manifest, &config)?;
         Ok(ResolvedImage { image_id: manifest.config.digest.hex().to_string(), reference, manifest_digest, manifest, config, rootfs })
     }
@@ -122,13 +128,11 @@ impl Engine {
     /// Tira a etiqueta e, se era a última, a imagem. Devolve o que foi feito.
     pub fn remove_image(&self, key: &str, force: bool) -> Result<Vec<String>> {
         let (reference, digest) = self.find_image(key)?;
-        let id = self.store.load_manifest(&digest)?.0.config.digest.hex().to_string();
-        let tags: Vec<ImageSummary> = self.list_images()?.into_iter().filter(|s| s.id == id).collect();
-        // Pelo nome sai só aquela etiqueta; pelo ID ou digest, a imagem toda.
-        let by_name = Reference::parse(key).is_ok_and(|r| r == reference && r.digest.is_none());
-        let (go, stay): (Vec<_>, Vec<_>) = tags
-            .into_iter()
-            .partition(|s| !by_name || (s.repository == reference.name() && Some(&s.tag) == reference.tag.as_ref()));
+        let id = self.store.load_manifest(&digest)?.config.digest.hex().to_string();
+        let names: Vec<Reference> = self.names_by_id(&id)?.into_iter().map(|(r, _)| r).collect();
+        // Pelo nome sai só aquele nome; pelo ID, a imagem toda.
+        let by_name = Reference::parse(key).is_ok_and(|r| r == reference && names.contains(&r));
+        let (go, stay): (Vec<_>, Vec<_>) = names.into_iter().partition(|r| !by_name || *r == reference);
 
         if stay.is_empty() && !force {
             let users: Vec<String> = self.list_containers(true)?.into_iter().filter(|c| c.config.image_id == id).map(|c| c.config.name).collect();
@@ -140,9 +144,9 @@ impl Engine {
             }
         }
         let mut done = Vec::new();
-        for s in &go {
-            if self.store.remove_tag(&s.repository, &s.tag)? {
-                done.push(format!("etiqueta removida: {}:{}", s.name, s.tag));
+        for name in &go {
+            if self.store.remove_name(name)? {
+                done.push(format!("etiqueta removida: {}", name.display()));
             }
         }
         if stay.is_empty() {
@@ -160,19 +164,19 @@ impl Engine {
     pub fn tag_image(&self, source: &str, target: &str) -> Result<()> {
         let (_, digest) = self.find_image(source)?;
         let target = Reference::parse(target)?;
-        match (&target.tag, &target.digest) {
-            (Some(tag), None) => self.store.set_tag(&target.name(), tag, &digest),
-            _ => Err(Error::other("o nome novo não pode ter @sha256")),
+        if target.digest.is_some() {
+            return Err(Error::other("o nome novo não pode ter @sha256"));
         }
+        self.store.set_name(&target, &digest)
     }
 
     /// Tudo sobre a imagem, com os mesmos nomes de campo do Docker.
     pub fn inspect_image(&self, key: &str) -> Result<Value> {
         let (reference, digest) = self.find_image(key)?;
-        let (manifest, config) = self.store.load_config_for_manifest(&digest)?;
+        let (manifest, config) = self.store.load_image(&digest)?;
         let summary = self.store.summarize(&reference, &digest)?;
-        let same = self.list_images()?.into_iter().filter(|s| s.id == summary.id);
-        let tags: Vec<String> = same.map(|s| format!("{}:{}", s.name, s.tag)).collect();
+        let names = self.names_by_id(&summary.id)?;
+        let tags: Vec<String> = names.iter().filter(|(r, _)| r.tag.is_some()).map(|(r, _)| r.display()).collect();
         Ok(json!({
             "Id": format!("sha256:{}", summary.id),
             "RepoTags": tags,
@@ -202,7 +206,7 @@ impl Engine {
     /// Como a imagem foi feita, do passo mais novo ao mais antigo.
     pub fn image_history(&self, key: &str) -> Result<Vec<HistoryRow>> {
         let (_, digest) = self.find_image(key)?;
-        let (manifest, config) = self.store.load_config_for_manifest(&digest)?;
+        let (manifest, config) = self.store.load_image(&digest)?;
         let mut sizes = manifest.layers.iter().map(|l| l.size);
         let mut rows: Vec<HistoryRow> = config
             .history

@@ -38,129 +38,58 @@ fn short(id: &str) -> &str {
 // Progresso de pull / push
 // ---------------------------------------------------------------------------
 
+/// No terminal, uma barra; fora dele, uma linha por etapa.
 struct Progress {
-    tty: bool,
-    pb: ProgressBar,
-    push: bool,
-    layer_cached: bool,
-    said_extracting: bool,
+    bar: Option<ProgressBar>,
+    step: &'static str,
 }
 
 impl Progress {
-    fn new(push: bool) -> Self {
-        let tty = std::io::stderr().is_terminal();
-        let pb = ProgressBar::new(1);
-        if tty {
-            if let Ok(style) = ProgressStyle::with_template(
-                "{spinner:.cyan} {msg} [{wide_bar:.cyan/dim}] {bytes}/{total_bytes}",
-            ) {
-                pb.set_style(style.progress_chars("█▉░"));
-            }
-            pb.enable_steady_tick(Duration::from_millis(120));
-        }
-        Progress {
-            tty,
-            pb,
-            push,
-            layer_cached: false,
-            said_extracting: false,
-        }
+    fn new() -> Self {
+        let bar = std::io::stderr().is_terminal().then(|| {
+            let bar = ProgressBar::new_spinner();
+            bar.enable_steady_tick(Duration::from_millis(120));
+            bar
+        });
+        Progress { bar, step: "" }
     }
 
-    /// Linha de status acima da barra (ou direto no stdout quando não é terminal).
-    fn line(&self, msg: impl AsRef<str>) {
-        if self.tty {
-            self.pb.println(msg.as_ref());
-        } else {
-            println!("{}", msg.as_ref());
+    fn show(&mut self, step: &'static str, template: &str, done: u64, total: u64) {
+        let first = self.step != step;
+        self.step = step;
+        let Some(bar) = &self.bar else {
+            if first {
+                let size = if template.contains("bytes") { format!(" ({})", human_size(total)) } else { String::new() };
+                eprintln!("{step}{size}");
+            }
+            return;
+        };
+        if first {
+            if let Ok(style) = ProgressStyle::with_template(template) {
+                bar.set_style(style.progress_chars("█▉░"));
+            }
+            bar.set_message(step);
         }
+        bar.set_length(total);
+        bar.set_position(done);
     }
 
-    fn status(&self, msg: impl Into<String>) {
-        if self.tty {
-            self.pb.set_message(msg.into());
-        }
-    }
-
-    fn start_bar(&self, len: u64, msg: String) {
-        if self.tty {
-            self.pb.set_length(len.max(1));
-            self.pb.set_position(0);
-            self.pb.set_message(msg);
-        }
-    }
-
-    fn on_event(&mut self, ev: ProgressEvent) {
-        match ev {
-            ProgressEvent::Resolving { reference } => {
-                self.status(format!("consultando {reference}"));
-            }
-            ProgressEvent::LayerStart {
-                index,
-                total,
-                digest,
-                size,
-                cached,
-            } => {
-                self.layer_cached = cached;
-                let n = index + 1;
-                if cached {
-                    self.line(format!("camada {n}/{total} ({digest}) já está no cache local"));
-                    self.start_bar(1, format!("camada {n}/{total} em cache"));
-                } else {
-                    self.start_bar(size, format!("baixando camada {n}/{total} ({digest})"));
-                    if !self.tty {
-                        self.line(format!("baixando camada {n}/{total} ({digest}, {})", human_size(size)));
-                    }
-                }
-            }
-            ProgressEvent::LayerProgress { downloaded, .. } => {
-                if self.tty {
-                    self.pb.set_position(downloaded.min(self.pb.length().unwrap_or(downloaded)));
-                }
-            }
-            ProgressEvent::LayerDone { index, total, digest } => {
-                if !self.layer_cached {
-                    self.line(format!("✓ camada {}/{} ({digest}) pronta", index + 1, total));
-                }
-                if self.tty && !self.push {
-                    // a próxima camada (ou a extração) reinicia a barra
-                    self.pb.set_position(self.pb.length().unwrap_or(0));
-                }
-            }
-            ProgressEvent::Extracting { done, total } => {
-                if !self.said_extracting && !self.tty {
-                    self.line("montando o rootfs da imagem...");
-                    self.said_extracting = true;
-                }
-                if self.tty {
-                    self.pb.set_length(total.max(1) as u64);
-                    self.pb.set_position(done as u64);
-                    self.pb.set_message(format!("montando o rootfs ({done}/{total})"));
-                }
-            }
-            ProgressEvent::Uploading {
-                digest,
-                size,
-                index,
-                total,
-            } => {
-                self.line(format!("enviando {index}/{total} ({digest}, {})", human_size(size)));
-                self.start_bar(size, format!("enviando {index}/{total} ({digest})"));
-                if self.tty {
-                    self.pb.set_position(size);
-                }
-            }
-            ProgressEvent::Done => {
-                if self.tty {
-                    self.pb.finish_and_clear();
-                }
-            }
+    fn on_event(&mut self, event: ProgressEvent) {
+        const BYTES: &str = "{msg} [{wide_bar:.cyan/dim}] {bytes} de {total_bytes}, {bytes_per_sec}";
+        const STEPS: &str = "{msg} [{wide_bar:.cyan/dim}] {pos} de {len}";
+        match event {
+            ProgressEvent::Resolving { .. } => self.show("procurando a imagem", "{spinner:.cyan} {msg}", 0, 0),
+            ProgressEvent::Downloading { done, total } => self.show("baixando", BYTES, done, total),
+            ProgressEvent::Extracting { done, total } => self.show("abrindo as camadas", STEPS, done as u64, total as u64),
+            ProgressEvent::Uploading { done, total } => self.show("enviando", BYTES, done, total),
+            ProgressEvent::Done => self.finish(),
         }
     }
 
     fn finish(&self) {
-        self.pb.finish_and_clear();
+        if let Some(bar) = &self.bar {
+            bar.finish_and_clear();
+        }
     }
 }
 
@@ -292,7 +221,7 @@ pub(crate) fn prepare_create(engine: &Engine, a: &CommonRunArgs) -> Result<Creat
 
     // 3) garante a imagem (baixando conforme a política; com progresso se preciso)
     let resolved = {
-        let mut prog = Progress::new(false);
+        let mut prog = Progress::new();
         let res = engine.ensure_image(
             &a.image,
             a.platform.as_deref(),
@@ -584,7 +513,6 @@ pub fn cmd_build(engine: &Engine, a: &BuildArgs) -> Result<i32> {
             let _ = writeln!(out, "[{number}/{total}] {}", one_line(&text));
             let _ = out.flush();
         }
-        BuildEvent::Cached { .. } => {}
         BuildEvent::StepDone {
             cached, elapsed_ms, ..
         } => {
@@ -594,6 +522,7 @@ pub fn cmd_build(engine: &Engine, a: &BuildArgs) -> Result<i32> {
                 println!("    ✓ concluído em {:.1} s", elapsed_ms as f64 / 1000.0);
             }
         }
+        BuildEvent::Download(_) => {}
         BuildEvent::Warning(msg) => eprintln!("aviso: {msg}"),
     };
 
@@ -624,7 +553,7 @@ pub fn cmd_build(engine: &Engine, a: &BuildArgs) -> Result<i32> {
 // ---------------------------------------------------------------------------
 
 pub fn cmd_pull(engine: &Engine, a: &PullArgs) -> Result<i32> {
-    let mut prog = Progress::new(false);
+    let mut prog = Progress::new();
     let res = engine.pull(&a.image, a.platform.as_deref(), &mut |ev| prog.on_event(ev));
     prog.finish();
     let pulled = res.map_err(|e| anyhow!(e.to_string()))?;
@@ -645,7 +574,7 @@ pub fn cmd_push(engine: &Engine, a: &PushArgs) -> Result<i32> {
     if r.tag.is_none() && r.digest.is_none() {
         bail!("informe a tag no destino do push (ex.: usuario/app:1.0)");
     }
-    let mut prog = Progress::new(true);
+    let mut prog = Progress::new();
     let res = engine.push(&a.image, &mut |ev| prog.on_event(ev));
     prog.finish();
     let digest = res.map_err(|e| anyhow!(e.to_string()))?;

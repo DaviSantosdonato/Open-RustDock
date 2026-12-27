@@ -1,6 +1,7 @@
 //! Credenciais de registro em `~/.rustdock/config.json`.
 
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
@@ -40,11 +41,17 @@ impl AuthConfig {
             std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
         }
         let data = serde_json::to_vec_pretty(self)?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, &data).map_err(|e| Error::io(&tmp, e))?;
-        restrict_permissions(&tmp);
-        std::fs::rename(&tmp, path).map_err(|e| Error::io(path, e))?;
-        restrict_permissions(path);
+        // Já nasce fechado: ninguém mais lê a senha nem por um instante.
+        let tmp = path.with_extension(format!("tmp-{}", crate::store::random_hex(4)));
+        let mut options = std::fs::File::options();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let saved = options.open(&tmp).and_then(|mut f| f.write_all(&data).and_then(|()| f.sync_all())).and_then(|()| std::fs::rename(&tmp, path));
+        if let Err(e) = saved {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(Error::io(path, e));
+        }
         Ok(())
     }
 
@@ -77,16 +84,6 @@ impl AuthConfig {
         let host = Self::canonical_host(registry);
         self.auths.remove(host).is_some()
     }
-}
-
-fn restrict_permissions(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-    }
-    #[cfg(not(unix))]
-    let _ = path;
 }
 
 /// Pasta de dados padrão: `$RUSTDOCK_HOME` ou `~/.rustdock`.

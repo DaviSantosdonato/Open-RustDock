@@ -164,7 +164,7 @@ impl Engine {
         let containers = self.list_containers(true)?;
         let mut layers = BTreeMap::new();
         for s in self.list_images()? {
-            let manifest = self.store.load_manifest(&s.manifest_digest.parse()?)?.0;
+            let manifest = self.store.load_manifest(&s.manifest_digest.parse()?)?;
             layers.insert(s.id.clone(), manifest.layers);
         }
         let owners = |digest: &rd_core::Digest| layers.values().filter(|l| l.iter().any(|x| x.digest == *digest)).count();

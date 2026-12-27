@@ -98,12 +98,13 @@ impl Progress {
         move |event| {
             let (text, done) = match event {
                 ProgressEvent::Resolving { .. } => ("Procurando a imagem".to_string(), 0.0),
-                ProgressEvent::LayerProgress { index, total, downloaded, size } => {
-                    if self.last.is_some_and(|t| t.elapsed() < Duration::from_millis(120)) {
+                ProgressEvent::Downloading { done, total } => {
+                    let recent = self.last.is_some_and(|t| t.elapsed() < Duration::from_millis(120));
+                    if recent && done < total {
                         return;
                     }
-                    let part = downloaded as f64 / size.max(1) as f64;
-                    (format!("Baixando parte {} de {total}", index + 1), (index as f64 + part.min(1.0)) / total.max(1) as f64)
+                    let mb = |n: u64| n.div_ceil(1_000_000);
+                    (format!("Baixando {} de {} MB", mb(done), mb(total)), done as f64 / total.max(1) as f64)
                 }
                 ProgressEvent::Extracting { .. } => ("Preparando os arquivos".to_string(), 1.0),
                 _ => return,

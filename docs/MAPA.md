@@ -5,7 +5,8 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 ## Pronto e testado em contêiner de verdade
 
 - Rodar, parar, religar, reiniciar, remover, ver registros e executar comandos.
-- Baixar imagens e construir com Dockerfile. Enviar ao registro existe, mas ainda não foi testado nesta rodada.
+- Baixar imagens e enviar a um registro.
+- Construir com Dockerfile: várias etapas, cache, textos dentro do próprio arquivo, `RUN --mount` com cache, `ONBUILD`, `ADD` de `.tar` e de endereço da internet.
 - Volumes, portas publicadas (TCP e UDP), limites de memória, CPU e processos.
 - Internet sem `iptables` instalado, redes próprias e contêineres que se acham pelo nome.
 - Isolamento: processos, poderes de root reduzidos, ajustes do kernel somente leitura.
@@ -28,7 +29,7 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 ## Etapa 3: conversa com o mundo Docker
 
 - [ ] API compatível com a do Docker, para VS Code, extensões e ferramentas de CI funcionarem sem mudança.
-- [ ] Imagens para várias arquiteturas, cache de build e segredos no build.
+- [ ] Construir para várias arquiteturas, segredos e SSH no build, `ADD` de repositório git e de `.tar.xz`.
 - [ ] Controlar outro computador pela rede (contextos).
 
 ## Etapa 4: o pacote completo do Docker Desktop

@@ -9,7 +9,6 @@ description = "Núcleo do Open RustDock: imagens OCI, registro, store e camadas"
 
 [dependencies]
 base64.workspace = true
-chrono.workspace = true
 flate2.workspace = true
 filetime.workspace = true
 fs2.workspace = true
@@ -17,6 +16,7 @@ hex.workspace = true
 libc.workspace = true
 rand.workspace = true
 reqwest.workspace = true
+ruzstd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

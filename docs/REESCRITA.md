@@ -1,14 +1,12 @@
 # Reescrita: o que falta
 
-Pronto e testado: contêineres, redes, volumes, isolamento, terminal, supervisor e a parte de imagens do motor.
+Pronto e testado no Linux: contêineres, redes, volumes, isolamento, terminal, supervisor, imagens, camadas, registro e o construtor de imagens.
 
 Falta, nesta ordem:
 
-1. `rd-core`: registro, camadas e armazenamento, com o download mostrado em bytes e a limpeza sem apagar o que está sendo baixado.
-2. Construtor de imagens (`rd-engine/src/build`).
-3. Comandos do terminal (`rd-cli/src/commands.rs`).
-4. Recompilar o motor que vai dentro do aplicativo e repetir tudo pela tela.
+1. Comandos do terminal (`rd-cli/src/commands.rs` e vizinhos).
+2. Recompilar o motor que vai dentro do aplicativo e repetir tudo pela tela.
 
-Testes: `cargo test` no Linux e no Windows, e no Linux `testes/motor-teste.sh`, `testes/motor-dificil.sh`, `testes/seg.sh` e `testes/seg2.sh`.
+Testes: `cargo test` no Windows e, no Linux, os arquivos de `testes/`: `ciclo.sh` compila, `unidade.sh` roda os testes de código e os outros usam contêineres de verdade. `imagens-registro.sh` vem antes de `construtor.sh`. Rode um de cada vez: eles usam as mesmas pastas.
 
 Os arquivos JSON gravados e a versão 1 da conversa com o aplicativo não podem mudar.
