@@ -133,9 +133,12 @@ impl Published {
     /// Baixa um `.tar.gz` e troca os programas que estiverem ao lado de `me`.
     pub fn install_pack(&self, name: &str, me: &Path, programs: &[&str]) -> Result<()> {
         clean(me);
-        let pack = beside(me, "novo");
+        let pack = pack_beside(me);
         let done = self.fetch(name, &pack).and_then(|()| swap_from_pack(&pack, me, programs));
         let _ = fs::remove_file(&pack);
+        if done.is_err() {
+            programs.iter().for_each(|p| clean(&me.with_file_name(p)));
+        }
         done
     }
 }
@@ -164,6 +167,11 @@ fn swap_from_pack(pack: &Path, me: &Path, programs: &[&str]) -> Result<()> {
     done
 }
 
+/// Com nome próprio: o programa novo sai dele com o final `novo`.
+fn pack_beside(me: &Path) -> PathBuf {
+    beside(me, "pacote")
+}
+
 fn beside(me: &Path, suffix: &str) -> PathBuf {
     let mut name = me.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{suffix}-{}", std::process::id()));
@@ -173,7 +181,7 @@ fn beside(me: &Path, suffix: &str) -> PathBuf {
 /// No Windows o programa antigo só pode ser apagado depois de fechado.
 pub fn clean(me: &Path) {
     let name = me.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let old = [format!("{name}.antigo-"), format!("{name}.novo-")];
+    let old = ["antigo", "novo", "pacote"].map(|end| format!("{name}.{end}-"));
     for entry in me.parent().and_then(|p| fs::read_dir(p).ok()).into_iter().flatten().flatten() {
         if old.iter().any(|o| entry.file_name().to_string_lossy().starts_with(o)) {
             let _ = fs::remove_file(entry.path());
@@ -268,7 +276,7 @@ mod tests {
             h.set_mode(0o755);
             tar.append_data(&mut h, name, &b"novo"[..]).unwrap();
         }
-        let (pack, me) = (dir.join("pack"), dir.join("a"));
+        let (pack, me) = (pack_beside(&dir.join("a")), dir.join("a"));
         fs::write(&pack, tar.into_inner().unwrap().finish().unwrap()).unwrap();
         fs::write(&me, "velho").unwrap();
         fs::write(dir.join("b"), "velho").unwrap();
