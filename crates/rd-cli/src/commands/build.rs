@@ -16,6 +16,8 @@ pub fn show(event: BuildEvent, progress: &mut Progress) {
         BuildEvent::StepDone { elapsed_ms, .. } => println!("    ✓ concluído em {:.1} s", elapsed_ms as f64 / 1000.0),
         BuildEvent::Download(event) => progress.event(event),
         BuildEvent::Warning(text) => eprintln!("aviso: {text}"),
+        // Sem `capture` a saída já vai direto à tela.
+        BuildEvent::Log(_) => {}
     }
 }
 
@@ -30,6 +32,7 @@ pub fn build(engine: &Engine, a: BuildArgs) -> Result<i32> {
         target: a.target,
         pull: a.pull,
         platform: a.platform,
+        ..Default::default()
     };
     let mut progress = Progress::default();
     let report = build::build(engine, &options, &mut |event| show(event, &mut progress))?;

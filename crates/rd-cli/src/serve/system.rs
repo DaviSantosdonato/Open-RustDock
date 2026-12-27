@@ -3,7 +3,7 @@
 use anyhow::Result;
 use rd_engine::container::{stats::total_memory, Status};
 use rd_engine::filter::{Filters, EVENT_FILTERS};
-use rd_engine::util::parse_when;
+use rd_engine::util::{parse_when, rfc3339};
 use serde_json::{json, Value};
 
 use super::create::{text, texts};
@@ -11,7 +11,7 @@ use super::http::{gone, Conn, Request};
 use super::{filters, name, wrong, Api, API, API_MIN};
 
 /// O construtor que temos é o antigo do Docker.
-const ABOUT: [(&str, &str); 5] = [("Docker-Experimental", "false"), ("Ostype", "linux"), ("Builder-Version", "1"), ("Swarm", "inactive"), ("Cache-Control", "no-cache")];
+const ABOUT: [(&str, &str); 5] = [("Docker-Experimental", "false"), ("Ostype", "linux"), ("Builder-Version", "2"), ("Swarm", "inactive"), ("Cache-Control", "no-cache")];
 
 pub fn ping(r: &Request, c: &mut Conn) -> Result<()> {
     if r.method == "HEAD" {
@@ -96,8 +96,12 @@ pub fn df(api: &Api, c: &mut Conn) -> Result<()> {
         Ok(view)
     });
     let volumes = volumes.collect::<Result<Vec<_>>>()?;
+    let build: Vec<Value> = e.build_cache().iter().map(|b| {
+        json!({"ID": b.id, "Type": b.kind, "Description": b.about, "InUse": false, "Shared": false, "Size": b.size, "UsageCount": 1,
+            "CreatedAt": rfc3339(b.used), "LastUsedAt": rfc3339(b.used)})
+    }).collect();
     let layers: u64 = df.images.iter().map(|i| i.size).sum();
-    Ok(c.json(200, &json!({"LayersSize": layers, "Images": e.image_rows()?, "Containers": containers, "Volumes": volumes, "BuildCache": []}))?)
+    Ok(c.json(200, &json!({"LayersSize": layers, "Images": e.image_rows()?, "Containers": containers, "Volumes": volumes, "BuildCache": build}))?)
 }
 
 pub fn login(api: &Api, c: &mut Conn) -> Result<()> {

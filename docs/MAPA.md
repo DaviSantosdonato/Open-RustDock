@@ -33,7 +33,7 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 ## Etapa 3: conversa com o mundo Docker
 
 - [x] API compatível com a do Docker, testada com o `docker` e o `docker compose` oficiais, no Linux e no Windows.
-- [ ] BuildKit pela API, para o `docker build` novo e o `buildx`.
+- [x] BuildKit pela API, para o `docker build` novo e o `buildx`.
 - [ ] API testada com VS Code (Dev Containers), Testcontainers e ferramentas de CI.
 - [ ] Construir para várias arquiteturas, segredos e SSH no build, `ADD` de repositório git e de `.tar.xz`.
 - [ ] Controlar outro computador pela rede (contextos).

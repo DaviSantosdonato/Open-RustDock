@@ -584,6 +584,7 @@ impl Reader<'_> {
             pull: at.one("pull", At::yes)?.unwrap_or(false),
             platform: platforms.into_iter().next(),
             tags: at.one("tags", At::texts)?.unwrap_or_default(),
+            ..Default::default()
         })
     }
 

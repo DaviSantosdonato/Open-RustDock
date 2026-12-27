@@ -4,6 +4,8 @@
 //! no cache pelo resumo de tudo que influi no passo: a configuração que não
 //! influi (`CMD`, `LABEL`...) pode mudar sem refazer nada.
 
+mod cache;
+mod client;
 mod files;
 mod parse;
 mod run;
@@ -14,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::Read;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 use rd_core::error::{Error, Result};
@@ -23,11 +26,14 @@ use rd_core::registry::ProgressEvent;
 use rd_core::store::{random_hex, write_atomic};
 use rd_core::{Digest, Platform};
 use serde::Serialize;
+use sha2::{Digest as _, Sha256};
 
 use crate::image::{PullPolicy, ResolvedImage};
 use crate::util::now_rfc3339;
 use crate::Engine;
-use files::{Filter, Source};
+pub use cache::Cached;
+pub use client::{Client, Context, Local, Secret};
+use files::{Filter, Put, Source};
 use parse::{parse, Instr, Lexer};
 use stage::{Cache, Stage};
 pub(crate) use steps::with_changes;
@@ -46,6 +52,20 @@ pub struct BuildOptions {
     pub pull: bool,
     pub platform: Option<String>,
     pub labels: BTreeMap<String, String>,
+    pub client: Option<Arc<dyn Client>>,
+    /// Os arquivos do contexto quem entrega é o `client`, e só se precisar.
+    pub remote: bool,
+    pub contexts: BTreeMap<String, Context>,
+    /// Etapas que não usam o cache.
+    pub no_cache_for: Vec<String>,
+    /// Não cria imagem.
+    pub only_files: bool,
+    /// O que os comandos escrevem vira `BuildEvent::Log`, em vez de ir à tela.
+    pub capture: bool,
+    /// `nome:ip` a mais no `/etc/hosts` dos comandos.
+    pub hosts: Vec<String>,
+    /// A rede dos comandos: `none` ou, no padrão, a do computador.
+    pub network: Option<String>,
 }
 
 impl BuildOptions {
@@ -61,9 +81,11 @@ pub enum BuildEvent {
     /// A imagem de base está sendo baixada.
     Download(ProgressEvent),
     Warning(String),
+    /// Um pedaço do que o comando escreveu.
+    Log(Vec<u8>),
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct BuildReport {
     pub image_id: String,
     pub manifest_digest: String,
@@ -96,6 +118,10 @@ struct Builder<'a> {
     opts: &'a BuildOptions,
     on_event: &'a mut dyn FnMut(BuildEvent),
     context: PathBuf,
+    /// O que já veio do contexto remoto: nada, alguns caminhos ou tudo.
+    fetched: Option<Option<Vec<String>>>,
+    /// Os caminhos do contexto que o Dockerfile cita, se der para saber.
+    cited: Option<Vec<String>>,
     filter: Filter,
     /// Pasta deste build, apagada no fim.
     work: PathBuf,
@@ -103,6 +129,8 @@ struct Builder<'a> {
     plans: Vec<Plan>,
     /// Etapas já prontas, na posição delas no arquivo.
     done: Vec<Option<Stage>>,
+    /// A etapa de agora não usa o cache.
+    fresh: bool,
     images: HashMap<(String, String), ResolvedImage>,
     global_args: BTreeMap<String, String>,
     used_args: BTreeSet<String>,
@@ -126,8 +154,8 @@ fn expand(stage: &Stage, ins: &Instr, text: &str) -> Result<String> {
 pub fn build(engine: &Engine, opts: &BuildOptions, on_event: &mut dyn FnMut(BuildEvent)) -> Result<BuildReport> {
     let started = Instant::now();
     let names = opts.tags.iter().map(|t| image_name(t)).collect::<Result<Vec<_>>>()?;
-    let context = fs::canonicalize(&opts.context).map_err(|e| Error::io(&opts.context, e))?;
-    if !context.is_dir() {
+    let context = if opts.remote { PathBuf::new() } else { fs::canonicalize(&opts.context).map_err(|e| Error::io(&opts.context, e))? };
+    if !opts.remote && !context.is_dir() {
         return Err(Error::other(format!("{} não é uma pasta", context.display())));
     }
     let (text, path) = read_dockerfile(opts, &context)?;
@@ -138,15 +166,18 @@ pub fn build(engine: &Engine, opts: &BuildOptions, on_event: &mut dyn FnMut(Buil
     let work = engine.store.temp_path("build");
     fs::create_dir_all(&work).map_err(|e| Error::io(&work, e))?;
     let mut builder = Builder {
-        filter: Filter::load(&context, path.as_deref())?,
+        filter: Filter::load(path.as_deref().and_then(|p| p.parent()).filter(|_| opts.remote).unwrap_or(&context), path.as_deref())?,
         cache_dir: engine.store.root().join("buildcache"),
         engine,
         opts,
         on_event,
         context,
+        fetched: None,
+        cited: None,
         work,
         plans: Vec::new(),
         done: Vec::new(),
+        fresh: false,
         images: HashMap::new(),
         global_args: platform_args(&target_platform),
         used_args: BTreeSet::new(),
@@ -159,6 +190,7 @@ pub fn build(engine: &Engine, opts: &BuildOptions, on_event: &mut dyn FnMut(Buil
     let target = builder.target()?;
     let needed = builder.needed(target);
     builder.total = needed.iter().map(|i| builder.plans[*i].steps.len() + 1).sum();
+    builder.cited = builder.cited_paths(&needed);
     for index in needed {
         let stage = builder.stage(index)?;
         builder.done[index] = Some(stage);
@@ -168,8 +200,16 @@ pub fn build(engine: &Engine, opts: &BuildOptions, on_event: &mut dyn FnMut(Buil
         let list = unused.into_iter().cloned().collect::<Vec<_>>().join(", ");
         builder.warn(format!("nenhum ARG do Dockerfile usa: {list}"));
     }
-    let stage = builder.done[target].take().ok_or_else(|| Error::other("a etapa final não foi feita"))?;
-    let mut report = builder.finish(stage, &names)?;
+    let mut stage = builder.done[target].take().ok_or_else(|| Error::other("a etapa final não foi feita"))?;
+    builder.check()?;
+    if let Some(client) = opts.client.as_ref().filter(|c| c.wants_files()) {
+        client.export(&stage.look(&engine.store)?)?;
+    }
+    let mut report = if opts.only_files {
+        BuildReport { cached_steps: builder.cached, warnings: std::mem::take(&mut builder.warnings), ..Default::default() }
+    } else {
+        builder.finish(stage, &names)?
+    };
     report.duration_ms = started.elapsed().as_millis();
     Ok(report)
 }
@@ -219,7 +259,7 @@ impl Builder<'_> {
     }
 
     fn cache(&self) -> Cache {
-        Cache { store: self.engine.store.clone(), dir: self.cache_dir.clone(), read: !self.opts.no_cache }
+        Cache { store: self.engine.store.clone(), dir: self.cache_dir.clone(), read: !self.opts.no_cache && !self.fresh }
     }
 
     fn new_folder(&self) -> Result<PathBuf> {
@@ -278,6 +318,9 @@ impl Builder<'_> {
 
     /// A etapa chamada `key` (nome ou número), entre as anteriores a `before`.
     fn position(&self, key: &str, before: usize) -> Option<usize> {
+        if self.opts.contexts.contains_key(key) {
+            return None;
+        }
         let named = (0..before).rev().find(|i| self.plans[*i].name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(key)));
         named.or_else(|| key.parse().ok().filter(|i| *i < before))
     }
@@ -312,6 +355,66 @@ impl Builder<'_> {
         needed
     }
 
+    /// O que os `COPY` pedem do contexto, para não trazer o resto. Nada se
+    /// algum nome só der para saber na hora.
+    fn cited_paths(&self, needed: &BTreeSet<usize>) -> Option<Vec<String>> {
+        let mut out = Vec::new();
+        for ins in needed.iter().flat_map(|i| &self.plans[*i].steps) {
+            let mut words = match ins.kw.as_str() {
+                "COPY" | "ADD" if ins.flag("from").is_none() => {
+                    let mut words = ins.json().unwrap_or_else(|| ins.args.split_whitespace().map(String::from).collect());
+                    words.pop();
+                    words
+                }
+                "RUN" => {
+                    let mounts = ins.flags.iter().filter(|(name, _)| name == "mount").map(|(_, v)| v.split(',').collect::<Vec<_>>());
+                    let ours = mounts.filter(|m| !m.iter().any(|p| p.starts_with("from=") || (p.starts_with("type=") && *p != "type=bind")));
+                    ours.map(|m| m.iter().find_map(|p| p.strip_prefix("source=").or(p.strip_prefix("src="))).unwrap_or("/").to_string()).collect()
+                }
+                _ => continue,
+            };
+            words.retain(|w| !w.starts_with("<<") && !w.contains("://") && !w.starts_with("git@"));
+            for word in words {
+                let clean = inside(&word);
+                if clean.is_empty() || clean.contains(['$', '"', '\'', '\\']) {
+                    return None;
+                }
+                out.push(clean);
+            }
+        }
+        Some(out)
+    }
+
+    /// Traz os arquivos do contexto se ainda não vieram.
+    fn bring(&mut self, path: &str) -> Result<()> {
+        let Some(client) = self.opts.client.as_ref().filter(|_| self.opts.remote) else { return Ok(()) };
+        let path = inside(path);
+        let has = |list: &Option<Vec<String>>| list.as_ref().is_none_or(|l| l.contains(&path));
+        if self.fetched.as_ref().is_some_and(has) {
+            return Ok(());
+        }
+        let list = if self.fetched.is_none() { self.cited.clone().filter(|l| l.contains(&path)) } else { None };
+        self.context = client.files("context", list.as_deref())?;
+        self.fetched = Some(list);
+        Ok(())
+    }
+
+    /// A pasta de um `--build-context`.
+    fn folder(&self, name: &str) -> Result<Option<PathBuf>> {
+        match (self.opts.contexts.get(name), &self.opts.client) {
+            (Some(Context::Folder(dir)), _) => Ok(Some(dir.clone())),
+            (Some(Context::Client), Some(client)) => client.files(name, None).map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    fn check(&self) -> Result<()> {
+        match &self.opts.client {
+            Some(client) if client.stopped() => Err(Error::other("build cancelado")),
+            _ => Ok(()),
+        }
+    }
+
     fn begin(&mut self, text: String) -> Instant {
         self.number += 1;
         (self.on_event)(BuildEvent::Step { number: self.number, total: self.total, text });
@@ -324,13 +427,27 @@ impl Builder<'_> {
     }
 
     fn stage(&mut self, index: usize) -> Result<Stage> {
+        self.check()?;
         let plan = &self.plans[index];
+        let number = index.to_string();
+        self.fresh = self.opts.no_cache_for.iter().any(|n| Some(n) == plan.name.as_ref() || *n == number);
         let (from, base, platform, mut steps) = (plan.from.clone(), plan.base.clone(), plan.platform.clone(), plan.steps.clone());
         let start = self.begin(from.text());
         let dir = self.work.join(format!("etapa-{index}"));
         let parent = self.position(&base, index).filter(|_| base.parse::<usize>().is_err());
         let mut stage = if let Some(parent) = parent.and_then(|i| self.done[i].as_ref()) {
             parent.fork(dir)
+        } else if let Some(folder) = self.folder(&base)? {
+            let config = ImageConfig { os: Some(platform.os.clone()), architecture: Some(platform.architecture.clone()), ..Default::default() };
+            let mut stage = Stage::new(config, Vec::new(), None, dir);
+            let source = Source::folder(&folder)?;
+            let mut hash = Sha256::new();
+            source.hash(false, &mut hash)?;
+            let key = self.cache().key(&stage, &format!("CONTEXT {}", hex::encode(hash.finalize())));
+            if !stage.repeat(&self.cache(), &key, &from.text()) {
+                stage.change(&self.cache(), &[key], &from.text(), &[], |root| Put::default().place(&source, root, "/"))?;
+            }
+            stage
         } else if base == "scratch" {
             let config = ImageConfig {
                 os: Some(platform.os.clone()),
@@ -354,6 +471,7 @@ impl Builder<'_> {
             steps = list;
         }
         for ins in &steps {
+            self.check()?;
             let start = self.begin(ins.text());
             let cached = self.step(&mut stage, ins)?;
             self.end(start, cached);
@@ -363,13 +481,20 @@ impl Builder<'_> {
 
     /// Uma imagem do computador ou do registro, buscada uma vez só por build.
     fn image(&mut self, name: &str, platform: &Platform) -> Result<ResolvedImage> {
+        let name = match self.opts.contexts.get(name) {
+            Some(Context::Image(other)) => other.as_str(),
+            _ => name,
+        };
         let key = (name.to_string(), platform.to_string());
         if let Some(image) = self.images.get(&key) {
             return Ok(image.clone());
         }
         let policy = if self.opts.pull { PullPolicy::Always } else { PullPolicy::Missing };
+        let registry = Reference::parse(name)?.registry;
+        let login = self.opts.client.as_ref().map(|c| c.login(&registry)).transpose()?.flatten();
+        let other = login.map(|(user, pass)| self.engine.with_login(&registry, &user, &pass)).transpose()?;
         let on_event = &mut *self.on_event;
-        let image = self.engine.ensure_image(name, Some(&key.1), policy, Some(&mut |e| on_event(BuildEvent::Download(e))))?;
+        let image = other.as_ref().unwrap_or(self.engine).ensure_image(name, Some(&key.1), policy, Some(&mut |e| on_event(BuildEvent::Download(e))))?;
         self.images.insert(key, image.clone());
         Ok(image)
     }
@@ -382,19 +507,27 @@ impl Builder<'_> {
         self.image(name, &platform).map_err(|e| ins.fail(format!("{name}: {e}")))
     }
 
-    /// Resume os arquivos da etapa ou imagem `from`, sem abrir nada.
-    fn origin_state(&mut self, ins: &Instr, from: &str) -> Result<String> {
-        if let Some(stage) = self.position(from, self.plans.len()).and_then(|i| self.done[i].as_ref()) {
-            return Ok(stage.state());
+    /// Resume os arquivos da etapa ou imagem `from`, sem abrir nada. Uma pasta
+    /// do computador só dá para saber olhando.
+    fn origin_state(&mut self, ins: &Instr, from: &str) -> Result<Option<String>> {
+        if matches!(self.opts.contexts.get(from), Some(Context::Folder(_) | Context::Client)) {
+            return Ok(None);
         }
-        Ok(self.from_image(ins, from)?.image_id)
+        if let Some(stage) = self.position(from, self.plans.len()).and_then(|i| self.done[i].as_ref()) {
+            return Ok(Some(stage.state()));
+        }
+        Ok(Some(self.from_image(ins, from)?.image_id))
     }
 
     /// Acha arquivos no contexto ou em outra etapa ou imagem.
     fn find(&mut self, ins: &Instr, from: Option<&str>, path: &str) -> Result<Vec<Source>> {
         let Some(from) = from else {
+            self.bring(path)?;
             return files::find(&self.context, path, &self.filter).map_err(|e| ins.fail(e));
         };
+        if let Some(folder) = self.folder(from)? {
+            return files::find(&folder, path, &Filter::default()).map_err(|e| ins.fail(e));
+        }
         let root = match self.position(from, self.plans.len()).and_then(|i| self.done[i].as_mut()) {
             Some(stage) => stage.look(&self.engine.store)?,
             None => self.from_image(ins, from)?.rootfs,
@@ -469,6 +602,11 @@ impl Builder<'_> {
             warnings: std::mem::take(&mut self.warnings),
         })
     }
+}
+
+/// O caminho dentro do contexto, sem a barra da frente. Vazio é tudo.
+fn inside(path: &str) -> String {
+    crate::util::clean_container_path(&format!("/{path}")).unwrap_or_default().trim_start_matches('/').to_string()
 }
 
 /// Camadas no formato do Docker são o mesmo arquivo com outro nome de tipo.

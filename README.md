@@ -75,7 +75,7 @@ docker ps
 
 Ao ligar com o computador, o motor religa os contêineres com `--restart always`, `unless-stopped` ou `on-failure`. No Linux, tirar o serviço (`rustdock service remove`) não para os contêineres.
 
-Só você, no Windows, ou o root, no Linux, pode usar esse endereço, e nenhuma porta é aberta na rede. O BuildKit, o construtor novo do Docker, ainda não funciona por aqui: use `DOCKER_BUILDKIT=0 docker build`, ou o `rustdock build`. Swarm, GPU, IP fixo e redes internas também não.
+Só você, no Windows, ou o root, no Linux, pode usar esse endereço, e nenhuma porta é aberta na rede. O `docker build` de hoje (BuildKit), o `docker buildx build` e o `bake` também funcionam, com segredos, SSH, `--build-context` e `-o pasta`; várias plataformas de uma vez, ainda não. Swarm, GPU, IP fixo e redes internas também não.
 
 ## No terminal
 

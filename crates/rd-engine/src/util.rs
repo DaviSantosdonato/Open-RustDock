@@ -5,6 +5,10 @@ use std::time::Duration;
 use chrono::{SecondsFormat, Utc};
 
 /// Agora em RFC 3339 com milissegundos (UTC).
+pub fn rfc3339(at: std::time::SystemTime) -> String {
+    chrono::DateTime::<Utc>::from(at).to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
 pub fn now_rfc3339() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }

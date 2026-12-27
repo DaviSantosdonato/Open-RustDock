@@ -138,7 +138,7 @@ impl Stage {
         points.undo();
         self.add(layer.as_ref(), by);
         self.applied = Some(self.layers.len());
-        cache.keep(keys, &layer);
+        cache.keep(keys, &layer, by);
         Ok(())
     }
 
@@ -161,8 +161,11 @@ pub struct Cache {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Entry {
-    layer: Option<LayerDiff>,
+pub struct Entry {
+    pub layer: Option<LayerDiff>,
+    /// A linha do Dockerfile, para mostrar.
+    #[serde(default)]
+    pub about: String,
 }
 
 impl Cache {
@@ -178,21 +181,26 @@ impl Cache {
         let bytes = fs::read(self.path(key)).ok().filter(|_| self.read)?;
         let entry: Entry = serde_json::from_slice(&bytes).ok()?;
         let whole = |l: &LayerDiff| fs::metadata(self.store.blob_path(&l.digest)).is_ok_and(|m| m.len() == l.size);
-        entry.layer.as_ref().is_none_or(whole).then_some(entry.layer)
+        let good = entry.layer.as_ref().is_none_or(whole);
+        if good {
+            // A limpeza começa pelo que ninguém usa há mais tempo.
+            let _ = filetime::set_file_mtime(self.path(key), FileTime::now());
+        }
+        good.then_some(entry.layer)
     }
 
     /// O cache só economiza tempo: não conseguir gravar não estraga o build.
-    fn keep(&self, keys: &[String], layer: &Option<LayerDiff>) {
-        let Ok(bytes) = serde_json::to_vec(&Entry { layer: layer.clone() }) else { return };
+    fn keep(&self, keys: &[String], layer: &Option<LayerDiff>, about: &str) {
+        let Ok(bytes) = serde_json::to_vec(&Entry { layer: layer.clone(), about: about.into() }) else { return };
         for key in keys {
             let _ = write_atomic(&self.path(key), &bytes);
         }
     }
 
     /// Liga uma chave nova a um resultado que já existe.
-    pub fn alias(&self, key: &str, existing: &str) {
+    pub fn alias(&self, key: &str, existing: &str, about: &str) {
         if let Some(layer) = self.find(existing) {
-            self.keep(&[key.to_string()], &layer);
+            self.keep(&[key.to_string()], &layer, about);
         }
     }
 }

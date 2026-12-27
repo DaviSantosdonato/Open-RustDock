@@ -13,8 +13,8 @@ use sha2::{Digest as _, Sha256};
 use super::files::{self, Put, Source};
 use super::parse::Instr;
 use super::stage::{Point, Stage};
-use super::Builder;
-use crate::runtime::{self, BindMount, Program, StepSpec};
+use super::{BuildEvent, Builder};
+use crate::runtime::{self, BindMount, Listen, Program, StepSpec};
 
 /// O Docker entrega estas ao `RUN` mesmo sem `ARG`, e elas não mudam o cache.
 pub const PROXY_ARGS: &[&str] =
@@ -45,20 +45,28 @@ enum Content {
     Copy(Source, Put),
     /// Guardada entre builds. O caminho da trava vem junto.
     Cache(PathBuf, PathBuf),
+    /// Pedidos na hora de rodar: não entram na imagem nem no cache.
+    Secret { id: String, required: bool, owner: (u32, u32), mode: u32 },
+    Agent { id: String, required: bool },
 }
 
 struct Mount {
     content: Content,
+    /// Vazio: só a variável.
     target: String,
     read_only: bool,
+    /// A variável que recebe o segredo ou o lugar do agente.
+    variable: Option<String>,
 }
 
 impl Builder<'_> {
     pub(super) fn run(&mut self, stage: &mut Stage, ins: &Instr) -> Result<bool> {
         ins.only_flags(&["mount", "network", "security"])?;
-        if let Some(net) = ins.flag("network").filter(|n| !matches!(*n, "default" | "host")) {
-            return Err(ins.fail(format!("--network={net} ainda não funciona")));
+        let network = ins.flag("network").or(self.opts.network.as_deref()).unwrap_or("default");
+        if !matches!(network, "default" | "host" | "none") {
+            return Err(ins.fail(format!("--network={network} não existe; use none, host ou default")));
         }
+        let alone = network == "none";
         if ins.flag("security").is_some_and(|s| s != "sandbox") {
             return Err(ins.fail("--security=insecure não é aceito"));
         }
@@ -71,6 +79,9 @@ impl Builder<'_> {
         let (workdir, user) = (stage.config.working_dir(), stage.config.user());
         let (argv, script) = command(stage, ins);
         let mut what = format!("RUN {argv:?} {script:?} {env:?} {workdir:?} {user:?}");
+        if alone {
+            what.push_str(" sem rede");
+        }
         let mut mounts = Vec::new();
         for (_, spec) in ins.flags.iter().filter(|(name, _)| name == "mount") {
             let options = Options::read(&super::expand(stage, ins, spec)?);
@@ -93,6 +104,33 @@ impl Builder<'_> {
                     locks.push(lock);
                     dir
                 }
+                Content::Secret { id, required, owner, mode } => {
+                    let value = self.opts.client.as_ref().map(|c| c.secret(&id)).transpose()?.flatten();
+                    let Some(value) = value else {
+                        if required {
+                            return Err(ins.fail(format!("falta o segredo '{id}'; use --secret id={id},src=arquivo")));
+                        }
+                        continue;
+                    };
+                    if let Some(name) = &mount.variable {
+                        env.insert(name.clone(), String::from_utf8_lossy(&value).into_owned());
+                    }
+                    if mount.target.is_empty() {
+                        continue;
+                    }
+                    let file = self.work.join(random_hex(6));
+                    fs::write(&file, value).map_err(|e| Error::io(&file, e))?;
+                    files::adjust(&file, owner, mode)?;
+                    file
+                }
+                Content::Agent { id, required } => match self.opts.client.as_ref().map(|c| c.agent(&id)).transpose()?.flatten() {
+                    Some(socket) => {
+                        env.extend(mount.variable.clone().map(|name| (name, mount.target.clone())));
+                        socket
+                    }
+                    None if required => return Err(ins.fail(format!("falta o agente SSH '{id}'; use --ssh {id}"))),
+                    None => continue,
+                },
                 Content::Copy(source, put) => {
                     let dir = self.new_folder()?;
                     put.place(&source, &dir, if source.is_dir { "/" } else { "/arquivo" })?;
@@ -107,10 +145,21 @@ impl Builder<'_> {
             files::adjust(&source, (0, 0), 0o755)?;
             binds.push(BindMount { source, target: argv[0].clone(), read_only: true, in_memory: false });
         }
-        for file in ["/etc/resolv.conf", "/etc/hosts"].map(PathBuf::from) {
+        let mut hosts = PathBuf::from("/etc/hosts");
+        if !self.opts.hosts.is_empty() {
+            let mut text = fs::read_to_string(&hosts).unwrap_or_default();
+            for (name, ip) in self.opts.hosts.iter().filter_map(|h| h.split_once([':', '='])) {
+                let gateway = if ip == "host-gateway" { "127.0.0.1" } else { ip.trim_matches(['[', ']']) };
+                text.push_str(&format!("\n{gateway}\t{name}\n"));
+            }
+            hosts = self.work.join(random_hex(6));
+            fs::write(&hosts, text).map_err(|e| Error::io(&hosts, e))?;
+            files::adjust(&hosts, (0, 0), 0o644)?;
+        }
+        for (target, file) in [("/etc/resolv.conf", PathBuf::from("/etc/resolv.conf")), ("/etc/hosts", hosts)] {
             // O passo usa a rede do computador, então os nomes também.
             if file.exists() {
-                binds.push(BindMount { target: file.display().to_string(), source: file, read_only: true, in_memory: false });
+                binds.push(BindMount { target: target.into(), source: file, read_only: true, in_memory: false });
             }
         }
         // Dois builds não usam o mesmo cache juntos. Na mesma ordem sempre,
@@ -134,11 +183,17 @@ impl Builder<'_> {
         let in_image = |b: &&BindMount| !own.iter().any(|p| b.target.starts_with(&format!("{p}/")));
         points.extend(binds.iter().filter(in_image).map(|b| Point { path: b.target.clone(), is_dir: b.source.is_dir() }));
 
-        stage.change(&self.cache(), &[key], &ins.text(), &points, |root| {
+        let (cache, on_event, opts) = (self.cache(), &mut *self.on_event, self.opts);
+        stage.change(&cache, &[key], &ins.text(), &points, |root| {
             let guard = crate::runtime::Guard::new(&Default::default())?;
             let program = Program { argv, env, workdir, user, tty: false, guard };
-            match runtime::run_step(&StepSpec { rootfs: root.into(), mounts: binds, program })? {
+            let step = StepSpec { rootfs: root.into(), mounts: binds, program, no_network: alone };
+            let stopped = || opts.client.as_ref().is_some_and(|c| c.stopped());
+            let mut say = |text: &[u8]| on_event(BuildEvent::Log(text.to_vec()));
+            let listen = opts.capture.then_some(Listen { say: &mut say, stopped: &stopped });
+            match runtime::run_step(&step, listen)? {
                 0 => Ok(()),
+                _ if stopped() => Err(Error::other("build cancelado")),
                 code => Err(ins.fail(format!("o comando terminou com erro {code}: {}", ins.args))),
             }
         })?;
@@ -147,14 +202,29 @@ impl Builder<'_> {
 
     fn mount(&mut self, workdir: &str, ins: &Instr, options: &Options, what: &mut String) -> Result<Option<Mount>> {
         let kind = options.get(&["type"]).unwrap_or("bind");
+        let number = |name: &str| match options.get(&[name]).map(str::parse) {
+            Some(Err(_)) => Err(ins.fail(format!("{name} precisa ser um número"))),
+            Some(Ok(id)) => Ok(id),
+            None => Ok(0),
+        };
+        let given = options.get(&["target", "dst", "destination"]);
         if matches!(kind, "secret" | "ssh") {
-            if options.is_on(&["required"]) {
-                return Err(ins.fail(format!("--mount=type={kind} ainda não funciona")));
+            let required = options.is_on(&["required"]);
+            let place = |default: String| files::destination(given.unwrap_or(&default), workdir);
+            if kind == "ssh" {
+                let id = options.get(&["id"]).unwrap_or("default").to_string();
+                let target = place(format!("/run/buildkit/ssh_agent.{}", ins.line))?;
+                return Ok(Some(Mount { content: Content::Agent { id, required }, target, read_only: false, variable: Some("SSH_AUTH_SOCK".into()) }));
             }
-            self.warn(format!("linha {}: --mount=type={kind} ainda não funciona; o comando roda sem ele", ins.line));
-            return Ok(None);
+            let from_target = given.and_then(|t| t.rsplit('/').next());
+            let id = options.get(&["id"]).or(from_target).filter(|i| !i.is_empty()).ok_or_else(|| ins.fail("o segredo precisa de id="))?.to_string();
+            let variable = options.get(&["env"]).map(String::from);
+            let target = if variable.is_some() && given.is_none() { String::new() } else { place(format!("/run/secrets/{}", id.rsplit('/').next().unwrap_or(&id)))? };
+            let mode = options.get(&["mode"]).map_or(Ok(0o400), files::mode).map_err(|e| ins.fail(e))?;
+            let content = Content::Secret { id, required, owner: (number("uid")?, number("gid")?), mode };
+            return Ok(Some(Mount { content, target, read_only: true, variable }));
         }
-        let target = options.get(&["target", "dst", "destination"]).ok_or_else(|| ins.fail("--mount precisa de target="))?;
+        let target = given.ok_or_else(|| ins.fail("--mount precisa de target="))?;
         let target = files::destination(target, workdir)?.trim_end_matches('/').to_string();
         if target.is_empty() {
             return Err(ins.fail("--mount não pode cobrir a raiz"));
@@ -171,11 +241,6 @@ impl Builder<'_> {
                 let name = Digest::sha256_bytes(id.as_bytes()).hex()[..32].to_string();
                 let dir = all.join(&name);
                 if !dir.exists() {
-                    let number = |name: &str| match options.get(&[name]).map(str::parse) {
-                        Some(Err(_)) => Err(ins.fail(format!("{name} precisa ser um número"))),
-                        Some(Ok(id)) => Ok(id),
-                        None => Ok(0),
-                    };
                     let owner = (number("uid")?, number("gid")?);
                     let new = self.new_folder()?;
                     if from.is_some() {
@@ -206,7 +271,7 @@ impl Builder<'_> {
             }
             other => return Err(ins.fail(format!("--mount=type={other} não existe"))),
         };
-        Ok(Some(Mount { content, target, read_only }))
+        Ok(Some(Mount { content, target, read_only, variable: None }))
     }
 }
 

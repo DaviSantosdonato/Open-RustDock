@@ -2,7 +2,7 @@
 
 use rd_core::error::Result;
 
-use super::{ensure_supported, ExecSpec, StepSpec};
+use super::{ensure_supported, ExecSpec, Listen, StepSpec};
 use crate::Engine;
 
 fn refuse<T>() -> Result<T> {
@@ -38,7 +38,7 @@ pub fn exec_main() -> Result<i32> {
 pub fn enter(_: &Engine, _: &ExecSpec) -> Result<i32> {
     refuse()
 }
-pub fn run_step(_: &StepSpec) -> Result<i32> {
+pub fn run_step(_: &StepSpec, _: Option<Listen>) -> Result<i32> {
     refuse()
 }
 

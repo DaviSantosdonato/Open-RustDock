@@ -41,7 +41,7 @@ impl From<io::Error> for Failure {
 }
 
 pub struct Launched {
-    child: Child,
+    pub child: Child,
     channel: UnixStream,
 }
 

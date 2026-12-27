@@ -86,7 +86,7 @@ impl Filters {
         self.0.get("label").is_none_or(|v| v.iter().all(|w| has_label(labels, w))) && !self.0.get("label!").is_some_and(|v| v.iter().any(|w| has_label(labels, w)))
     }
 
-    fn times(&self, name: &str) -> Result<Vec<DateTime<Utc>>> {
+    pub fn times(&self, name: &str) -> Result<Vec<DateTime<Utc>>> {
         self.0.get(name).into_iter().flatten().map(|t| parse_when(t).ok_or_else(|| Error::other(format!("não entendi a data {t}")))).collect()
     }
 }

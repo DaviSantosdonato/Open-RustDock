@@ -120,6 +120,15 @@ pub struct StepSpec {
     pub rootfs: PathBuf,
     pub mounts: Vec<BindMount>,
     pub program: Program,
+    pub no_network: bool,
+}
+
+/// Quem acompanha um passo de perto.
+pub struct Listen<'a> {
+    /// Recebe o que o comando escreve.
+    pub say: &'a mut dyn FnMut(&[u8]),
+    /// Olhado o tempo todo: quando vira `true` o comando para.
+    pub stopped: &'a dyn Fn() -> bool,
 }
 
 pub fn is_supported() -> bool {

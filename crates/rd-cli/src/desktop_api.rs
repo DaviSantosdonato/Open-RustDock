@@ -198,7 +198,7 @@ fn project(message: String, act: impl FnOnce(compose::Tell) -> Result<()>) -> Re
         Say::Build(BuildEvent::Step { number, total, .. }) => {
             note(format!("Construindo: passo {number} de {total}"), Some((number - 1) as f64 / total.max(1) as f64))
         }
-        Say::Build(BuildEvent::StepDone { .. }) => {}
+        Say::Build(BuildEvent::StepDone { .. } | BuildEvent::Log(_)) => {}
         Say::Warning(text) | Say::Build(BuildEvent::Warning(text)) => warnings.push(text),
         Say::Doing(text) | Say::Done(text) => {
             let mut letters = text.chars();

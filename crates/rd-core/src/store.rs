@@ -297,6 +297,12 @@ impl Store {
         Ok(InUse(file))
     }
 
+    /// A trava de quem vai apagar coisas de build. Nada se há um em andamento.
+    pub fn idle(&self) -> Result<Option<InUse>> {
+        let file = self.gc_lock()?;
+        Ok(file.try_lock_exclusive().is_ok().then_some(InUse(file)))
+    }
+
     fn gc_lock(&self) -> Result<File> {
         let path = self.root.join("gc.lock");
         File::options().create(true).write(true).truncate(false).open(&path).map_err(|e| Error::io(&path, e))

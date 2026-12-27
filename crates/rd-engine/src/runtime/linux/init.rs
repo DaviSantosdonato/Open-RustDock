@@ -13,10 +13,10 @@ use std::process::Stdio;
 
 use rd_core::error::{Error, Result};
 
-use super::launch::{launch, Channel, Failure};
+use super::launch::{launch, Channel, Failure, Launched};
 use super::sys::{self, check, cstring, Doing};
 use super::{host_net, identity, rootfs};
-use crate::runtime::{InitSpec, Program, Rootfs, StepSpec};
+use crate::runtime::{InitSpec, Listen, Program, Rootfs, StepSpec};
 
 const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
@@ -151,10 +151,18 @@ fn find_program(argv: &[String], path: &str) -> std::result::Result<PathBuf, Fai
 }
 
 /// Roda um `RUN` do Dockerfile, com a rede do computador e a saída na tela.
-pub fn run_step(step: &StepSpec) -> Result<i32> {
+pub fn run_step(step: &StepSpec, listen: Option<Listen>) -> Result<i32> {
+    let (from, to) = match &listen {
+        Some(_) => io::pipe().map(|(from, to)| (Some(from), Some(to))).map_err(|e| Error::other(e.to_string()))?,
+        None => (None, None),
+    };
+    let network = if step.no_network { libc::CLONE_NEWNET } else { 0 };
     let user = if sys::is_root() { 0 } else { libc::CLONE_NEWUSER };
-    let mut run = launch("__init", ISOLATED | user, |cmd| {
+    let mut run = launch("__init", ISOLATED | user | network, |cmd| {
         cmd.stdin(Stdio::null());
+        if let Some((out, err)) = to.and_then(|to| Some((to.try_clone().ok()?, to))) {
+            cmd.stdout(out).stderr(err);
+        }
     })
     .map_err(|e| Error::other(format!("preparar o passo: {e}")))?;
     let spec = InitSpec {
@@ -169,8 +177,35 @@ pub fn run_step(step: &StepSpec) -> Result<i32> {
         share_net: None,
     };
     match run.begin(&spec) {
-        Ok(_) => Ok(run.wait()),
+        Ok(_) => {
+            if let (Some(mut listen), Some(from)) = (listen, from) {
+                follow(&mut run, from, &mut listen);
+            }
+            Ok(run.wait())
+        }
         Err(failure) => Err(Error::other(failure.reason)),
+    }
+}
+
+/// Repassa a saída até o comando acabar, e com ele todos os que ele abriu.
+fn follow(run: &mut Launched, mut from: io::PipeReader, listen: &mut Listen) {
+    let mut buffer = [0; 16 * 1024];
+    let mut stopped = false;
+    loop {
+        if !stopped && (listen.stopped)() {
+            stopped = true;
+            let _ = run.child.kill();
+        }
+        let mut fd = libc::pollfd { fd: from.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        if unsafe { libc::poll(&mut fd, 1, 200) } <= 0 {
+            continue;
+        }
+        match io::Read::read(&mut from, &mut buffer) {
+            Ok(0) => return,
+            Ok(n) => (listen.say)(&buffer[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return,
+        }
     }
 }
 

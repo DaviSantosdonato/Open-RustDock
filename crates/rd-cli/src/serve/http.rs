@@ -214,7 +214,7 @@ impl Conn {
         if request.header("upgrade").is_empty() {
             self.head(200, &[("Content-Type", kind)])?;
         } else {
-            self.head(101, &[("Content-Type", kind), ("Connection", "Upgrade"), ("Upgrade", "tcp")])?;
+            self.head(101, &[("Content-Type", kind), ("Connection", "Upgrade"), ("Upgrade", request.header("upgrade"))])?;
         }
         self.stream.try_clone()
     }

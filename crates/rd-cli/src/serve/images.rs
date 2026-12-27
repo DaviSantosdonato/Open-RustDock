@@ -197,9 +197,18 @@ impl Drop for Folder {
 
 /// O construtor antigo do Docker: os arquivos vêm em um tar. Quem constrói é o
 /// `rustdock build`, porque o que os passos escrevem sai na tela dele.
+pub fn prune_build(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
+    let filters = filters(r)?;
+    filters.only(&["until"])?;
+    let unused_for = filters.times("until")?.into_iter().min().map(|t| std::time::SystemTime::now().duration_since(t.into()).unwrap_or_default());
+    let gone = api.engine.clear_build_cache(unused_for)?;
+    let ids: Vec<&str> = gone.iter().map(|g| g.id.as_str()).collect();
+    Ok(c.json(200, &json!({"CachesDeleted": ids, "SpaceReclaimed": gone.iter().map(|g| g.size).sum::<u64>()}))?)
+}
+
 pub fn build(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
     if !matches!(r.q("version"), "" | "1") {
-        return Err(wrong(400, "o BuildKit ainda não funciona aqui; use DOCKER_BUILDKIT=0 ou `rustdock build`"));
+        return Err(wrong(400, "o build novo do Docker vem por /grpc; este endereço é o do antigo"));
     }
     if !r.q("remote").is_empty() {
         return Err(wrong(400, "construir a partir de um endereço ainda não funciona; mande os arquivos"));

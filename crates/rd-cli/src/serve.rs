@@ -2,6 +2,7 @@
 //! que ele fala (a Docker Engine API), e religa os contêineres quando o
 //! computador liga.
 
+mod buildkit;
 mod containers;
 mod create;
 pub mod exec;
@@ -34,6 +35,7 @@ pub const API_MIN: &str = "1.24";
 pub struct Api {
     pub engine: Engine,
     pub execs: Mutex<HashMap<String, Arc<exec::Exec>>>,
+    pub buildkit: Arc<buildkit::Hub>,
     /// Conexões abertas agora.
     open: AtomicUsize,
 }
@@ -52,7 +54,7 @@ pub fn serve(socket: Option<PathBuf>, restore: bool, while_stdin: bool) -> Resul
     if UnixStream::connect(&socket).is_ok() {
         bail!("já há alguém atendendo em {}", socket.display());
     }
-    let api = Arc::new(Api { engine: Engine::open()?, execs: Mutex::default(), open: AtomicUsize::new(0) });
+    let api = Arc::new(Api { engine: Engine::open()?, execs: Mutex::default(), buildkit: Arc::default(), open: AtomicUsize::new(0) });
     let _ = std::fs::remove_file(&socket);
     // Quem fala com o motor manda no computador: o socket nasce fechado.
     let before = unsafe { libc::umask(0o177) };
@@ -140,7 +142,7 @@ pub fn dial(socket: Option<PathBuf>) -> Result<i32> {
     }
 }
 
-fn answer(api: &Api, request: &Request, conn: &mut Conn) -> std::io::Result<()> {
+fn answer(api: &Arc<Api>, request: &Request, conn: &mut Conn) -> std::io::Result<()> {
     let result = route(api, request, conn);
     let Err(e) = result else { return Ok(()) };
     if conn.started {
@@ -201,7 +203,7 @@ pub fn filters(r: &Request) -> Result<Filters> {
     Ok(Filters::from_json(r.q("filters"))?)
 }
 
-fn route(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
+fn route(api: &Arc<Api>, r: &Request, c: &mut Conn) -> Result<()> {
     let parts: Vec<&str> = r.path.split('/').filter(|p| !p.is_empty()).collect();
     match (r.method.as_str(), parts.as_slice()) {
         ("GET" | "HEAD", ["_ping"]) => system::ping(r, c),
@@ -245,9 +247,10 @@ fn route(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
         ("GET", ["exec", id, "json"]) => exec::inspect(api, id, c),
 
         ("POST", ["build"]) => images::build(api, r, c),
-        ("POST", ["build", "prune"]) => Ok(c.json(200, &json!({"CachesDeleted": [], "SpaceReclaimed": 0}))?),
+        ("POST", ["build", "prune"]) => images::prune_build(api, r, c),
         (method, ["images", rest @ ..]) => images::route(api, r, c, method, rest),
-        ("POST", ["session" | "grpc"]) => Err(wrong(404, "o BuildKit ainda não funciona aqui; use DOCKER_BUILDKIT=0 ou `rustdock build`")),
+        ("POST", ["session"]) => buildkit::session(api, r, c),
+        ("POST", ["grpc"]) => buildkit::control(api, r, c),
         (_, ["swarm" | "services" | "nodes" | "secrets" | "configs" | "tasks", ..]) => Err(wrong(503, "vários servidores juntos (swarm) ainda não funcionam no Open RustDock")),
         (method, _) => Err(wrong(404, format!("não atendemos {method} /{}", parts.join("/")))),
     }

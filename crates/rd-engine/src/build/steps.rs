@@ -77,7 +77,7 @@ impl Builder<'_> {
 
         // Vindo de outra etapa que não mudou, nem é preciso olhar os arquivos.
         let quick = match from {
-            Some(from) => Some(format!("{what} de {}", self.origin_state(ins, from)?)),
+            Some(from) => self.origin_state(ins, from)?.map(|state| format!("{what} de {state}")),
             None => None,
         };
         let quick = quick.map(|q| self.cache().key(stage, &q));
@@ -112,7 +112,7 @@ impl Builder<'_> {
         let key = self.cache().key(stage, &format!("{what} {} {}", from.is_some(), hex::encode(hash.finalize())));
         if stage.repeat(&self.cache(), &key, &by) {
             if let Some(quick) = quick {
-                self.cache().alias(&quick, &key);
+                self.cache().alias(&quick, &key, &by);
             }
             return Ok(true);
         }

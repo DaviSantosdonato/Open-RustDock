@@ -1,10 +1,3 @@
-# Confere se uma parte compila no Linux, sem montar o programa inteiro.
-# Uso: confere.sh PACOTE...
-set -u
-. "$HOME/.cargo/env" 2>/dev/null
-D=/var/tmp/ow-dock/src
-S=/mnt/c/Users/User/OpenWorld/Open-RustDock
-mkdir -p $D
-rm -rf $D/crates; tar c -C $S --exclude=target --exclude=.git . | tar x -C $D
-cd $D && nice -n 19 taskset -c 0-3 cargo check --locked -j 3 $(printf -- '-p %s ' "$@") 2>&1 | grep -E -A11 '^(error|warning)' | head -150
-echo FIM
+# Copia o código e só confere se compila, sem montar o programa.
+cd /mnt/c/Users/User/OpenWorld/Open-RustDock && mkdir -p /var/tmp/ow-dock/src && tar c --exclude=target --exclude=.git . | tar x -C /var/tmp/ow-dock/src && cd /var/tmp/ow-dock/src && CARGO_TERM_COLOR=never nice -n 19 taskset -c 0-3 cargo check -j 3 -p rd-cli --tests 2>&1 | grep -E -A16 "^(error|warning)|Finished" | head -${LINHAS:-160}
+cp Cargo.lock /mnt/c/Users/User/OpenWorld/Open-RustDock/Cargo.lock
