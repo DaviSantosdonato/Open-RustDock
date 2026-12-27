@@ -37,7 +37,11 @@ Compile os dois programas e abra `target/debug/rustdock-desktop`. O aplicativo p
 ./target/debug/rustdock self-test
 ```
 
-O runtime usa recursos do kernel Linux. Permissões de rede, namespaces e cgroups dependem da configuração do sistema. A rede bridge e a publicação de portas podem exigir privilégios adicionais.
+O runtime usa recursos do kernel Linux. Permissões de rede, namespaces e cgroups dependem da configuração do sistema. A rede bridge e a publicação de portas exigem root.
+
+Os contêineres acessam a internet sem `iptables` instalado (o motor fala direto com o `nf_tables` do kernel) e se encontram pelo nome quando estão na mesma rede. O root de dentro do contêiner tem poderes reduzidos e não altera ajustes do kernel do host.
+
+O que já funciona e o que ainda falta para chegar no Docker está no [mapa do projeto](docs/MAPA.md).
 
 ## Usar no Windows com WSL 2
 

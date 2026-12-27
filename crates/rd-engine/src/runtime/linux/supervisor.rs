@@ -156,7 +156,7 @@ fn run_once(engine: &Engine, rec: &ContainerRecord, exe: &Path, attach: bool, at
     let mut warnings: Vec<String> = Vec::new();
 
     // ---------- rede: decide o modo ----------
-    let (bridge_net, host_if, peer_if) = if network.kind == "bridge" {
+    let (bridge_net, host_if, peer_if) = if network.is_bridged() {
         if rootless {
             return Err(Error::other(
                 "a rede bridge precisa de root (CAP_NET_ADMIN/CAP_SYS_ADMIN). Rode com sudo ou use --network host",
@@ -212,12 +212,12 @@ fn run_once(engine: &Engine, rec: &ContainerRecord, exe: &Path, attach: bool, at
             .unwrap_or_else(|| "nameserver 1.1.1.1\nnameserver 8.8.8.8\n".to_string())
     };
     sys_files.insert("/etc/resolv.conf".into(), resolv);
-    let self_ip = bridge_net.as_ref().map(|b| b.ip.clone()).unwrap_or_else(|| "127.0.0.1".to_string());
-    let hosts = format!(
-        "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n{self_ip} {} {}\nfe00::0 ip6-localnet\nff00::0 ip6-mcastprefix\nff02::1 ip6-allnodes\nff02::2 ip6-allrouters\n",
-        cfg.hostname, cfg.name
-    );
-    sys_files.insert("/etc/hosts".into(), hosts);
+    // Fica fora do rootfs e entra por bind: o host atualiza os nomes sem
+    // seguir caminhos que o contêiner possa ter trocado.
+    let hosts_path = dir.join("hosts");
+    let running = engine.list_containers(false)?;
+    fs::write(&hosts_path, hosts_content(rec, &neighbors(&running, rec, &network))).map_err(|e| Error::io(&hosts_path, e))?;
+    binds.push(BindMount { source: hosts_path, target: "/etc/hosts".into(), read_only: false });
     sys_files.insert("/etc/hostname".into(), format!("{}\n", cfg.hostname));
 
     // ---------- ambiente ----------
@@ -442,6 +442,7 @@ fn run_once(engine: &Engine, rec: &ContainerRecord, exe: &Path, attach: bool, at
         r.state = state.clone();
         engine.save_record(&r)?;
     }
+    refresh_hosts(engine, &network);
     for w in &warnings {
         if attach {
             eprintln!("rustdock: aviso: {w}");
@@ -508,7 +509,43 @@ fn run_once(engine: &Engine, rec: &ContainerRecord, exe: &Path, attach: bool, at
         r.state.error = None;
         let _ = engine.save_record(&r);
     }
+    refresh_hosts(engine, &network);
     Ok(code)
+}
+
+/// `/etc/hosts` de um contêiner: ele mesmo e os vizinhos da rede, pelo nome.
+fn hosts_content(rec: &ContainerRecord, neighbors: &[&ContainerRecord]) -> String {
+    let cfg = &rec.config;
+    let self_ip = rec.state.ip.as_deref().unwrap_or("127.0.0.1");
+    let mut out = format!(
+        "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\nfe00::0 ip6-localnet\nff00::0 ip6-mcastprefix\nff02::1 ip6-allnodes\nff02::2 ip6-allrouters\n{self_ip} {} {}\n",
+        cfg.hostname, cfg.name
+    );
+    for n in neighbors {
+        if let Some(ip) = &n.state.ip {
+            out.push_str(&format!("{ip} {} {}\n", n.config.name, n.config.hostname));
+        }
+    }
+    out
+}
+
+/// Reescreve os nomes em todos os contêineres rodando na rede. Grava no mesmo
+/// arquivo (sem trocar), porque ele está montado dentro dos contêineres.
+fn refresh_hosts(engine: &Engine, network: &Network) {
+    if !network.is_bridged() {
+        return;
+    }
+    let Ok(all) = engine.list_containers(false) else { return };
+    for rec in all.iter().filter(|c| c.config.network == network.name) {
+        let content = hosts_content(rec, &neighbors(&all, rec, network));
+        let _ = fs::write(engine.container_dir(&rec.config.id).join("hosts"), content);
+    }
+}
+
+/// Os outros contêineres rodando na mesma rede com bridge.
+fn neighbors<'a>(running: &'a [ContainerRecord], rec: &ContainerRecord, network: &Network) -> Vec<&'a ContainerRecord> {
+    let same = |c: &&ContainerRecord| network.is_bridged() && c.config.network == network.name && c.config.id != rec.config.id;
+    running.iter().filter(same).collect()
 }
 
 fn dup_fd_cloexec(fd: RawFd) -> io::Result<std::os::fd::OwnedFd> {
@@ -703,7 +740,7 @@ fn finish_userns(parent_r: RawFd, parent_w: RawFd, child_pid: u32) -> io::Result
     write_byte(parent_w, b'G')
 }
 
-/// Garante a bridge da rede (cria, configura IP/up e NAT se iptables existir).
+/// Garante a bridge da rede (cria, configura IP/up e NAT).
 fn ensure_bridge(net: &Network, warnings: &mut Vec<String>) -> Result<String> {
     let br_name = net.bridge.clone().unwrap_or_else(|| crate::network::bridge_iface_name(&net.name));
     let (_, prefix) = net
@@ -720,61 +757,32 @@ fn ensure_bridge(net: &Network, warnings: &mut Vec<String>) -> Result<String> {
             }
         }
         nl.set_up(idx).map_err(|e| Error::other(format!("subir bridge {br_name}: {e}")))?;
-        // Encaminhamento IPv4 + NAT para a saída à internet (best-effort).
-        let _ = fs::write("/proc/sys/net/ipv4/ip_forward", "1\n");
-        let subnet = net.subnet.clone().unwrap_or_default();
-        let _ = setup_nat(&br_name, &subnet, warnings);
     } else if let Ok(idx) = netlink::if_index(&br_name) {
         let _ = nl.set_up(idx);
     }
+    // Saída para a internet: a bridge pode ter sobrado de antes sem o NAT.
+    let _ = fs::write("/proc/sys/net/ipv4/ip_forward", "1\n");
+    if let Some((base, _)) = net.base_and_prefix() {
+        if let Err(e) = crate::nft::ensure_masquerade(&br_name, base, prefix) {
+            warnings.push(format!("os contêineres desta rede ficam sem internet: o NAT do kernel recusou a regra ({e})"));
+        }
+    }
+    allow_forward(&br_name);
     Ok(br_name)
 }
 
-/// Regras de NAT/encaminhamento via `iptables` (opcional; o RustDock funciona
-/// sem ele para portas publicadas, que usam proxy TCP próprio).
-fn setup_nat(bridge: &str, subnet: &str, warnings: &mut Vec<String>) -> Option<String> {
-    let subnet = subnet.trim();
-    if subnet.is_empty() {
-        return None;
-    }
-    let iptables = if Path::new("/usr/sbin/iptables").exists() {
-        "/usr/sbin/iptables"
-    } else if Path::new("/sbin/iptables").exists() {
-        "/sbin/iptables"
-    } else {
-        "iptables"
-    };
-    let out = std::process::Command::new(iptables).arg("-t").arg("nat").arg("-S").arg("POSTROUTING").output();
-    let Ok(out) = out else {
-        let msg = "iptables não encontrado: contêineres da rede bridge não terão NAT para a internet (portas publicadas com -p continuam funcionando pelo proxy TCP)".to_string();
-        warnings.push(msg.clone());
-        return Some(msg);
-    };
-    if !out.status.success() {
-        let msg = "iptables não respondeu (talvez sem permissão): NAT da rede bridge não configurado; -p continua funcionando pelo proxy TCP".to_string();
-        warnings.push(msg.clone());
-        return Some(msg);
-    }
-    let nat_rule = ["-t", "nat", "-A", "POSTROUTING", "-s", subnet, "!", "-o", bridge, "-j", "MASQUERADE"];
-    let has_nat = String::from_utf8_lossy(&out.stdout).contains(&format!("{subnet} ! -o {bridge}"));
-    if !has_nat {
-        let _ = std::process::Command::new(iptables).args(nat_rule).output();
-    }
-    // Regras de FORWARD idempotentes.
-    let rules: [&[&str]; 4] = [
-        &["-C", "FORWARD", "-i", bridge, "-j", "ACCEPT"],
-        &["-I", "FORWARD", "1", "-i", bridge, "-j", "ACCEPT"],
-        &["-C", "FORWARD", "-o", bridge, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"],
-        &["-I", "FORWARD", "1", "-o", bridge, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"],
-    ];
-    for pair in rules.chunks(2) {
-        let check = std::process::Command::new(iptables).args(pair[0]).output();
-        let ok = check.map(|o| o.status.success()).unwrap_or(false);
-        if !ok {
-            let _ = std::process::Command::new(iptables).args(pair[1]).output();
+/// Quando há `iptables` no host, a cadeia FORWARD pode bloquear por padrão
+/// (o Docker faz isso); libera o tráfego da nossa bridge.
+fn allow_forward(bridge: &str) {
+    let Some(iptables) = ["/usr/sbin/iptables", "/sbin/iptables"].into_iter().find(|p| Path::new(p).exists()) else { return };
+    let run = |args: &[&str]| Command::new(iptables).args(args).output().map(|o| o.status.success()).unwrap_or(false);
+    let incoming: &[&str] = &["-i", bridge, "-j", "ACCEPT"];
+    let replies: &[&str] = &["-o", bridge, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"];
+    for rule in [incoming, replies] {
+        if !run(&[&["-C", "FORWARD"], rule].concat()) {
+            run(&[&["-I", "FORWARD", "1"], rule].concat());
         }
     }
-    None
 }
 
 /// Cria o par veth, liga a ponta do host na bridge e move a outra para o

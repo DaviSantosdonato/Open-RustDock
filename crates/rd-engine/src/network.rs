@@ -27,6 +27,11 @@ pub struct Network {
 }
 
 impl Network {
+    /// Tem bridge própria no host: a rede embutida `bridge` e as criadas pela pessoa.
+    pub fn is_bridged(&self) -> bool {
+        self.kind == "bridge" || self.kind == "custom"
+    }
+
     pub fn prefix_len(&self) -> Option<u8> {
         self.subnet.as_ref().and_then(|s| s.split('/').nth(1)).and_then(|p| p.parse().ok())
     }
@@ -192,8 +197,12 @@ impl Engine {
                 "a rede {name} ainda tem contêineres; remova-os antes"
             )));
         }
+        let bridge = net.bridge.clone();
         list.retain(|n| n.name != name);
         self.save_networks(&list)?;
+        if let Some(bridge) = bridge {
+            crate::runtime::remove_bridge(&bridge);
+        }
         Ok(())
     }
 

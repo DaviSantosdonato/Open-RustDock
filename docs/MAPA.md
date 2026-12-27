@@ -1,0 +1,44 @@
+# Mapa do Open RustDock
+
+O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo próprios em Rust, até a operação em larga escala. Cada etapa só conta como pronta quando passa em contêiner de verdade, não só nos testes de código.
+
+## Pronto e testado em contêiner de verdade
+
+- Rodar, parar, religar, reiniciar, remover, ver registros e executar comandos.
+- Baixar imagens e construir com Dockerfile. Enviar ao registro existe, mas ainda não foi testado nesta rodada.
+- Volumes, portas publicadas, limites de memória, CPU e processos.
+- Internet sem `iptables` instalado, redes próprias e contêineres que se acham pelo nome.
+- Isolamento: processos, poderes de root reduzidos, ajustes do kernel somente leitura.
+
+## Etapa 1: usável por qualquer pessoa
+
+- [ ] No Windows, o aplicativo liga o motor sozinho (WSL 2), sem compilar nada.
+- [ ] Tela nova no padrão Open Build: lista que se atualiza, progresso do download, registros ao vivo.
+- [ ] Instala no menu Iniciar e se atualiza pelo GitLab e pelo GitHub.
+
+## Etapa 2: igual ao Docker no dia a dia
+
+- [ ] Compose: `up`, `down`, `ps`, `logs`, `build`, com o mesmo `docker-compose.yml`.
+- [ ] Comandos que faltam: `stats`, `top`, `pause`, `unpause`, `rename`, `cp`, `diff`, `commit`, `save`, `load`, `export`, `import`, `port`, `attach`, `events`, `network connect` e `disconnect`, `container` e `image prune`.
+- [ ] Teste de saúde (`HEALTHCHECK`), portas UDP, IPv6, dispositivos e GPU.
+- [ ] Contêineres com reinício automático voltam quando o computador liga.
+- [ ] Camadas com overlayfs: hoje cada contêiner copia a imagem inteira.
+- [ ] Filtro de chamadas do sistema (seccomp) e opções `--cap-add`, `--cap-drop`, `--privileged` e `--read-only`.
+
+## Etapa 3: conversa com o mundo Docker
+
+- [ ] API compatível com a do Docker, para VS Code, extensões e ferramentas de CI funcionarem sem mudança.
+- [ ] Imagens para várias arquiteturas, cache de build e segredos no build.
+- [ ] Controlar outro computador pela rede (contextos).
+
+## Etapa 4: Enterprise, larga escala
+
+- [ ] Vários servidores como um só: nós, serviços, réplicas e rede entre máquinas.
+- [ ] Atualização sem parar o serviço e volta automática quando dá errado.
+- [ ] Continua funcionando se um servidor gerente cair (consenso Raft).
+- [ ] Segredos e configurações guardados com criptografia.
+- [ ] Registro de imagens próprio, com assinatura e busca de falhas conhecidas.
+- [ ] Usuários, equipes, permissões, login da empresa (OIDC e LDAP) e histórico de quem fez o quê.
+- [ ] Métricas e alertas (Prometheus) e painel web para o time.
+
+Esta etapa precisa de testes com vários servidores e de uma revisão de segurança feita por gente de fora antes de ser oferecida a empresas.

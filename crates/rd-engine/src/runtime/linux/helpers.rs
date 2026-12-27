@@ -418,22 +418,55 @@ pub fn bind_mount(src: &Path, dst: &Path, ro: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// Garante que `rootfs/<rel>` (caminho absoluto do contêiner) existe como pasta.
+/// Pasta `rel` do contêiner vista do host, criada se faltar. Segue os links
+/// como o contêiner seguiria: `/` e `..` param na raiz dele. Sem isso, uma
+/// imagem com `/etc -> /etc` faria o motor escrever no `/etc` do host.
 pub fn ensure_dir_in_root(rootfs: &Path, rel: &str) -> io::Result<PathBuf> {
-    let trimmed = rel.trim_start_matches('/');
-    let p = if trimmed.is_empty() { rootfs.to_path_buf() } else { rootfs.join(trimmed) };
-    fs::create_dir_all(&p)?;
-    Ok(p)
+    let parts = |path: &Path| -> Vec<std::ffi::OsString> {
+        path.components()
+            .rev()
+            .filter(|c| !matches!(c, std::path::Component::CurDir))
+            .map(|c| c.as_os_str().to_os_string())
+            .collect()
+    };
+    let mut pending = parts(Path::new(rel));
+    let mut inside: Vec<std::ffi::OsString> = Vec::new();
+    let mut links = 0;
+    while let Some(part) = pending.pop() {
+        if part == "/" {
+            inside.clear();
+            continue;
+        }
+        if part == ".." {
+            inside.pop();
+            continue;
+        }
+        let here = inside.iter().fold(rootfs.to_path_buf(), |p, c| p.join(c)).join(&part);
+        match fs::symlink_metadata(&here) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                links += 1;
+                if links > 40 {
+                    return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("links demais em {rel}")));
+                }
+                pending.extend(parts(&fs::read_link(&here)?));
+                continue;
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir(&here)?,
+            Err(e) => return Err(e),
+        }
+        inside.push(part);
+    }
+    Ok(inside.iter().fold(rootfs.to_path_buf(), |p, c| p.join(c)))
 }
 
 /// Garante um arquivo "vazio" no rootfs para servir de alvo de bind mount.
 /// Remove symlink/dir que esteja no caminho (ex.: `/etc/resolv.conf` linkado).
 pub fn ensure_file_target(rootfs: &Path, rel: &str) -> io::Result<PathBuf> {
-    let trimmed = rel.trim_start_matches('/');
-    let p = rootfs.join(trimmed);
-    if let Some(parent) = p.parent() {
-        fs::create_dir_all(parent)?;
-    }
+    let rel = Path::new(rel);
+    let name = rel.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("destino inválido: {}", rel.display())))?;
+    let parent = rel.parent().unwrap_or(Path::new("/")).to_string_lossy();
+    let p = ensure_dir_in_root(rootfs, &parent)?.join(name);
     if let Ok(meta) = fs::symlink_metadata(&p) {
         if meta.file_type().is_symlink() {
             fs::remove_file(&p)?;
@@ -512,6 +545,22 @@ pub fn remount_proc() -> io::Result<()> {
     let flags = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
     if unsafe { libc::mount(fst.as_ptr(), tgt.as_ptr(), fst.as_ptr(), flags, std::ptr::null()) } != 0 {
         return Err(last_os("montar /proc do contêiner"));
+    }
+    protect_proc()
+}
+
+/// Partes do `/proc` que valem para o computador inteiro: ajustes do kernel
+/// ficam somente leitura e a memória do host some.
+fn protect_proc() -> io::Result<()> {
+    for path in ["/proc/sys", "/proc/sysrq-trigger", "/proc/irq", "/proc/bus", "/proc/fs"] {
+        if Path::new(path).exists() {
+            bind_mount(Path::new(path), Path::new(path), true)?;
+        }
+    }
+    for path in ["/proc/kcore", "/proc/keys", "/proc/timer_list", "/proc/sched_debug"] {
+        if Path::new(path).exists() {
+            bind_mount(Path::new("/dev/null"), Path::new(path), false)?;
+        }
     }
     Ok(())
 }
@@ -698,8 +747,35 @@ pub fn resolve_user(spec: &str) -> io::Result<ResolvedUser> {
     Ok(ResolvedUser { uid, gid, groups: all, name, home, shell })
 }
 
+/// Poderes de root que um contêiner mantém (os números são os do kernel):
+/// CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, SETGID, SETUID, SETPCAP,
+/// NET_BIND_SERVICE, NET_RAW, SYS_CHROOT, AUDIT_WRITE e SETFCAP. É a lista do
+/// Docker sem MKNOD: não há filtro de dispositivos, e com ele daria para criar
+/// um nó do disco do host e ler tudo.
+const KEPT_CAPABILITIES: [libc::c_ulong; 13] = [0, 1, 3, 4, 5, 6, 7, 8, 10, 13, 18, 29, 31];
+
+/// Tira os outros poderes de vez: depois do exec, nem o root do contêiner
+/// consegue montar discos, carregar módulos ou mexer na rede do host.
+fn drop_capabilities() -> io::Result<()> {
+    for cap in 0..64 {
+        if KEPT_CAPABILITIES.contains(&cap) {
+            continue;
+        }
+        if unsafe { libc::prctl(libc::PR_CAPBSET_DROP, cap, 0, 0, 0) } != 0 {
+            let e = io::Error::last_os_error();
+            // Passou do último poder que este kernel conhece.
+            if e.raw_os_error() == Some(libc::EINVAL) {
+                break;
+            }
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
 /// Aplica uid/gid (e grupos extras) ao processo atual. Precisa ser root.
 pub fn apply_user(user: &ResolvedUser) -> io::Result<()> {
+    drop_capabilities()?;
     let gs: Vec<libc::gid_t> = user.groups.iter().map(|g| *g as libc::gid_t).collect();
     if unsafe { libc::setgroups(gs.len(), gs.as_ptr()) } != 0 {
         return Err(last_os("setgroups"));
@@ -826,3 +902,28 @@ pub fn child_stdout_null(cmd: &mut Command) {
 
 #[allow(dead_code)]
 pub fn _unused(_: Child) {}
+
+#[cfg(test)]
+mod rootfs_paths {
+    use super::*;
+
+    #[test]
+    fn links_never_leave_the_rootfs() {
+        let base = std::env::temp_dir().join(format!("rd-paths-{}", std::process::id()));
+        let (root, host) = (base.join("root"), base.join("host"));
+        fs::create_dir_all(root.join("usr/lib")).unwrap();
+        fs::create_dir_all(&host).unwrap();
+        let link = |to: &Path, at: &str| std::os::unix::fs::symlink(to, root.join(at)).unwrap();
+        link(&host, "etc");
+        link(Path::new("../../../../.."), "sobe");
+        link(Path::new("usr/lib"), "lib");
+        link(Path::new("/volta"), "volta");
+
+        write_sys_file(&root, "/etc/resolv.conf", "x").unwrap();
+        assert_eq!(fs::read_dir(&host).unwrap().count(), 0);
+        assert_eq!(ensure_dir_in_root(&root, "/sobe/../a").unwrap(), root.join("a"));
+        assert_eq!(ensure_dir_in_root(&root, "/lib/x").unwrap(), root.join("usr/lib/x"));
+        assert!(ensure_dir_in_root(&root, "/volta").is_err());
+        fs::remove_dir_all(&base).unwrap();
+    }
+}

@@ -14,6 +14,17 @@ use serde::{Deserialize, Serialize};
 
 
 
+/// Remove do host a bridge e o NAT de uma rede apagada.
+pub fn remove_bridge(_bridge: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(mut nl) = crate::netlink::Netlink::open() {
+            let _ = nl.delete_link(_bridge);
+        }
+        let _ = crate::nft::remove_table(_bridge);
+    }
+}
+
 /// Mount já resolvido para o runtime (o volume nomeado já virou caminho no host).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BindMount {

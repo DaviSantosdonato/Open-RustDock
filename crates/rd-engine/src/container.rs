@@ -613,7 +613,7 @@ impl Engine {
             )));
         }
         let net = self.get_network(&rec.config.network)?;
-        if net.kind == "bridge" {
+        if net.is_bridged() {
             // mantém o IP anterior se ainda for válido para a rede; senão aloca outro
             let valid = rec
                 .state

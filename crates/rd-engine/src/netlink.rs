@@ -99,24 +99,24 @@ struct SockAddrNl {
 }
 
 /// Monta uma mensagem netlink com alinhamento correto de atributos.
-struct Msg {
+pub(crate) struct Msg {
     buf: Vec<u8>,
 }
 
 impl Msg {
-    fn new(ty: u16, flags: u16, seq: u32) -> Self {
+    pub(crate) fn new(ty: u16, flags: u16, seq: u32) -> Self {
         let hdr = NlMsgHdr { len: 0, ty, flags, seq, pid: 0 };
         let mut buf = Vec::with_capacity(256);
         buf.extend_from_slice(as_bytes(&hdr));
         Msg { buf }
     }
 
-    fn push_bytes(&mut self, data: &[u8]) {
+    pub(crate) fn push_bytes(&mut self, data: &[u8]) {
         self.buf.extend_from_slice(data);
     }
 
     /// Atributo simples `rtattr { len, type } + payload` com padding de 4.
-    fn attr(&mut self, ty: u16, data: &[u8]) {
+    pub(crate) fn attr(&mut self, ty: u16, data: &[u8]) {
         let len = (mem::size_of::<RtAttr>() + data.len()) as u16;
         self.buf.extend_from_slice(as_bytes(&RtAttr { len, ty }));
         self.buf.extend_from_slice(data);
@@ -124,7 +124,7 @@ impl Msg {
         self.buf.extend(std::iter::repeat(0u8).take(pad));
     }
 
-    fn attr_str(&mut self, ty: u16, s: &str) {
+    pub(crate) fn attr_str(&mut self, ty: u16, s: &str) {
         let mut z = s.as_bytes().to_vec();
         z.push(0);
         self.attr(ty, &z);
@@ -139,27 +139,27 @@ impl Msg {
     }
 
     /// Atributo aninhado: o chamador preenche com `nest` e o tamanho é corrigido.
-    fn nest(&mut self, ty: u16) -> Nest {
+    pub(crate) fn nest(&mut self, ty: u16) -> Nest {
         let pos = self.buf.len();
         self.buf.extend_from_slice(as_bytes(&RtAttr { len: 0, ty }));
         Nest { pos }
     }
 
-    fn end_nest(&mut self, n: Nest) {
+    pub(crate) fn end_nest(&mut self, n: Nest) {
         let len = (self.buf.len() - n.pos) as u16;
         self.buf[n.pos..n.pos + 2].copy_from_slice(&len.to_ne_bytes());
         let pad = padding(len as usize - mem::size_of::<RtAttr>());
         self.buf.extend(std::iter::repeat(0u8).take(pad));
     }
 
-    fn finish(mut self) -> Vec<u8> {
+    pub(crate) fn finish(mut self) -> Vec<u8> {
         let len = self.buf.len() as u32;
         self.buf[0..4].copy_from_slice(&len.to_ne_bytes());
         self.buf
     }
 }
 
-struct Nest {
+pub(crate) struct Nest {
     pos: usize,
 }
 

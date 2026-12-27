@@ -15,6 +15,8 @@ pub mod volume;
 
 #[cfg(target_os = "linux")]
 pub mod netlink;
+#[cfg(target_os = "linux")]
+mod nft;
 
 pub use container::{
     exit_code_of, ContainerConfig, ContainerRecord, ContainerState, CreateOptions, MountSpec,

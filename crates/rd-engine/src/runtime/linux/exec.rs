@@ -79,7 +79,8 @@ pub fn exec_process(spec_path: &Path) -> Result<i32> {
     let ns_uts = open_ns(&format!("/proc/{pid}/ns/uts"));
     let ns_ipc = open_ns(&format!("/proc/{pid}/ns/ipc"));
     let ns_net = open_ns(&format!("/proc/{pid}/ns/net"));
-    let ns_pid = open_ns(&format!("/proc/{pid}/ns/pid"));
+    // O pid guardado é o do __init, que fica fora do namespace; os filhos estão dentro.
+    let ns_pid = open_ns(&format!("/proc/{pid}/ns/pid_for_children"));
     let ns_user = ns_user.transpose().map_err(|e| Error::other(format!("namespace user: {e}")))?;
     let ns_mnt = ns_mnt.map_err(|e| Error::other(format!("namespace mnt: {e}")))?;
     let ns_uts = ns_uts.map_err(|e| Error::other(format!("namespace uts: {e}")))?;
