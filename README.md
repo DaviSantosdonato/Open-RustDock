@@ -1,61 +1,44 @@
-<p align="center"><img src="docs/banner.png" alt="Open RustDock" width="100%"></p>
+<div align="center"><img src="docs/banner.png" alt="Open RustDock" width="100%"></div>
+
+<div align="center"><img src="brand/logo.png" width="96" alt="Logo do Open RustDock: uma baleia carregando blocos, com um deles em ciano"></div>
+
+<div align="center"><h1>Open RustDock</h1></div>
+<div align="center"><b>Contêineres com motor próprio, em Rust.</b><br>Rode, construa e junte contêineres Linux pelo aplicativo ou pelo terminal.</div>
 
 <div align="center">
-
-# Open-RustDock
-
+<a href="#licença"><img src="https://img.shields.io/badge/licen%C3%A7a-MIT%20ou%20Apache%202.0-blue" alt="Licença MIT ou Apache 2.0"></a>
 </div>
 
-Motor de contêineres Linux escrito em Rust, com linha de comando e aplicativo desktop nativo. O aplicativo usa o motor do RustDock e não precisa de navegador.
+---
 
-## O que está disponível
+<div align="center"><img src="docs/img/conteineres.png" width="820" alt="Lista de contêineres, com um projeto do Compose aberto"></div>
 
-- Contêineres — criar com porta (TCP ou UDP), variáveis, pastas, volumes e rede; iniciar, parar, reiniciar, remover, abrir no navegador e ver os registros ao vivo.
-- Imagens OCI/Docker — baixar, listar, remover, construir com Dockerfile e enviar ao registro pela CLI.
-- Compose — subir vários contêineres juntos com um `compose.yaml`, pelo terminal ou pelo aplicativo.
-- Volumes e redes — listar, criar e remover.
-- Armazenamento local e comandos de diagnóstico pela CLI.
+> **Em desenvolvimento.** Já dá para usar, e ainda faltam partes do Docker. O que está pronto e o que vem depois está no [mapa do projeto](docs/MAPA.md).
 
-O motor executa contêineres no Linux. No Windows, o aplicativo já traz o motor e cria sozinho um Linux mínimo para ele no WSL 2. A CLI nativa do Windows também permite trabalhar com imagens e registros, mas não executa contêineres Linux diretamente.
+## O que já funciona
 
-## Compilar
-
-Instale a versão estável atual do Rust com Cargo. Na raiz do projeto, execute
-
-```sh
-cargo build --locked -p rd-cli -p rd-desktop
-```
-
-Os executáveis ficam em `target/debug`. Para compilar em modo otimizado, acrescente `--release`.
-
-## Usar no Linux
-
-Compile os dois programas e abra `target/debug/rustdock-desktop`. O aplicativo procura `rustdock` na mesma pasta. Se estiver em outro lugar, informe o caminho em **Ajustes**.
-
-```sh
-./target/debug/rustdock-desktop
-./target/debug/rustdock --help
-./target/debug/rustdock self-test
-```
-
-O runtime usa recursos do kernel Linux. Permissões de rede, namespaces e cgroups dependem da configuração do sistema. A rede bridge e a publicação de portas exigem root.
-
-Os contêineres acessam a internet sem `iptables` instalado (o motor fala direto com o `nf_tables` do kernel) e se encontram pelo nome quando estão na mesma rede. O root de dentro do contêiner tem poderes reduzidos e não altera ajustes do kernel do host.
-
-O que já funciona e o que ainda falta para chegar no Docker está no [mapa do projeto](docs/MAPA.md).
+- **Aplicativo nativo:** crie, inicie, pare e remova contêineres, abra a porta no navegador e veja os registros ao vivo. Tema escuro ou claro.
+- **No Windows, liga sozinho:** o motor já vem dentro do aplicativo, que cria um Linux só para ele no WSL 2.
+- **Vários contêineres juntos:** abra um `compose.yaml` e o projeto inteiro sobe na ordem certa. [Como usar](#subir-vários-contêineres-juntos).
+- **Imagens OCI e do Docker:** baixar, construir com Dockerfile e enviar a um registro.
+- **Volumes e pastas:** os dados continuam existindo quando o contêiner é removido.
+- **Redes:** portas TCP e UDP, internet sem precisar do `iptables` e contêineres que se acham pelo nome.
+- **Isolamento e limites:** o root de dentro do contêiner tem poderes reduzidos, e dá para limitar memória, processador e processos.
 
 ## Subir vários contêineres juntos
 
-O `rustdock compose` lê o mesmo `compose.yaml` (ou `docker-compose.yml`) que o Docker Compose.
+No aplicativo, clique em **Abrir projeto** e escolha o arquivo. Os contêineres aparecem juntos e podem ser iniciados, parados, atualizados e removidos de uma vez.
 
-```sh
-rustdock compose up -d      # cria e inicia tudo, na ordem certa
-rustdock compose ps         # mostra o que está no ar
-rustdock compose logs -f    # acompanha o que eles escrevem
-rustdock compose down       # remove contêineres e redes; os volumes ficam
-```
+No terminal, o `rustdock compose` lê o mesmo `compose.yaml` (ou `docker-compose.yml`) que o Docker Compose:
 
-Também há `build`, `pull`, `start`, `stop`, `restart`, `exec`, `run`, `config` e `ls`. Rodar `up` de novo recria só o que mudou no arquivo. O que ele aceita:
+| Comando | O que faz |
+| --- | --- |
+| `rustdock compose up -d` | cria e inicia tudo; rodar de novo recria só o que mudou |
+| `rustdock compose ps` | mostra o que está no ar |
+| `rustdock compose logs -f` | acompanha o que eles escrevem |
+| `rustdock compose down` | remove contêineres e redes; os volumes ficam |
+
+Também há `build`, `pull`, `start`, `stop`, `restart`, `exec`, `run`, `config` e `ls`. O que o arquivo pode ter:
 
 - `depends_on` com espera pela saúde ou pelo fim do outro serviço, `healthcheck`, `profiles`, `scale` e `restart`;
 - `build`, `env_file`, `.env` com `${VARIAVEL:-padrão}`, `extends` e vários arquivos com `-f`;
@@ -63,42 +46,62 @@ Também há `build`, `pull`, `start`, `stop`, `restart`, `exec`, `run`, `config`
 
 Campos do Docker que ainda não funcionam, como `privileged`, `cap_add`, `devices`, `dns` e `ulimits`, geram um aviso. `include` e `network_mode: service:` são recusados com o motivo.
 
-No aplicativo, clique em **Abrir projeto** e escolha o arquivo. Os contêineres do projeto aparecem juntos e podem ser iniciados, parados, atualizados e removidos de uma vez.
+## Telas
 
-## Usar no Windows
+Os registros de um contêiner, ao vivo:
 
-Abra o aplicativo. Na primeira vez ele cria o `open-rustdock`, um Linux só do motor no WSL 2, com nada além do próprio motor. Os outros Linux da pessoa não são alterados. Se o Windows ainda não tiver o WSL 2, o aplicativo oferece a instalação.
+<div align="center"><img src="docs/img/registros.png" width="820" alt="Registros de um contêiner"></div>
 
-Os contêineres continuam rodando quando o aplicativo é fechado. Os dados ficam em `%USERPROFILE%\.rustdock\motor`. Para apagar tudo, inclusive contêineres, imagens e volumes, use `wsl --unregister open-rustdock`.
+Criar um contêiner:
 
-Quem prefere cuidar do motor em outro Linux do WSL pode apontar para ele em **Ajustes**.
+<div align="center"><img src="docs/img/novo.png" width="820" alt="Janela para criar um contêiner"></div>
 
-Para compilar o aplicativo com o motor dentro:
+## Instalar
+
+Ainda não há uma versão pronta para baixar. Por enquanto, [compile](#compilar).
+
+- **Windows 10 e 11:** abra o aplicativo. Se faltar o WSL 2, ele oferece a instalação. Na primeira vez ele cria o `open-rustdock`, um Linux só do motor, e não altera os seus outros Linux. Os contêineres continuam rodando quando o aplicativo é fechado.
+- **Linux:** deixe `rustdock` e `rustdock-desktop` na mesma pasta e abra o `rustdock-desktop`. Se o motor estiver em outro lugar, informe o caminho em **Ajustes**. Redes e portas publicadas precisam de root.
+
+No Windows, os dados ficam em `%USERPROFILE%\.rustdock\motor`. Para apagar tudo, inclusive contêineres, imagens e volumes, use `wsl --unregister open-rustdock`. Quem prefere cuidar do motor em outro Linux do WSL pode apontar para ele em **Ajustes**.
+
+## Compilar
+
+Precisa da versão estável atual do [Rust](https://rustup.rs).
+
+```sh
+git clone https://gitlab.com/openworld-lab-group/Open-RustDock.git
+cd Open-RustDock
+cargo build --locked --release -p rd-cli -p rd-desktop
+```
+
+Os programas ficam em `target/release`. No Linux, confira o motor com `./target/release/rustdock self-test`. No Windows, o `rustdock.exe` cuida de imagens e registros, mas não roda contêineres sozinho.
+
+Para o aplicativo do Windows levar o motor dentro:
 
 1. No Linux, compile o motor em um arquivo só: `RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --release --target x86_64-unknown-linux-gnu -p rd-cli`.
 2. No Windows, aponte `RUSTDOCK_LINUX_ENGINE` para esse arquivo e rode `cargo build --locked --release -p rd-desktop`.
 
-## Desenvolvimento
+## Como é feito
 
-```sh
-cargo test --workspace --locked
-cargo check --workspace --locked
-```
+| Parte | Cuida de |
+| --- | --- |
+| `rd-core` | armazenamento, camadas e registros de imagens |
+| `rd-engine` | o motor: contêineres, redes, volumes e construção de imagens |
+| `rd-cli` | o comando `rustdock` e o Compose |
+| `rd-desktop` | o aplicativo, feito com [egui](https://github.com/emilk/egui) |
 
-Os crates `rd-core`, `rd-engine`, `rd-cli` e `rd-desktop` contêm respectivamente o armazenamento e os registros, o motor, a CLI e a janela nativa. O desktop conversa com a CLI por um protocolo JSON local via entrada e saída padrão, sem servidor HTTP.
+O aplicativo conversa com o motor pela entrada e saída do programa, sem servidor HTTP e sem abrir portas.
 
-Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `construtor.sh`, `compose.sh`, `motor-dificil.sh`, `seg.sh` e os demais. Rode um de cada vez, porque eles usam as mesmas pastas. O `compose.sh` cria uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apaga. Testes unitários no Windows cobrem as partes portáveis.
+`cargo test --workspace --locked` roda os testes de código. Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `construtor.sh`, `compose.sh`, `motor-dificil.sh`, `seg.sh` e os demais. Rode um de cada vez, porque eles usam as mesmas pastas. O `compose.sh` cria uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apaga.
 
-## Telas
+## Documentação
 
-O aplicativo é nativo, sem servidor HTTP, e segue o visual do Open World: escuro por padrão, com tema claro em **Ajustes**.
+- [Mapa do projeto](docs/MAPA.md): o que está pronto e o que falta para chegar no Docker
+- [Padrão de qualidade](QUALITY.md): o que cada versão precisa cumprir
 
-<p align="center"><img src="docs/img/conteineres.png" alt="Lista de contêineres" width="100%"></p>
+## Licença
 
-## Baixar
+Código aberto, sob a licença **MIT** ou a **Apache 2.0**, à sua escolha ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)). O Open RustDock não é feito nem apoiado pela Docker, Inc.
 
-Ainda não há uma versão pronta para baixar. Por enquanto, compile como explicado acima.
-
-## Qualidade e licença
-
-Este projeto segue o [padrão de qualidade do Open World](QUALITY.md) (portão automático no GitHub, testes reais, honestidade, privacidade) e é distribuído sob licenças duplas [MIT](LICENSE-MIT) e [Apache-2.0](LICENSE-APACHE).
+Parte do **Open World — your universe, open source**.
