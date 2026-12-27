@@ -6,18 +6,26 @@
 
 mod cgroup;
 mod exec;
+mod devices;
 mod host_net;
+mod hub;
 mod identity;
 mod init;
 mod launch;
 mod rootfs;
+mod seccomp;
 mod supervisor;
 mod sys;
 mod terminal;
+mod view;
 
 pub use exec::{enter, exec_main};
-pub use host_net::remove_bridge;
+pub use cgroup::{freeze, set_limits};
+pub use host_net::{plug_live, remove_bridge, unplug_live};
+pub use hub::{attach, wait_attach};
 pub use init::{init_main, run_step};
 pub use rootfs::overlay_works;
-pub use supervisor::{start_detached, supervise};
+pub use supervisor::{refresh_hosts, start_detached, supervise};
 pub use sys::{is_root, signal};
+pub use terminal::attach_here;
+pub use view::{with_files, View};

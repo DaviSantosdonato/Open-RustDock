@@ -179,6 +179,11 @@ impl Channel {
         }
     }
 
+    /// Fecha só neste processo. Quem chama nunca mais usa o canal.
+    pub fn close(&self) {
+        unsafe { libc::close(self.0.as_raw_fd()) };
+    }
+
     pub fn fail(mut self, failure: &Failure) -> i32 {
         let _ = self.0.write_all(&serde_json::to_vec(failure).unwrap_or_default());
         failure.code

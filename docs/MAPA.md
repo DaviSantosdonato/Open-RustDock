@@ -9,7 +9,7 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 - Construir com Dockerfile: várias etapas, cache, textos dentro do próprio arquivo, `RUN --mount` com cache, `ONBUILD`, `ADD` de `.tar` e de endereço da internet.
 - Volumes, portas publicadas (TCP e UDP), limites de memória, CPU e processos.
 - Internet sem `iptables` instalado, redes próprias e contêineres que se acham pelo nome.
-- Isolamento: processos, poderes de root reduzidos, ajustes do kernel somente leitura.
+- Isolamento: processos, poderes de root reduzidos, filtro de chamadas do sistema (seccomp), dispositivos liberados um a um, ajustes do kernel somente leitura.
 
 ## Etapa 1: usável por qualquer pessoa
 
@@ -20,13 +20,15 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 ## Etapa 2: igual ao Docker no dia a dia
 
 - [x] Compose: `up`, `down`, `ps`, `logs`, `build` e outros, com o mesmo `docker-compose.yml`, no terminal e no aplicativo.
-- [ ] Compose: `include`, `watch`, `network_mode: service:` e os campos que hoje só geram aviso.
-- [ ] Comandos que faltam: `stats`, `top`, `pause`, `unpause`, `rename`, `cp`, `diff`, `commit`, `save`, `load`, `export`, `import`, `port`, `attach`, `events`, `network connect` e `disconnect`, `container` e `image prune`.
+- [x] Compose: `network_mode: service:`, `cap_add`, `devices`, `dns`, `ulimits`, `privileged` e outros campos de ajuste fino.
+- [ ] Compose: `include`, `watch` e os campos que hoje só geram aviso.
+- [x] Comandos `stats`, `top`, `pause`, `unpause`, `rename`, `cp`, `diff`, `commit`, `save`, `load`, `export`, `import`, `port`, `attach`, `events`, `network connect` e `disconnect`, `container` e `image prune`.
 - [x] Teste de saúde (`HEALTHCHECK`), da imagem ou do Compose.
-- [ ] IPv6, dispositivos e GPU.
+- [x] Dispositivos (`--device`).
+- [ ] IPv6 e GPU.
 - [ ] Contêineres com reinício automático voltam quando o computador liga.
 - [x] Camadas com overlayfs: o contêiner guarda só o que mudou, sem copiar a imagem.
-- [ ] Filtro de chamadas do sistema (seccomp) e opções `--cap-add`, `--cap-drop`, `--privileged` e `--read-only`.
+- [x] Filtro de chamadas do sistema (seccomp) e opções `--cap-add`, `--cap-drop`, `--privileged` e `--read-only`.
 
 ## Etapa 3: conversa com o mundo Docker
 

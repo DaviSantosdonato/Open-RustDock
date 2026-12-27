@@ -18,7 +18,7 @@ tem "muda e apaga arquivo" "$($R start -a camada 2>&1)" "novo"
 $R rm camada >/dev/null
 # religar com porta publicada
 $R run -d --name cai --restart always -p 18081:80 $A sh -c 'sleep 0.3; exit 3' >/dev/null; sleep 3
-tem "religa com porta" "$($R inspect cai | grep restart_count; $R inspect cai | grep -c 'em uso')" "0"
+tem "religa com porta" "$($R inspect cai | grep RestartCount; $R inspect cai | grep -c 'em uso')" "0"
 tem "mostra que caiu" "$($R ps -a)" "cai"
 /usr/bin/time -f %e -o t $R stop cai >/dev/null; quero "para no meio da espera" "$(awk '{print ($1<3)}' t)" 1
 sleep 1; tem "e fica parado" "$($R ps -a | grep cai)" "parado"; $R rm cai >/dev/null
@@ -53,7 +53,7 @@ tem "tamanho e console" "$(script -qc "stty cols 91 rows 30; $R run --rm -t $A s
 $R exec e1 nao-existe >/dev/null 2>&1; quero "exec inexistente" $? 127; $R exec e1 sh -c 'exit 9'; quero "exec código" $? 9
 quero "exec usuário" "$($R exec -u nobody e1 id -un)" nobody
 # logs ao vivo
-$R run -d --name l1 $A sh -c 'for i in 1 2 3; do echo l$i; sleep 0.3; done; printf fim' >/dev/null; quero "logs ao vivo" "$(timeout 9 $R logs -f l1 | tr '\n' ' ')" "l1 l2 l3 fim "; quero "últimas linhas" "$($R logs --tail 2 l1 | tr '\n' ' ')" "l3 fim "
+$R run -d --name l1 $A sh -c 'for i in 1 2 3; do echo l$i; sleep 0.3; done; printf fim' >/dev/null; quero "logs ao vivo" "$(timeout 9 $R logs -f l1 | tr '\n' ' ')" "l1 l2 l3 fim"; quero "últimas linhas" "$($R logs --tail 2 l1 | tr '\n' ' ')" "l3 fim"
 # vários ao mesmo tempo
 for i in 1 2 3 4 5 6; do $R run -d --name m$i $A sleep 100 >/dev/null & done; wait
 quero "seis juntos, seis endereços" "$(for i in 1 2 3 4 5 6; do $R exec m$i hostname -i; done | sort -u | wc -l)" 6

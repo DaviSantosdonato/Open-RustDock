@@ -22,7 +22,7 @@ impl Engine {
     }
 
     pub fn container_log_path(&self, id: &str) -> PathBuf {
-        self.container_dir(id).join("console.log")
+        self.container_dir(id).join("container.log")
     }
 
     /// Só o que este contêiner mudou em relação à imagem.

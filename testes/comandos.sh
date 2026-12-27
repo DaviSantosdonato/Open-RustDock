@@ -21,10 +21,10 @@ quero "e não sobra contêiner" "$($R ps -aq | wc -l)" 1
 quero "entrada do run" "$(echo oi | $R run -i --rm alpine cat)" oi
 S=$($R run --name a imagem-que-nao-existe 2>&1); quero "nome repetido avisa antes de baixar" "$S" "erro: já existe um contêiner chamado a"
 quero "erros não se repetem" "$($R inspect nada 2>&1)" "erro: não há contêiner nem imagem chamado nada"
-tem "inspect de contêiner" "$($R inspect a)" '"name": "a"'; tem "inspect de imagem" "$($R inspect alpine)" '"RepoTags"'
+tem "inspect de contêiner" "$($R inspect a)" '"Name": "/a"'; tem "inspect de imagem" "$($R inspect alpine)" '"RepoTags"'
 quero "wait" "$( (sleep 1; $R kill a >/dev/null) & $R wait a)" 137
 quero "rm" "$($R rm a)" a
-for erro in "-p 80" "-v /a:b" "--cpus 0" "--memory x" "--restart talvez" "--network nada" "--workdir x" "--stop-signal X" "--pids-limit 0" "--mount type=x,target=/a" "--env-file /nada" "-v /a:/x -v /b:/x"; do
+for erro in "-p x" "--cap-add VOAR" "--device sda" "--ulimit x=1" "--sysctl kernel.panic=1" "--dns x" "--tmpfs x" "--security-opt x" "--memory-swap 1g" "--pid x" "--add-host x" "-v /a:b" "--cpus 0" "--memory x" "--restart talvez" "--network nada" "--workdir x" "--stop-signal X" "--pids-limit 0" "--mount type=x,target=/a" "--env-file /nada" "-v /a:/x -v /b:/x"; do
   $R run --rm $erro alpine true >/tmp/e 2>&1; [ $? = 1 ] && grep -q "^erro: " /tmp/e || { falhas=$((falhas+1)); echo "FALHA run $erro: $(cat /tmp/e)"; }
 done; quero "opções erradas não criam nada" "$($R ps -aq | wc -l) $($R volume ls -q | wc -l)" "0 0"
 
@@ -35,7 +35,7 @@ $R run -d --name usa -v dados:/d alpine sleep 60 >/dev/null
 $R volume rm dados >/dev/null 2>&1; quero "volume em uso não sai" "$?" 1
 $R volume prune -af >/dev/null; quero "nem na limpeza" "$($R volume ls -q)" dados
 tem "tabela de volumes" "$($R volume ls)" "dados"
-quero "network" "$($R network create minha >/dev/null; $R network ls -q | grep -c minha; $R network inspect minha | grep -c '"containers": 0'; $R network rm minha)" "$(printf '1\n1\nminha')"
+quero "network" "$($R network create minha >/dev/null; $R network ls -q | grep -c minha; $R network inspect minha | grep -c '"Containers": {}'; $R network rm minha)" "$(printf '1\n1\nminha')"
 $R rm -f usa >/dev/null; $R volume prune -af >/dev/null; quero "limpou" "$($R volume ls -q)" ""
 
 printf 'FROM alpine\nARG QUEM=padrao\nARG OUTRO=x\nRUN echo $QUEM $OUTRO > /q\n' > ctx2/Dockerfile
@@ -47,5 +47,5 @@ tem "df" "$($R system df)" "total em disco"; tem "info" "$($R info)" "Contêiner
 tem "prune sem resposta" "$($R system prune -a </dev/null)" cancelado; quero "nada saiu" "$($R images -q | wc -l)" 3
 $R system prune -af >/dev/null; quero "prune" "$($R images -q | wc -l)" 0
 tem "login sem senha" "$($R login -u x </dev/null 2>&1)" "password-stdin"; tem "logout" "$($R logout https://ghcr.io/x)" "Não havia login em ghcr.io"
-tem "aplicativo: pedido errado" "$(echo '{"action":"run","image":"alpine","ports":["80"]}' | $R __desktop-api)" '"ok":false'
+tem "aplicativo: pedido errado" "$(echo '{"action":"run","image":"alpine","ports":["x"]}' | $R __desktop-api)" '"ok":false'
 rm -rf $C ctx2; echo "FALHAS: $falhas"

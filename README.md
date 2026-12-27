@@ -24,7 +24,8 @@
 - **Imagens OCI e do Docker:** baixar, construir com Dockerfile e enviar a um registro.
 - **Volumes e pastas:** os dados continuam existindo quando o contêiner é removido.
 - **Redes:** portas TCP e UDP, internet sem precisar do `iptables` e contêineres que se acham pelo nome.
-- **Isolamento e limites:** o root de dentro do contêiner tem poderes reduzidos, e dá para limitar memória, processador e processos.
+- **Isolamento e limites:** o root de dentro do contêiner tem poderes reduzidos e não alcança as partes perigosas do sistema, e dá para limitar memória, processador e processos.
+- **Os comandos do Docker no terminal:** `cp`, `stats`, `attach`, `commit`, `save` e quase todos os outros, com as mesmas opções. [Quais são](#no-terminal).
 
 ## Subir vários contêineres juntos
 
@@ -45,7 +46,26 @@ Também há `build`, `pull`, `start`, `stop`, `restart`, `exec`, `run`, `config`
 - `build`, `env_file`, `.env` com `${VARIAVEL:-padrão}`, `extends` e vários arquivos com `-f`;
 - volumes, pastas, `tmpfs`, `secrets` e `configs` de arquivo, várias redes com apelidos e faixas de portas.
 
-Campos do Docker que ainda não funcionam, como `privileged`, `cap_add`, `devices`, `dns` e `ulimits`, geram um aviso. `include` e `network_mode: service:` são recusados com o motivo.
+- `privileged`, `cap_add`, `cap_drop`, `devices`, `dns`, `ulimits`, `sysctls`, `read_only`, `init` e `network_mode: service:<nome>`.
+
+Campos que ainda não funcionam, como `gpus`, `logging` e `mac_address`, geram um aviso. `include` é recusado com o motivo.
+
+## No terminal
+
+Quem usa o Docker troca `docker` por `rustdock`. Os nomes e as opções são os mesmos:
+
+| Para | Comandos |
+| --- | --- |
+| Contêineres | `run`, `create`, `start`, `stop`, `restart`, `pause`, `unpause`, `kill`, `rm`, `rename`, `update`, `wait` |
+| Ver o que acontece | `ps`, `logs`, `stats`, `top`, `port`, `diff`, `events`, `inspect` |
+| Entrar e copiar | `exec`, `attach`, `cp` |
+| Imagens | `pull`, `push`, `build`, `images`, `tag`, `rmi`, `history`, `commit`, `save`, `load`, `export`, `import` |
+| Redes e volumes | `network` (com `connect` e `disconnect`), `volume` |
+| Limpeza | `container prune`, `image prune`, `network prune`, `volume prune`, `system prune`, `system df` |
+
+`--filter` e `--format` funcionam nas listas, com os nomes de campo do Docker, e o `inspect` responde no mesmo formato.
+
+No `run` e no `create` também valem as opções de segurança e de ajuste fino: `--cap-add`, `--cap-drop`, `--security-opt` (`no-new-privileges` e `seccomp`), `--privileged`, `--read-only`, `--device`, `--ulimit`, `--sysctl`, `--init`, `--pid`, `--ipc`, `--dns`, `--shm-size` e outras. `rustdock run --help` mostra todas.
 
 ## Telas
 
@@ -101,7 +121,7 @@ Para o aplicativo do Windows levar o motor dentro:
 
 O aplicativo conversa com o motor pela entrada e saída do programa, sem servidor HTTP e sem abrir portas.
 
-`cargo test --workspace --locked` roda os testes de código. Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `construtor.sh`, `compose.sh`, `motor-dificil.sh`, `seg.sh` e os demais. Rode um de cada vez, porque eles usam as mesmas pastas. O `compose.sh` cria uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apaga.
+`cargo test --workspace --locked` roda os testes de código. Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `construtor.sh`, `compose.sh`, os três `docker-*.sh`, `motor-dificil.sh`, `seg.sh` e os demais. Os `motor-*`, `net` e `seg*` usam a mesma pasta e rodam um de cada vez; os outros podem ir juntos, e no Windows o `bash testes/varios.sh docker-comandos docker-rede` faz isso. O `compose.sh` cria uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apaga.
 
 ## Documentação
 

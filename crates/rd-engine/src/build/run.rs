@@ -135,7 +135,8 @@ impl Builder<'_> {
         points.extend(binds.iter().filter(in_image).map(|b| Point { path: b.target.clone(), is_dir: b.source.is_dir() }));
 
         stage.change(&self.cache(), &[key], &ins.text(), &points, |root| {
-            let program = Program { argv, env, workdir, user, tty: false };
+            let guard = crate::runtime::Guard::new(&Default::default())?;
+            let program = Program { argv, env, workdir, user, tty: false, guard };
             match runtime::run_step(&StepSpec { rootfs: root.into(), mounts: binds, program })? {
                 0 => Ok(()),
                 code => Err(ins.fail(format!("o comando terminou com erro {code}: {}", ins.args))),

@@ -299,7 +299,7 @@ impl Up<'_> {
         let mut recreated = false;
         for c in existing.iter().rev() {
             let name = &c.config.name;
-            let same = label(c, HASH) == service.hash && c.config.image_id == image.image_id;
+            let same = label(c, HASH) == service.hash && c.config.image_id == image.image_id && !self.is_orphan(service, c)?;
             if o.no_recreate || same && !o.force_recreate {
                 let follows = service.depends_on.iter().any(|(d, how)| how.restart && changed.contains(d));
                 if follows && c.state.status.is_active() {
@@ -344,6 +344,27 @@ impl Up<'_> {
         Ok(())
     }
 
+    /// `service:x` vira o contêiner que está no ar agora.
+    fn shared(&self, mode: String) -> Result<String> {
+        let Some(name) = mode.strip_prefix("service:") else { return Ok(mode) };
+        let list = self.on_air(&[name.to_string()])?;
+        let c = list.first().ok_or_else(|| anyhow!("o serviço {name} precisa estar no ar, porque outro divide partes com ele"))?;
+        Ok(format!("container:{}", c.config.id))
+    }
+
+    /// Divide algo com um contêiner que já foi trocado por outro.
+    fn is_orphan(&self, service: &Service, c: &ContainerRecord) -> Result<bool> {
+        let x = &c.config.extra;
+        for (wanted, now) in [(&service.network_mode, Some(&c.config.network)), (&service.extra.pid_mode, x.pid_mode.as_ref()), (&service.extra.ipc_mode, x.ipc_mode.as_ref())] {
+            if let Some(mode) = wanted.as_ref().filter(|m| m.starts_with("service:")) {
+                if Some(&self.shared(mode.clone())?) != now {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     fn options(&self, service: &Service, image: &ResolvedImage, number: u32, kept: Vec<MountSpec>) -> Result<CreateOptions> {
         let project = self.project;
         let mut mounts = Vec::new();
@@ -370,7 +391,7 @@ impl Up<'_> {
         mounts.extend(forgotten);
 
         let mut networks = service.networks.keys().map(|k| project.networks[k].name.clone());
-        let main = service.network_mode.clone().or_else(|| networks.next());
+        let main = service.network_mode.clone().map(|m| self.shared(m)).transpose()?.or_else(|| networks.next());
         let depends: Vec<String> = service
             .depends_on
             .iter()
@@ -398,6 +419,10 @@ impl Up<'_> {
             ]
             .map(|(k, v)| (k.to_string(), v)),
         );
+        let mut extra = service.extra.clone();
+        for mode in [&mut extra.pid_mode, &mut extra.ipc_mode] {
+            *mode = mode.take().map(|m| self.shared(m)).transpose()?;
+        }
         let aliases: BTreeSet<String> = service.networks.values().flatten().cloned().collect();
         Ok(CreateOptions {
             name: Some(service.container_name.clone().unwrap_or_else(|| format!("{}-{}-{number}", project.name, service.name))),
@@ -423,6 +448,7 @@ impl Up<'_> {
             restart: service.restart.clone(),
             stop_signal: service.stop_signal.clone(),
             stop_timeout: service.stop_timeout,
+            extra,
             platform: service.platform.clone(),
             ..create_options_from_image(&service.image, image)
         })
@@ -439,7 +465,7 @@ impl Up<'_> {
     }
 }
 
-fn free_port(port: &Port, taken: &HashSet<(u16, String)>) -> Option<u16> {
+pub(crate) fn free_port(port: &Port, taken: &HashSet<(u16, String)>) -> Option<u16> {
     let PortSpec { host_ip, host_port, protocol, .. } = &port.spec;
     if *host_port != 0 && *host_port == port.last {
         // Uma só: se estiver ocupada, o motor diz qual é.

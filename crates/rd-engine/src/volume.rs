@@ -61,6 +61,7 @@ impl Engine {
         fs::create_dir_all(&data).map_err(|e| Error::io(&data, e))?;
         let meta = VolumeMeta { name, created: now_rfc3339(), anonymous, labels };
         write_atomic(&self.volume_dir(&meta.name).join("volume.json"), &serde_json::to_vec_pretty(&meta)?)?;
+        self.event("volume", "create", &meta.name, Default::default());
         Ok(meta)
     }
 
@@ -111,6 +112,7 @@ impl Engine {
         let gone = self.store.temp_path("volume");
         let dir = self.volume_dir(name);
         fs::rename(&dir, &gone).map_err(|e| Error::io(&dir, e))?;
+        self.event("volume", "destroy", name, Default::default());
         fs::remove_dir_all(&gone).map_err(|e| Error::io(&gone, e))
     }
 }

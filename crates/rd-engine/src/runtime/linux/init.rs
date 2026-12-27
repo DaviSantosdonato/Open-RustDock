@@ -3,7 +3,9 @@
 
 use std::convert::Infallible;
 use std::ffi::CString;
+use std::fs::File;
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -28,6 +30,14 @@ pub fn init_main() -> i32 {
     };
     // Só agora: o supervisor já nos pôs no grupo de limites deste contêiner.
     let _ = sys::unshare(libc::CLONE_NEWCGROUP);
+    // Os de outro contêiner no lugar dos próprios.
+    for (pid, name) in [(spec.share_pid, "pid_for_children"), (spec.share_ipc, "ipc"), (spec.share_net, "net")] {
+        let Some(pid) = pid else { continue };
+        let joined = File::open(format!("/proc/{pid}/ns/{name}")).and_then(|space| check(unsafe { libc::setns(space.as_raw_fd(), 0) }));
+        if let Err(e) = joined {
+            return channel.fail(&Failure::new(126, format!("dividir com o outro contêiner: {e}")));
+        }
+    }
     match sys::fork() {
         Err(e) => channel.fail(&e.into()),
         Ok(None) => {
@@ -44,6 +54,9 @@ pub fn init_main() -> i32 {
 
 fn become_program(channel: &Channel, spec: &InitSpec) -> std::result::Result<Infallible, Failure> {
     sys::die_with_parent()?;
+    if let Some(score) = spec.extra.oom_score_adj {
+        std::fs::write("/proc/self/oom_score_adj", score.to_string()).doing("mudar a nota de falta de memória")?;
+    }
     let name = cstring(&spec.hostname)?;
     check(unsafe { libc::sethostname(name.as_ptr(), spec.hostname.len()) }).doing("definir o nome da máquina")?;
     rootfs::detach_from_host()?;
@@ -52,7 +65,7 @@ fn become_program(channel: &Channel, spec: &InitSpec) -> std::result::Result<Inf
     if !spec.bridges.is_empty() {
         network?;
     }
-    match rootfs::enter(&spec.rootfs, &spec.mounts, spec.program.tty)? {
+    match rootfs::enter(spec)? {
         Some(pty) => {
             pty.take().doing("ligar o terminal")?;
             channel.give(&pty.master).doing("entregar o terminal")?;
@@ -60,12 +73,45 @@ fn become_program(channel: &Channel, spec: &InitSpec) -> std::result::Result<Inf
         // Sessão própria: o Ctrl+C chega uma vez só, repassado pelo `__init`.
         None => check(unsafe { libc::setsid() }).map(drop)?,
     }
+    if spec.extra.init {
+        reap(channel, spec.program.tty)?;
+    }
     run(&spec.program)
+}
+
+/// Fica como processo 1, repassando sinais e recolhendo quem ficar órfão. Só o
+/// filho volta daqui, para virar o programa.
+fn reap(channel: &Channel, tty: bool) -> io::Result<()> {
+    let Some(pid) = sys::fork()? else {
+        // Grupo próprio: o Ctrl+C do terminal chega só ao programa.
+        unsafe {
+            libc::setpgid(0, 0);
+            if tty {
+                libc::signal(libc::SIGTTOU, libc::SIG_IGN);
+                libc::tcsetpgrp(0, libc::getpid());
+            }
+        }
+        return Ok(());
+    };
+    channel.close();
+    sys::forward_signals(pid, sys::all_signals());
+    loop {
+        let mut status = 0;
+        let who = unsafe { libc::waitpid(-1, &mut status, 0) };
+        if who == pid {
+            let code = if libc::WIFSIGNALED(status) { 128 + libc::WTERMSIG(status) } else { libc::WEXITSTATUS(status) };
+            unsafe { libc::_exit(code) };
+        }
+        if who < 0 && io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            unsafe { libc::_exit(1) };
+        }
+    }
 }
 
 /// Troca este processo pelo programa. Só volta se não der certo.
 pub fn run(program: &Program) -> std::result::Result<Infallible, Failure> {
-    let user = identity::find_user(program.user.as_deref().unwrap_or(""))?;
+    let mut user = identity::find_user(program.user.as_deref().unwrap_or(""))?;
+    user.join_groups(&program.guard.groups)?;
     let env = user.complete_env(program.env.clone());
     unsafe { libc::umask(0o022) };
     rootfs::work_in(&program.workdir)?;
@@ -77,7 +123,7 @@ pub fn run(program: &Program) -> std::result::Result<Infallible, Failure> {
     let pointers = |list: &[CString]| list.iter().map(|s| s.as_ptr()).chain([std::ptr::null()]).collect::<Vec<_>>();
     let file = cstring(path.as_os_str().as_bytes())?;
 
-    user.become_it()?;
+    user.become_it(&program.guard)?;
     // Trocar de usuário apaga este pedido, por isso ele se repete aqui.
     sys::die_with_parent()?;
     sys::default_signals();
@@ -117,6 +163,10 @@ pub fn run_step(step: &StepSpec) -> Result<i32> {
         mounts: step.mounts.clone(),
         bridges: Vec::new(),
         program: step.program.clone(),
+        extra: Default::default(),
+        share_pid: None,
+        share_ipc: None,
+        share_net: None,
     };
     match run.begin(&spec) {
         Ok(_) => Ok(run.wait()),

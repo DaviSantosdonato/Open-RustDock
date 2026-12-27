@@ -4,12 +4,14 @@
 use std::ffi::{CStr, OsString};
 use std::fs::{self, File};
 use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
+use super::devices::nodes;
 use super::sys::{check, cpath, cstring, fork, invalid, unshare, wait, Doing};
 use super::terminal::Pty;
-use crate::runtime::{BindMount, Rootfs};
+use crate::runtime::{InitSpec, Rootfs};
 
 const NO_TRICKS: libc::c_ulong = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
 
@@ -55,6 +57,23 @@ fn make_read_only(target: &Path) -> io::Result<()> {
 fn overlay_options(lower: &Path, upper: &Path, work: &Path) -> String {
     let safe = |p: &Path| p.display().to_string().replace('\\', "\\\\").replace(':', "\\:").replace(',', "\\,");
     format!("lowerdir={},upperdir={},workdir={}", safe(lower), safe(upper), safe(work))
+}
+
+/// As camadas de um contêiner juntas em `merged`. Sem `work`, só para leitura.
+pub fn mount_layers(lower: &Path, upper: &Path, work: Option<&Path>, merged: &Path) -> io::Result<()> {
+    let safe = |p: &Path| p.display().to_string().replace('\\', "\\\\").replace(':', "\\:").replace(',', "\\,");
+    let (options, flags) = match work {
+        Some(work) => (overlay_options(lower, upper, work), 0),
+        None => (format!("lowerdir={}:{}", safe(upper), safe(lower)), libc::MS_RDONLY),
+    };
+    mount_new(c"overlay", merged, flags, &options)
+}
+
+/// Uma pasta ou um arquivo do computador em `target`, dentro de `root`.
+pub fn bind_inside(root: &Path, source: &Path, target: &str, read_only: bool) -> io::Result<()> {
+    let rel = Path::new(target);
+    let place = if source.is_dir() { dir_inside(root, rel) } else { file_inside(root, rel) };
+    bind(source, &place.doing(format_args!("preparar {target}"))?, read_only)
 }
 
 /// Este disco aceita overlay? Só tentando dá para saber: um overlay sobre
@@ -139,8 +158,11 @@ fn file_inside(root: &Path, rel: &Path) -> io::Result<PathBuf> {
 /// Monta tudo e troca a raiz deste processo pela do contêiner. Precisa rodar
 /// já como processo 1, senão `/proc` mostraria os processos do computador.
 /// Com `tty`, devolve o terminal criado lá dentro.
-pub fn enter(rootfs: &Rootfs, mounts: &[BindMount], tty: bool) -> io::Result<Option<Pty>> {
-    let root = match rootfs {
+pub fn enter(spec: &InitSpec) -> io::Result<Option<Pty>> {
+    let extra = &spec.extra;
+    // Antes de trocar qualquer coisa, enquanto o outro contêiner é alcançável.
+    let shared = spec.share_ipc.map(shared_memory).transpose()?;
+    let root = match &spec.rootfs {
         Rootfs::Folder(dir) => {
             bind(dir, dir, false)?;
             dir
@@ -151,25 +173,62 @@ pub fn enter(rootfs: &Rootfs, mounts: &[BindMount], tty: bool) -> io::Result<Opt
         }
     };
     mount_new(c"proc", &dir_inside(root, Path::new("proc"))?, NO_TRICKS, "")?;
-    let pty = mount_dev(root, tty)?;
-    mount_sys(root)?;
-    for m in mounts {
+    let pty = mount_dev(root, spec, shared)?;
+    mount_sys(root, extra.privileged)?;
+    for m in &spec.mounts {
         let rel = Path::new(&m.target);
         if m.in_memory {
             let target = dir_inside(root, rel).doing(format_args!("preparar {}", m.target))?;
             let read_only = if m.read_only { libc::MS_RDONLY } else { 0 };
-            mount_new(c"tmpfs", &target, libc::MS_NOSUID | libc::MS_NODEV | read_only, &m.source.to_string_lossy())?;
+            let source = m.source.to_string_lossy();
+            // O tmpfs não conhece esta; é uma opção da montagem.
+            let (flags, options): (Vec<&str>, Vec<&str>) = source.split(',').partition(|o| *o == "noexec");
+            let no_exec = if flags.is_empty() { 0 } else { libc::MS_NOEXEC };
+            mount_new(c"tmpfs", &target, libc::MS_NOSUID | libc::MS_NODEV | read_only | no_exec, &options.join(","))?;
             continue;
         }
-        let target = if m.source.is_dir() { dir_inside(root, rel) } else { file_inside(root, rel) };
-        bind(&m.source, &target.doing(format_args!("preparar {}", m.target))?, m.read_only)?;
+        bind_inside(root, &m.source, &m.target, m.read_only)?;
+    }
+    for (name, value) in &extra.sysctls {
+        let path = root.join("proc/sys").join(name.replace('.', "/"));
+        fs::write(&path, value).doing(format_args!("mudar o ajuste {name}"))?;
+    }
+    if !spec.bridges.is_empty() {
+        // Como no Docker: dentro do contêiner qualquer usuário pode atender na
+        // porta 80 e usar o ping.
+        for (name, value) in [("ip_unprivileged_port_start", "0"), ("ping_group_range", "0 2147483647")] {
+            if !extra.sysctls.contains_key(&format!("net.ipv4.{name}")) {
+                let _ = fs::write(root.join("proc/sys/net/ipv4").join(name), value);
+            }
+        }
+    }
+    if extra.read_only {
+        dir_inside(root, Path::new(&spec.program.workdir))?;
+        mount(Path::new("none"), root, None, libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY, "").doing("travar os arquivos")?;
     }
     change_root(root)?;
-    protect_proc()?;
+    if !extra.privileged {
+        protect_proc()?;
+    }
     Ok(pty)
 }
 
-fn mount_dev(root: &Path, tty: bool) -> io::Result<Option<Pty>> {
+/// O `/dev/shm` de outro contêiner, pronto para montar aqui.
+fn shared_memory(pid: i32) -> io::Result<OwnedFd> {
+    const OPEN_TREE_CLONE: libc::c_uint = 1;
+    let (here, there) = (File::open("/proc/self/ns/mnt")?, File::open(format!("/proc/{pid}/ns/mnt"))?);
+    check(unsafe { libc::setns(there.as_raw_fd(), libc::CLONE_NEWNS) })?;
+    let tree = unsafe { libc::syscall(libc::SYS_open_tree, libc::AT_FDCWD, c"/dev/shm".as_ptr(), OPEN_TREE_CLONE | libc::O_CLOEXEC as libc::c_uint) };
+    let tree = check(tree as libc::c_int);
+    check(unsafe { libc::setns(here.as_raw_fd(), libc::CLONE_NEWNS) })?;
+    tree.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) }).doing("dividir a memória com o outro contêiner")
+}
+
+fn add_device(root: &Path, from: &Path, to: &Path) -> io::Result<()> {
+    bind(from, &file_inside(root, to)?, false).doing(format_args!("entregar {}", from.display()))
+}
+
+fn mount_dev(root: &Path, spec: &InitSpec, shared: Option<OwnedFd>) -> io::Result<Option<Pty>> {
     let dev = dir_inside(root, Path::new("dev"))?;
     mount_new(c"tmpfs", &dev, libc::MS_NOSUID, "mode=755,size=64k")?;
     for name in ["null", "zero", "full", "random", "urandom", "tty"] {
@@ -185,9 +244,36 @@ fn mount_dev(root: &Path, tty: bool) -> io::Result<Option<Pty>> {
     }
     // Terminais próprios: os do computador não aparecem aqui dentro.
     mount_new(c"devpts", &dev.join("pts"), libc::MS_NOSUID | libc::MS_NOEXEC, "newinstance,ptmxmode=0666,mode=0620")?;
-    mount_new(c"tmpfs", &dev.join("shm"), NO_TRICKS, "mode=1777,size=64m")?;
+    let shm = dev.join("shm");
+    match shared {
+        Some(tree) => {
+            const FROM_THE_FILE: libc::c_uint = 4;
+            let to = cpath(&shm)?;
+            let done = unsafe { libc::syscall(libc::SYS_move_mount, tree.as_raw_fd(), c"".as_ptr(), libc::AT_FDCWD, to.as_ptr(), FROM_THE_FILE) };
+            check(done as libc::c_int).doing("dividir a memória com o outro contêiner")?;
+        }
+        None if spec.extra.ipc_mode.as_deref() == Some("host") => bind(Path::new("/dev/shm"), &shm, false)?,
+        None => mount_new(c"tmpfs", &shm, NO_TRICKS, &format!("mode=1777,size={}", spec.extra.shm_size.unwrap_or(64 << 20)))?,
+    }
     let _ = mount_new(c"mqueue", &dev.join("mqueue"), NO_TRICKS, "");
-    if !tty {
+    if spec.extra.privileged {
+        const OURS: [&str; 5] = ["pts", "shm", "mqueue", "console", "ptmx"];
+        for entry in fs::read_dir("/dev")?.flatten().filter(|e| !OURS.iter().any(|n| e.file_name() == *n)) {
+            for node in nodes(&entry.path()).unwrap_or_default() {
+                if !dev.join(node.strip_prefix("/dev").unwrap_or(&node)).exists() {
+                    add_device(root, &node, &node)?;
+                }
+            }
+        }
+    }
+    for d in &spec.extra.devices {
+        let (from, to) = (Path::new(&d.host), Path::new(&d.container));
+        for node in nodes(from).doing(format_args!("abrir {}", d.host))? {
+            let rest = node.strip_prefix(from).unwrap_or(Path::new(""));
+            add_device(root, &node, &if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) })?;
+        }
+    }
+    if !spec.program.tty {
         return Ok(None);
     }
     // O terminal principal também atende por /dev/console.
@@ -200,12 +286,14 @@ fn mount_dev(root: &Path, tty: bool) -> io::Result<Option<Pty>> {
 
 /// `/sys` só para leitura, com os limites deste contêiner. Sem root o kernel
 /// pode recusar, e quase nenhum programa precisa dele.
-fn mount_sys(root: &Path) -> io::Result<()> {
+fn mount_sys(root: &Path, privileged: bool) -> io::Result<()> {
     let sys = dir_inside(root, Path::new("sys"))?;
-    let read_only = NO_TRICKS | libc::MS_RDONLY;
-    if mount_new(c"sysfs", &sys, read_only, "").is_ok() {
-        let _ = mount_new(c"cgroup2", &sys.join("fs/cgroup"), read_only, "");
-        hide(&sys.join("firmware"));
+    let flags = if privileged { NO_TRICKS } else { NO_TRICKS | libc::MS_RDONLY };
+    if mount_new(c"sysfs", &sys, flags, "").is_ok() {
+        let _ = mount_new(c"cgroup2", &sys.join("fs/cgroup"), flags, "");
+        if !privileged {
+            hide(&sys.join("firmware"));
+        }
     }
     Ok(())
 }

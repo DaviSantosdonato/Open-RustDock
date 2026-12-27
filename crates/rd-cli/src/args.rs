@@ -46,20 +46,55 @@ pub enum Cmd {
     Exec(ExecArgs),
     /// Espera o contêiner terminar e imprime o código de saída
     Wait(WaitArgs),
+    /// Liga este terminal a um contêiner em execução (Ctrl+P Ctrl+Q solta)
+    Attach(AttachArgs),
+    /// Copia arquivos entre o computador e um contêiner
+    Cp(CpArgs),
+    /// Mostra o que mudou nos arquivos de um contêiner
+    Diff(OneContainer),
+    /// Guarda um contêiner como uma imagem nova
+    Commit(CommitArgs),
+    /// Grava todos os arquivos de um contêiner em um tar
+    Export(ExportArgs),
+    /// Congela contêineres, sem tirar da memória
+    Pause(WaitArgs),
+    /// Solta contêineres congelados
+    Unpause(WaitArgs),
+    /// Troca o nome de um contêiner
+    Rename(RenameArgs),
+    /// Mostra as portas publicadas de um contêiner
+    Port(PortArgs),
+    /// Mostra o uso de CPU, memória, rede e disco dos contêineres
+    Stats(StatsArgs),
+    /// Mostra os processos de um contêiner
+    Top(TopArgs),
+    /// Acompanha o que acontece no motor
+    Events(EventsArgs),
+    /// Tudo sobre contêineres
+    #[command(subcommand)]
+    Container(ContainerCmd),
     /// Constrói uma imagem a partir de um Dockerfile
     Build(BuildArgs),
+    /// Grava imagens em um arquivo tar
+    Save(SaveArgs),
+    /// Lê imagens de um arquivo tar
+    Load(LoadArgs),
+    /// Faz uma imagem com os arquivos de um tar
+    Import(ImportArgs),
+    /// Tudo sobre imagens
+    #[command(subcommand)]
+    Image(ImageCmd),
     /// Baixa uma imagem de um registro
     Pull(PullArgs),
     /// Envia uma imagem local para o registro
     Push(PushArgs),
     /// Lista as imagens locais
-    #[command(alias = "image")]
     Images(ImagesArgs),
     /// Remove imagens (ou tags) locais
     Rmi(RmiArgs),
     /// Dá uma nova tag a uma imagem local
     Tag(TagArgs),
-    /// Mostra os detalhes de uma imagem ou contêiner (JSON)
+    /// Mostra os detalhes de contêineres, imagens, redes e volumes (JSON)
     Inspect(InspectArgs),
     /// Mostra o histórico de camadas de uma imagem
     History(HistoryArgs),
@@ -84,7 +119,7 @@ pub enum Cmd {
     Info,
     /// Mostra a versão
     Version,
-    /// Procura e instala uma versão nova do RustDock
+    /// Muda os limites de contêineres; sem nenhum, procura uma versão nova do RustDock
     Update(UpdateArgs),
     /// Confere o armazenamento e o ambiente sem alterar nada
     #[command(name = "self-test")]
@@ -95,6 +130,16 @@ pub enum Cmd {
     /// Troca o motor instalado pelo que chegar na entrada padrão
     #[command(name = "__engine-replace", hide = true)]
     EngineReplace,
+
+    #[command(name = "__container-prune", hide = true)]
+    ContainerPrune(PruneArgs),
+    #[command(name = "__image-prune", hide = true)]
+    ImagePrune {
+        #[arg(short = 'a', long)]
+        all: bool,
+        #[arg(short = 'f', long)]
+        force: bool,
+    },
 
     // ---- subcomandos internos (chamados pelo próprio motor) ----
     #[command(name = "__supervise", hide = true)]
@@ -154,9 +199,12 @@ pub struct CommonRunArgs {
     /// Mantém a entrada padrão aberta (-i)
     #[arg(short = 'i', long = "interactive")]
     pub interactive: bool,
-    /// Publica uma porta: [ip:]porta_do_computador:porta_do_contêiner[/udp]
-    #[arg(short = 'p', long = "publish", value_name = "[IP:]PORTA:PORTA")]
+    /// Publica uma porta: [[ip:]porta_do_computador:]porta_do_contêiner[/udp]
+    #[arg(short = 'p', long = "publish", value_name = "[[IP:]PORTA:]PORTA")]
     pub publish: Vec<String>,
+    /// Publica todas as portas que a imagem declara, em portas livres
+    #[arg(short = 'P', long = "publish-all")]
+    pub publish_all: bool,
     /// Monta um volume ou pasta: [origem:]destino[:ro]
     #[arg(short = 'v', long = "volume", value_name = "[ORIGEM:]DESTINO[:ro]")]
     pub volume: Vec<String>,
@@ -164,8 +212,20 @@ pub struct CommonRunArgs {
     #[arg(long = "mount", value_name = "ESPECIFICAÇÃO")]
     pub mount: Vec<String>,
     /// Rede: bridge (padrão), host, none ou uma rede criada com `network create`
-    #[arg(long, value_name = "REDE")]
-    pub network: Option<String>,
+    #[arg(long, alias = "net", value_name = "REDE")]
+    pub network: Vec<String>,
+    /// Outro nome para os vizinhos de rede; pode repetir
+    #[arg(long = "network-alias", alias = "net-alias", value_name = "NOME")]
+    pub network_alias: Vec<String>,
+    /// Nome fixo dentro do contêiner (NOME:IP); host-gateway é este computador
+    #[arg(long = "add-host", value_name = "NOME:IP")]
+    pub add_host: Vec<String>,
+    /// Pasta na memória: destino[:opções]
+    #[arg(long, value_name = "DESTINO[:OPÇÕES]")]
+    pub tmpfs: Vec<String>,
+    /// Usa os volumes de outro contêiner
+    #[arg(long = "volumes-from", value_name = "CONTÊINER[:ro]")]
+    pub volumes_from: Vec<String>,
     /// Quando religar sozinho: no (padrão), on-failure[:N], always ou unless-stopped
     #[arg(long, value_name = "POLÍTICA")]
     pub restart: Option<String>,
@@ -175,6 +235,30 @@ pub struct CommonRunArgs {
     /// Rótulo CHAVE[=VALOR]; pode repetir
     #[arg(short = 'l', long = "label", value_name = "CHAVE=VALOR")]
     pub label: Vec<String>,
+    /// Arquivo com rótulos, um por linha
+    #[arg(long = "label-file", value_name = "ARQUIVO")]
+    pub label_file: Vec<PathBuf>,
+    /// Grava o ID do contêiner neste arquivo
+    #[arg(long, value_name = "ARQUIVO")]
+    pub cidfile: Option<PathBuf>,
+    /// Comando que confere se o programa está bem
+    #[arg(long = "health-cmd", value_name = "COMANDO")]
+    pub health_cmd: Option<String>,
+    /// Tempo entre uma conferência e outra (ex.: 30s)
+    #[arg(long = "health-interval", value_name = "TEMPO")]
+    pub health_interval: Option<String>,
+    /// Tempo máximo de uma conferência
+    #[arg(long = "health-timeout", value_name = "TEMPO")]
+    pub health_timeout: Option<String>,
+    /// Tempo para o programa abrir antes de a falha contar
+    #[arg(long = "health-start-period", value_name = "TEMPO")]
+    pub health_start_period: Option<String>,
+    /// Falhas seguidas até dar por doente
+    #[arg(long = "health-retries", value_name = "N")]
+    pub health_retries: Option<u32>,
+    /// Desliga a verificação de saúde da imagem
+    #[arg(long = "no-healthcheck")]
+    pub no_healthcheck: bool,
     /// Limite de memória (ex.: 512m, 1g)
     #[arg(short = 'm', long, value_name = "TAMANHO")]
     pub memory: Option<String>,
@@ -184,6 +268,69 @@ pub struct CommonRunArgs {
     /// Limite de processos (PIDs)
     #[arg(long = "pids-limit", value_name = "N")]
     pub pids_limit: Option<u64>,
+    /// Memória mais swap (ex.: 1g); -1 é sem limite de swap
+    #[arg(long = "memory-swap", value_name = "TAMANHO", allow_hyphen_values = true)]
+    pub memory_swap: Option<String>,
+    /// Memória que o contêiner conserva quando falta no computador
+    #[arg(long = "memory-reservation", value_name = "TAMANHO")]
+    pub memory_reservation: Option<String>,
+    /// Em quais CPUs pode rodar (ex.: 0-3 ou 0,2)
+    #[arg(long = "cpuset-cpus", value_name = "CPUS")]
+    pub cpuset_cpus: Option<String>,
+    /// Peso na disputa por CPU (padrão: 1024)
+    #[arg(short = 'c', long = "cpu-shares", value_name = "N")]
+    pub cpu_shares: Option<u64>,
+    /// Nota na hora em que falta memória, de -1000 a 1000
+    #[arg(long = "oom-score-adj", value_name = "N", allow_hyphen_values = true)]
+    pub oom_score_adj: Option<i32>,
+    /// Dá ao contêiner todos os poderes e dispositivos do computador
+    #[arg(long)]
+    pub privileged: bool,
+    /// Dá mais um poder do root (ex.: NET_ADMIN ou ALL); pode repetir
+    #[arg(long = "cap-add", value_name = "PODER")]
+    pub cap_add: Vec<String>,
+    /// Tira um poder do root (ex.: CHOWN ou ALL); pode repetir
+    #[arg(long = "cap-drop", value_name = "PODER")]
+    pub cap_drop: Vec<String>,
+    /// no-new-privileges, seccomp=unconfined ou seccomp=perfil.json
+    #[arg(long = "security-opt", value_name = "OPÇÃO")]
+    pub security_opt: Vec<String>,
+    /// Deixa os arquivos da imagem só para leitura
+    #[arg(long = "read-only")]
+    pub read_only: bool,
+    /// Entrega um dispositivo: /dev/x[:/dev/y[:rwm]]
+    #[arg(long, value_name = "DISPOSITIVO")]
+    pub device: Vec<String>,
+    /// Servidor de nomes; pode repetir
+    #[arg(long, value_name = "IP")]
+    pub dns: Vec<String>,
+    /// Domínio que completa nomes curtos; pode repetir
+    #[arg(long = "dns-search", value_name = "DOMÍNIO")]
+    pub dns_search: Vec<String>,
+    /// Opção do resolv.conf; pode repetir
+    #[arg(long = "dns-option", alias = "dns-opt", value_name = "OPÇÃO")]
+    pub dns_option: Vec<String>,
+    /// Limite por processo: nome=mole[:duro] (ex.: nofile=1024:2048)
+    #[arg(long, value_name = "NOME=N[:N]")]
+    pub ulimit: Vec<String>,
+    /// Ajuste do kernel só deste contêiner (ex.: net.core.somaxconn=1024)
+    #[arg(long, value_name = "NOME=VALOR")]
+    pub sysctl: Vec<String>,
+    /// Tamanho de /dev/shm (padrão: 64m)
+    #[arg(long = "shm-size", value_name = "TAMANHO")]
+    pub shm_size: Option<String>,
+    /// Põe um processo 1 pequeno que recolhe os órfãos
+    #[arg(long)]
+    pub init: bool,
+    /// Mais um grupo para o usuário; pode repetir
+    #[arg(long = "group-add", value_name = "GRUPO")]
+    pub group_add: Vec<String>,
+    /// Vê os processos de: host ou container:<nome>
+    #[arg(long, value_name = "MODO")]
+    pub pid: Option<String>,
+    /// Divide a memória compartilhada com: host ou container:<nome>
+    #[arg(long, value_name = "MODO")]
+    pub ipc: Option<String>,
     /// Sinal de parada (padrão: o STOPSIGNAL da imagem ou SIGTERM)
     #[arg(long = "stop-signal", value_name = "SINAL")]
     pub stop_signal: Option<String>,
@@ -202,12 +349,20 @@ pub struct CommonRunArgs {
     /// Mostra esta ajuda
     #[arg(long, action = clap::ArgAction::Help)]
     pub help: Option<bool>,
-    /// Imagem (nome:tag ou ID local)
-    #[arg(value_name = "IMAGEM")]
-    pub image: String,
-    /// Comando e argumentos (sobrescrevem o CMD da imagem)
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "COMANDO")]
-    pub command: Vec<String>,
+    /// Imagem (nome:tag ou ID local) e, se quiser, o comando com os argumentos no lugar do CMD dela
+    // Juntos: assim tudo depois da imagem é do comando, até o que parece opção.
+    #[arg(required = true, trailing_var_arg = true, value_name = "IMAGEM [COMANDO]")]
+    pub words: Vec<String>,
+}
+
+impl CommonRunArgs {
+    pub fn image(&self) -> &str {
+        &self.words[0]
+    }
+
+    pub fn command(&self) -> &[String] {
+        &self.words[1..]
+    }
 }
 
 #[derive(Args, Debug)]
@@ -230,13 +385,41 @@ pub struct StartArgs {
     /// Acompanha a saída e espera terminar (primeiro plano)
     #[arg(short = 'a', long = "attach")]
     pub attach: bool,
+    /// Manda também o que for digitado
+    #[arg(short = 'i', long)]
+    pub interactive: bool,
     /// Um ou mais contêineres (nome ou ID)
     #[arg(required = true, value_name = "CONTÊINER")]
     pub containers: Vec<String>,
 }
 
+/// `--filter` e `--format`, iguais em todas as listas.
+#[derive(Args, Debug, Default)]
+pub struct ListArgs {
+    /// Só os que combinam (ex.: status=running, label=x, name=site); pode repetir
+    #[arg(short = 'f', long, value_name = "NOME=VALOR")]
+    pub filter: Vec<String>,
+    /// Modelo do que mostrar (ex.: '{{.Names}}', 'table {{.ID}}\\t{{.Image}}' ou json)
+    #[arg(long, value_name = "MODELO")]
+    pub format: Option<String>,
+}
+
 #[derive(Args, Debug)]
 pub struct PsArgs {
+    #[command(flatten)]
+    pub list: ListArgs,
+    /// Mostra só os N criados por último, rodando ou não
+    #[arg(short = 'n', long, value_name = "N")]
+    pub last: Option<usize>,
+    /// Mostra só o criado por último
+    #[arg(short = 'l', long)]
+    pub latest: bool,
+    /// Mostra IDs e comandos inteiros
+    #[arg(long = "no-trunc")]
+    pub no_trunc: bool,
+    /// Mostra o espaço em disco de cada um
+    #[arg(short = 's', long)]
+    pub size: bool,
     /// Mostra todos os contêineres, inclusive os parados
     #[arg(short = 'a', long)]
     pub all: bool,
@@ -284,8 +467,17 @@ pub struct LogsArgs {
     #[arg(short = 'f', long)]
     pub follow: bool,
     /// Mostra só as últimas N linhas (padrão: todas; "all" = todas)
-    #[arg(long, value_name = "N")]
+    #[arg(short = 'n', long, value_name = "N")]
     pub tail: Option<String>,
+    /// Põe a hora em cada linha
+    #[arg(short = 't', long)]
+    pub timestamps: bool,
+    /// Só o que veio depois (ex.: 10m ou 2026-01-31T10:00:00Z)
+    #[arg(long, value_name = "QUANDO")]
+    pub since: Option<String>,
+    /// Só o que veio antes
+    #[arg(long, value_name = "QUANDO")]
+    pub until: Option<String>,
     /// Contêiner (nome ou ID)
     #[arg(value_name = "CONTÊINER")]
     pub container: String,
@@ -293,6 +485,15 @@ pub struct LogsArgs {
 
 #[derive(Args, Debug)]
 pub struct ExecArgs {
+    /// Roda em segundo plano
+    #[arg(short = 'd', long)]
+    pub detach: bool,
+    /// Arquivo com variáveis de ambiente (uma CHAVE=VALOR por linha)
+    #[arg(long = "env-file", value_name = "ARQUIVO")]
+    pub env_file: Vec<PathBuf>,
+    /// Dá ao comando todos os poderes do root
+    #[arg(long)]
+    pub privileged: bool,
     /// Mantém a entrada aberta (o exec do RustDock já herda a entrada por padrão)
     #[arg(short = 'i', long = "interactive")]
     pub interactive: bool,
@@ -308,12 +509,9 @@ pub struct ExecArgs {
     /// Usuário (nome ou uid[:gid])
     #[arg(short = 'u', long, value_name = "USUÁRIO")]
     pub user: Option<String>,
-    /// Contêiner em execução (nome ou ID)
-    #[arg(value_name = "CONTÊINER")]
-    pub container: String,
-    /// Comando e argumentos
-    #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true, value_name = "COMANDO")]
-    pub command: Vec<String>,
+    /// Contêiner em execução (nome ou ID), o comando e os argumentos
+    #[arg(required = true, num_args = 2.., trailing_var_arg = true, value_name = "CONTÊINER COMANDO")]
+    pub words: Vec<String>,
 }
 
 #[derive(Args, Debug)]
@@ -373,6 +571,20 @@ pub struct PushArgs {
 
 #[derive(Args, Debug)]
 pub struct ImagesArgs {
+    #[command(flatten)]
+    pub list: ListArgs,
+    /// Aceito por compatibilidade: aqui já aparecem todas
+    #[arg(short = 'a', long)]
+    pub all: bool,
+    /// Mostra os IDs inteiros
+    #[arg(long = "no-trunc")]
+    pub no_trunc: bool,
+    /// Mostra o digest de cada uma
+    #[arg(long)]
+    pub digests: bool,
+    /// Só as deste nome
+    #[arg(value_name = "NOME[:TAG]")]
+    pub name: Option<String>,
     /// Mostra só os IDs
     #[arg(short = 'q', long)]
     pub quiet: bool,
@@ -400,9 +612,337 @@ pub struct TagArgs {
 
 #[derive(Args, Debug)]
 pub struct InspectArgs {
-    /// Imagem (nome:tag ou ID) ou contêiner (nome ou ID)
-    #[arg(value_name = "IMAGEM_OU_CONTÊINER")]
+    /// Modelo do que mostrar (ex.: '{{.State.Status}}')
+    #[arg(short = 'f', long, value_name = "MODELO")]
+    pub format: Option<String>,
+    /// Procura só entre: container, image, network ou volume
+    #[arg(long = "type", value_name = "TIPO", value_parser = ["container", "image", "network", "volume"])]
+    pub kind: Option<String>,
+    /// Nomes ou IDs
+    #[arg(required = true, value_name = "NOME")]
+    pub targets: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct OneContainer {
+    /// Contêiner (nome ou ID)
+    #[arg(value_name = "CONTÊINER")]
+    pub container: String,
+}
+
+#[derive(Args, Debug)]
+pub struct AttachArgs {
+    /// Só mostra, sem mandar o que for digitado
+    #[arg(long = "no-stdin")]
+    pub no_stdin: bool,
+    /// Contêiner em execução (nome ou ID)
+    #[arg(value_name = "CONTÊINER")]
+    pub container: String,
+}
+
+#[derive(Args, Debug)]
+pub struct CpArgs {
+    /// Mantém o dono dos arquivos
+    #[arg(short = 'a', long)]
+    pub archive: bool,
+    /// Copia o arquivo para onde o link aponta, e não o link
+    #[arg(short = 'L', long = "follow-link")]
+    pub follow_link: bool,
+    /// Não mostra nada no fim
+    #[arg(short = 'q', long)]
+    pub quiet: bool,
+    /// De onde: caminho, contêiner:caminho ou - para ler um tar da entrada
+    #[arg(value_name = "ORIGEM", allow_hyphen_values = true)]
+    pub source: String,
+    /// Para onde: caminho, contêiner:caminho ou - para escrever um tar na saída
+    #[arg(value_name = "DESTINO", allow_hyphen_values = true)]
     pub target: String,
+}
+
+#[derive(Args, Debug)]
+pub struct CommitArgs {
+    /// Quem fez
+    #[arg(short = 'a', long, value_name = "AUTOR")]
+    pub author: Option<String>,
+    /// Um comentário para o histórico
+    #[arg(short = 'm', long, value_name = "TEXTO")]
+    pub message: Option<String>,
+    /// Muda a configuração com uma linha de Dockerfile (ex.: 'CMD ["sh"]'); pode repetir
+    #[arg(short = 'c', long, value_name = "LINHA")]
+    pub change: Vec<String>,
+    /// Congela o contêiner enquanto copia
+    #[arg(short = 'p', long, default_value_t = true, num_args = 0..=1, default_missing_value = "true", require_equals = true, action = clap::ArgAction::Set)]
+    pub pause: bool,
+    /// Contêiner (nome ou ID)
+    #[arg(value_name = "CONTÊINER")]
+    pub container: String,
+    /// Nome da imagem nova
+    #[arg(value_name = "NOME[:TAG]")]
+    pub name: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct ExportArgs {
+    /// Arquivo de saída (padrão: a saída do programa)
+    #[arg(short = 'o', long, value_name = "ARQUIVO")]
+    pub output: Option<PathBuf>,
+    /// Contêiner (nome ou ID)
+    #[arg(value_name = "CONTÊINER")]
+    pub container: String,
+}
+
+#[derive(Args, Debug)]
+pub struct RenameArgs {
+    /// Contêiner (nome ou ID)
+    #[arg(value_name = "CONTÊINER")]
+    pub container: String,
+    /// O nome novo
+    #[arg(value_name = "NOME")]
+    pub name: String,
+}
+
+#[derive(Args, Debug)]
+pub struct PortArgs {
+    /// Contêiner (nome ou ID)
+    #[arg(value_name = "CONTÊINER")]
+    pub container: String,
+    /// Só esta porta do contêiner
+    #[arg(value_name = "PORTA[/PROTOCOLO]")]
+    pub port: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct StatsArgs {
+    /// Mostra uma vez e termina
+    #[arg(long = "no-stream")]
+    pub no_stream: bool,
+    /// Mostra também os parados
+    #[arg(short = 'a', long)]
+    pub all: bool,
+    /// Mostra os IDs inteiros
+    #[arg(long = "no-trunc")]
+    pub no_trunc: bool,
+    /// Modelo do que mostrar
+    #[arg(long, value_name = "MODELO")]
+    pub format: Option<String>,
+    /// Só estes contêineres
+    #[arg(value_name = "CONTÊINER")]
+    pub containers: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct TopArgs {
+    /// Contêiner em execução (nome ou ID). As opções do ps são aceitas depois dele, mas as colunas são sempre as mesmas
+    #[arg(required = true, trailing_var_arg = true, value_name = "CONTÊINER")]
+    pub words: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct EventsArgs {
+    #[command(flatten)]
+    pub list: ListArgs,
+    /// Começa neste momento (ex.: 10m ou 2026-01-31T10:00:00Z)
+    #[arg(long, value_name = "QUANDO")]
+    pub since: Option<String>,
+    /// Termina neste momento
+    #[arg(long, value_name = "QUANDO")]
+    pub until: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct SaveArgs {
+    /// Arquivo de saída (padrão: a saída do programa)
+    #[arg(short = 'o', long, value_name = "ARQUIVO")]
+    pub output: Option<PathBuf>,
+    /// Uma ou mais imagens
+    #[arg(required = true, value_name = "IMAGEM")]
+    pub images: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct LoadArgs {
+    /// Arquivo de entrada (padrão: a entrada do programa)
+    #[arg(short = 'i', long, value_name = "ARQUIVO")]
+    pub input: Option<PathBuf>,
+    /// Não mostra nada
+    #[arg(short = 'q', long)]
+    pub quiet: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct ImportArgs {
+    /// Muda a configuração com uma linha de Dockerfile; pode repetir
+    #[arg(short = 'c', long, value_name = "LINHA")]
+    pub change: Vec<String>,
+    /// Um comentário para o histórico
+    #[arg(short = 'm', long, value_name = "TEXTO")]
+    pub message: Option<String>,
+    /// Arquivo tar, endereço http ou - para ler da entrada
+    #[arg(value_name = "ORIGEM", allow_hyphen_values = true)]
+    pub source: String,
+    /// Nome da imagem nova
+    #[arg(value_name = "NOME[:TAG]")]
+    pub name: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct PruneArgs {
+    /// Não pergunta confirmação
+    #[arg(short = 'f', long)]
+    pub force: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ContainerCmd {
+    /// Roda um contêiner (cria e inicia)
+    #[command(disable_help_flag = true)]
+    Run(RunArgs),
+    /// Cria um contêiner sem iniciar
+    #[command(disable_help_flag = true)]
+    Create(CreateArgs),
+    /// Lista contêineres
+    #[command(aliases = ["list", "ps"])]
+    Ls(PsArgs),
+    /// Inicia contêineres
+    Start(StartArgs),
+    /// Para contêineres
+    Stop(StopArgs),
+    /// Reinicia contêineres
+    Restart(StopArgs),
+    /// Manda um sinal
+    Kill(KillArgs),
+    /// Congela contêineres
+    Pause(WaitArgs),
+    /// Solta contêineres congelados
+    Unpause(WaitArgs),
+    /// Remove contêineres
+    #[command(alias = "remove")]
+    Rm(RmArgs),
+    /// Remove todos os contêineres parados
+    Prune(PruneArgs),
+    /// Mostra os logs
+    Logs(LogsArgs),
+    /// Executa um comando em um contêiner em execução
+    Exec(ExecArgs),
+    /// Liga este terminal a um contêiner
+    Attach(AttachArgs),
+    /// Espera terminar e mostra o código de saída
+    Wait(WaitArgs),
+    /// Copia arquivos
+    Cp(CpArgs),
+    /// Mostra o que mudou nos arquivos
+    Diff(OneContainer),
+    /// Guarda como uma imagem nova
+    Commit(CommitArgs),
+    /// Grava todos os arquivos em um tar
+    Export(ExportArgs),
+    /// Mostra os detalhes (JSON)
+    Inspect(InspectArgs),
+    /// Troca o nome
+    Rename(RenameArgs),
+    /// Mostra as portas publicadas
+    Port(PortArgs),
+    /// Mostra o uso de CPU, memória, rede e disco
+    Stats(StatsArgs),
+    /// Mostra os processos
+    Top(TopArgs),
+    /// Muda os limites
+    Update(UpdateArgs),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ImageCmd {
+    /// Lista as imagens locais
+    #[command(alias = "list")]
+    Ls(ImagesArgs),
+    /// Constrói uma imagem
+    Build(BuildArgs),
+    /// Baixa uma imagem
+    Pull(PullArgs),
+    /// Envia uma imagem
+    Push(PushArgs),
+    /// Remove imagens
+    #[command(alias = "remove")]
+    Rm(RmiArgs),
+    /// Remove imagens sem uso
+    Prune {
+        /// Remove também as que têm nome e nenhum contêiner usa
+        #[arg(short = 'a', long)]
+        all: bool,
+        /// Não pergunta confirmação
+        #[arg(short = 'f', long)]
+        force: bool,
+    },
+    /// Dá uma nova tag
+    Tag(TagArgs),
+    /// Mostra os detalhes (JSON)
+    Inspect(InspectArgs),
+    /// Mostra o histórico de camadas
+    History(HistoryArgs),
+    /// Grava imagens em um tar
+    Save(SaveArgs),
+    /// Lê imagens de um tar
+    Load(LoadArgs),
+    /// Faz uma imagem com os arquivos de um tar
+    Import(ImportArgs),
+}
+
+impl From<ContainerCmd> for Cmd {
+    fn from(c: ContainerCmd) -> Cmd {
+        let only = |mut a: InspectArgs| {
+            a.kind = Some("container".into());
+            Cmd::Inspect(a)
+        };
+        match c {
+            ContainerCmd::Run(a) => Cmd::Run(a),
+            ContainerCmd::Create(a) => Cmd::Create(a),
+            ContainerCmd::Ls(a) => Cmd::Ps(a),
+            ContainerCmd::Start(a) => Cmd::Start(a),
+            ContainerCmd::Stop(a) => Cmd::Stop(a),
+            ContainerCmd::Restart(a) => Cmd::Restart(a),
+            ContainerCmd::Kill(a) => Cmd::Kill(a),
+            ContainerCmd::Pause(a) => Cmd::Pause(a),
+            ContainerCmd::Unpause(a) => Cmd::Unpause(a),
+            ContainerCmd::Rm(a) => Cmd::Rm(a),
+            ContainerCmd::Prune(a) => Cmd::ContainerPrune(a),
+            ContainerCmd::Logs(a) => Cmd::Logs(a),
+            ContainerCmd::Exec(a) => Cmd::Exec(a),
+            ContainerCmd::Attach(a) => Cmd::Attach(a),
+            ContainerCmd::Wait(a) => Cmd::Wait(a),
+            ContainerCmd::Cp(a) => Cmd::Cp(a),
+            ContainerCmd::Diff(a) => Cmd::Diff(a),
+            ContainerCmd::Commit(a) => Cmd::Commit(a),
+            ContainerCmd::Export(a) => Cmd::Export(a),
+            ContainerCmd::Inspect(a) => only(a),
+            ContainerCmd::Rename(a) => Cmd::Rename(a),
+            ContainerCmd::Port(a) => Cmd::Port(a),
+            ContainerCmd::Stats(a) => Cmd::Stats(a),
+            ContainerCmd::Top(a) => Cmd::Top(a),
+            ContainerCmd::Update(a) => Cmd::Update(a),
+        }
+    }
+}
+
+impl From<ImageCmd> for Cmd {
+    fn from(c: ImageCmd) -> Cmd {
+        match c {
+            ImageCmd::Ls(a) => Cmd::Images(a),
+            ImageCmd::Build(a) => Cmd::Build(a),
+            ImageCmd::Pull(a) => Cmd::Pull(a),
+            ImageCmd::Push(a) => Cmd::Push(a),
+            ImageCmd::Rm(a) => Cmd::Rmi(a),
+            ImageCmd::Prune { all, force } => Cmd::ImagePrune { all, force },
+            ImageCmd::Tag(a) => Cmd::Tag(a),
+            ImageCmd::Inspect(mut a) => {
+                a.kind = Some("image".into());
+                Cmd::Inspect(a)
+            }
+            ImageCmd::History(a) => Cmd::History(a),
+            ImageCmd::Save(a) => Cmd::Save(a),
+            ImageCmd::Load(a) => Cmd::Load(a),
+            ImageCmd::Import(a) => Cmd::Import(a),
+        }
+    }
 }
 
 #[derive(Args, Debug)]
@@ -604,10 +1144,8 @@ pub enum ComposeCmd {
         /// Qual deles, quando o serviço tem vários
         #[arg(long, default_value_t = 1, value_name = "N")]
         index: u32,
-        #[arg(value_name = "SERVIÇO")]
-        service: String,
-        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true, value_name = "COMANDO")]
-        command: Vec<String>,
+        #[arg(required = true, num_args = 2.., trailing_var_arg = true, value_name = "SERVIÇO COMANDO")]
+        words: Vec<String>,
     },
     /// Roda um comando em um contêiner novo de um serviço
     Run {
@@ -629,10 +1167,8 @@ pub enum ComposeCmd {
         /// Nome do contêiner
         #[arg(long, value_name = "NOME")]
         name: Option<String>,
-        #[arg(value_name = "SERVIÇO")]
-        service: String,
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "COMANDO")]
-        command: Vec<String>,
+        #[arg(required = true, trailing_var_arg = true, value_name = "SERVIÇO [COMANDO]")]
+        words: Vec<String>,
     },
     /// Confere o arquivo e mostra como ficou
     Config {
@@ -661,6 +1197,9 @@ pub enum ComposeCmd {
 pub enum VolumeCmd {
     /// Cria um volume nomeado (sem nome, gera um nome aleatório)
     Create {
+        /// Rótulo CHAVE[=VALOR]; pode repetir
+        #[arg(short = 'l', long = "label", value_name = "CHAVE=VALOR")]
+        labels: Vec<String>,
         /// Nome do volume
         #[arg(value_name = "NOME")]
         name: Option<String>,
@@ -668,16 +1207,14 @@ pub enum VolumeCmd {
     /// Lista os volumes
     #[command(alias = "list")]
     Ls {
+        #[command(flatten)]
+        list: ListArgs,
         /// Mostra só os nomes
         #[arg(short = 'q', long)]
         quiet: bool,
     },
-    /// Mostra os detalhes de um volume (JSON)
-    Inspect {
-        /// Nome do volume
-        #[arg(value_name = "VOLUME")]
-        name: String,
-    },
+    /// Mostra os detalhes de volumes (JSON)
+    Inspect(InspectArgs),
     /// Remove volumes
     #[command(alias = "remove")]
     Rm {
@@ -703,6 +1240,12 @@ pub enum VolumeCmd {
 pub enum NetworkCmd {
     /// Cria uma rede personalizada (com sub-rede própria; sem --subnet, escolhe uma livre)
     Create {
+        /// Aceito por compatibilidade: aqui é sempre bridge
+        #[arg(short = 'd', long, value_name = "TIPO", value_parser = ["bridge"])]
+        driver: Option<String>,
+        /// Rótulo CHAVE[=VALOR]; pode repetir
+        #[arg(long = "label", value_name = "CHAVE=VALOR")]
+        labels: Vec<String>,
         /// Sub-rede em CIDR (ex.: 172.31.0.0/24); precisa ser /28 ou maior
         #[arg(long, value_name = "CIDR")]
         subnet: Option<String>,
@@ -713,29 +1256,53 @@ pub enum NetworkCmd {
     /// Lista as redes
     #[command(alias = "list")]
     Ls {
+        #[command(flatten)]
+        list: ListArgs,
         /// Mostra só os nomes
         #[arg(short = 'q', long)]
         quiet: bool,
     },
-    /// Mostra os detalhes de uma rede (JSON)
-    Inspect {
-        /// Nome da rede
+    /// Mostra os detalhes de redes (JSON)
+    Inspect(InspectArgs),
+    /// Põe um contêiner em mais uma rede, mesmo ligado
+    Connect {
+        /// Outro nome para os vizinhos dessa rede; pode repetir
+        #[arg(long, value_name = "NOME")]
+        alias: Vec<String>,
         #[arg(value_name = "REDE")]
-        name: String,
+        network: String,
+        #[arg(value_name = "CONTÊINER")]
+        container: String,
     },
-    /// Remove uma rede personalizada (as embutidas bridge, host e none não saem)
+    /// Tira um contêiner de uma rede
+    Disconnect {
+        /// Aceito por compatibilidade
+        #[arg(short = 'f', long)]
+        force: bool,
+        #[arg(value_name = "REDE")]
+        network: String,
+        #[arg(value_name = "CONTÊINER")]
+        container: String,
+    },
+    /// Remove redes personalizadas (as embutidas bridge, host e none não saem)
     #[command(alias = "remove")]
     Rm {
-        /// Nome da rede
-        #[arg(value_name = "REDE")]
-        name: String,
+        /// Uma ou mais redes
+        #[arg(required = true, value_name = "REDE")]
+        names: Vec<String>,
     },
+    /// Remove as redes que nenhum contêiner usa
+    Prune(PruneArgs),
 }
 
 #[derive(Subcommand, Debug)]
 pub enum SystemCmd {
     /// Mostra o uso de disco de imagens, contêineres e volumes
     Df,
+    /// Mostra informações do motor
+    Info,
+    /// Acompanha o que acontece no motor
+    Events(EventsArgs),
     /// Remove contêineres parados, imagens sem uso, volumes e sobras
     Prune {
         /// Remove também imagens que nenhum contêiner usa (mesmo com tag)
@@ -753,6 +1320,44 @@ pub enum SystemCmd {
 #[derive(Args, Debug)]
 pub struct UpdateArgs {
     /// Só confere se há versão nova; não baixa nem instala
-    #[arg(long)]
+    #[arg(long, conflicts_with = "containers")]
     pub check: bool,
+    /// Limite de memória (ex.: 512m); 0 tira o limite
+    #[arg(short = 'm', long, value_name = "TAMANHO", requires = "containers")]
+    pub memory: Option<String>,
+    /// Limite de CPUs (ex.: 1.5); 0 tira o limite
+    #[arg(long, value_name = "NÚMERO", requires = "containers")]
+    pub cpus: Option<f64>,
+    /// Limite de processos; 0 tira o limite
+    #[arg(long = "pids-limit", value_name = "N", requires = "containers")]
+    pub pids_limit: Option<u64>,
+    /// Quando religar sozinho
+    #[arg(long, value_name = "POLÍTICA", requires = "containers")]
+    pub restart: Option<String>,
+    /// Contêineres para mudar (nome ou ID)
+    #[arg(value_name = "CONTÊINER")]
+    pub containers: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_comes_after_the_image_is_not_ours() {
+        let run = |line: &str| match Cli::try_parse_from(line.split(' ')).unwrap().command {
+            Cmd::Run(r) => (r.common.image().to_string(), r.common.command().join(" ")),
+            _ => unreachable!(),
+        };
+        assert_eq!(run("rustdock run --rm t -c x --rm -- y"), ("t".into(), "-c x --rm -- y".into()));
+        assert_eq!(run("rustdock run t"), ("t".into(), String::new()));
+        for wrong in ["rustdock run", "rustdock run --nada t", "rustdock exec a", "rustdock compose exec a"] {
+            assert!(Cli::try_parse_from(wrong.split(' ')).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn no_option_is_repeated() {
+        <Cli as clap::CommandFactory>::command().debug_assert();
+    }
 }

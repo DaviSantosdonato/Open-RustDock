@@ -57,11 +57,15 @@ impl Engine {
 
     /// Baixa. O que já estiver no computador é aproveitado.
     pub fn pull(&self, image: &str, platform: Option<&str>, on_event: &mut dyn FnMut(ProgressEvent)) -> Result<PulledImage> {
-        self.registry.pull(&Reference::parse(image)?, &wanted(platform)?, on_event)
+        let pulled = self.registry.pull(&Reference::parse(image)?, &wanted(platform)?, on_event)?;
+        self.event("image", "pull", image, [("name".to_string(), image.to_string())].into());
+        Ok(pulled)
     }
 
     pub fn push(&self, image: &str, on_event: &mut dyn FnMut(ProgressEvent)) -> Result<Digest> {
-        self.registry.push(&Reference::parse(image)?, on_event)
+        let digest = self.registry.push(&Reference::parse(image)?, on_event)?;
+        self.event("image", "push", image, [("name".to_string(), image.to_string())].into());
+        Ok(digest)
     }
 
     /// Os nomes da imagem cujo ID começa com `key`.
@@ -85,7 +89,7 @@ impl Engine {
     }
 
     /// Acha pelo nome ou pelo começo do ID.
-    fn find_image(&self, key: &str) -> Result<(Reference, Digest)> {
+    pub(crate) fn find_image(&self, key: &str) -> Result<(Reference, Digest)> {
         if let Ok(reference) = Reference::parse(key) {
             if let Ok(digest) = self.store.resolve(&reference) {
                 return Ok((reference, digest));
@@ -146,11 +150,13 @@ impl Engine {
         let mut done = Vec::new();
         for name in &go {
             if self.store.remove_name(name)? {
+                self.event("image", "untag", &format!("sha256:{id}"), [("name".to_string(), name.display())].into());
                 done.push(format!("etiqueta removida: {}", name.display()));
             }
         }
         if stay.is_empty() {
             self.store.gc_unused(self.images_in_use()?)?;
+            self.event("image", "delete", &format!("sha256:{id}"), Default::default());
             done.push(format!("imagem removida: {}", short(&id)));
         }
         Ok(done)
@@ -167,7 +173,9 @@ impl Engine {
         if target.digest.is_some() {
             return Err(Error::other("o nome novo não pode ter @sha256"));
         }
-        self.store.set_name(&target, &digest)
+        self.store.set_name(&target, &digest)?;
+        self.event("image", "tag", &digest.encoded(), [("name".to_string(), target.display())].into());
+        Ok(())
     }
 
     /// Tudo sobre a imagem, com os mesmos nomes de campo do Docker.

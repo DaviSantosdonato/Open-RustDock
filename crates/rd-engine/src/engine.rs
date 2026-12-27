@@ -250,6 +250,7 @@ pub fn create_options_from_image(image: &str, resolved: &ResolvedImage) -> Creat
         stop_signal: None,
         stop_timeout: None,
         platform: None,
+        extra: Default::default(),
     }
 }
 

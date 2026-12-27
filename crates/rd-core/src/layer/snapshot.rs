@@ -97,6 +97,69 @@ impl Snapshot {
         self.0.len() == other.0.len() && self.0.iter().zip(&other.0).all(|((a, x), (b, y))| a == b && x.same(y))
     }
 
+    /// Para comparar duas cópias da mesma pasta: arquivos diferentes no disco
+    /// contam como iguais se tamanho, data, donos e permissões forem os mesmos.
+    pub fn loose(mut self) -> Snapshot {
+        for item in self.0.values_mut() {
+            if let Kind::File { version, .. } = &mut item.kind {
+                *version = (0, 0, 0);
+            }
+        }
+        self
+    }
+
+    /// Desfaz as marcas de preparar montagens em `points`: a pasta ou o arquivo
+    /// vazio criado só para receber outra coisa por cima não é uma mudança.
+    pub fn forget_points(&mut self, before: &Snapshot, points: &[PathBuf]) {
+        let mut parents = Vec::new();
+        for point in points {
+            for path in point.ancestors().take_while(|p| !p.as_os_str().is_empty()) {
+                let Some(item) = self.0.get(path) else { continue };
+                let empty = match item.kind {
+                    Kind::File { size, .. } => size == 0,
+                    Kind::Dir => !self.0.range(path.to_path_buf()..).nth(1).is_some_and(|(p, _)| p.starts_with(path)),
+                    Kind::Symlink(_) => false,
+                };
+                match before.0.get(path) {
+                    Some(old) if empty && old.kind != item.kind && old.kind != Kind::Dir => {
+                        self.0.insert(path.to_path_buf(), old.clone());
+                    }
+                    None if empty => {
+                        self.0.remove(path);
+                    }
+                    _ => {}
+                }
+                parents.extend(path.parent().map(Path::to_path_buf));
+            }
+        }
+        // De dentro para fora: a data de uma pasta só mudou por causa disso?
+        parents.sort();
+        parents.dedup();
+        for dir in parents.iter().rev() {
+            let Some(old) = before.0.get(dir) else { continue };
+            let names = |s: &Snapshot| -> Vec<PathBuf> {
+                s.0.range(dir.clone()..).skip(1).take_while(|(p, _)| p.starts_with(dir)).map(|(p, _)| p.clone()).filter(|p| p.parent() == Some(dir)).collect()
+            };
+            if names(self) == names(before) {
+                if let Some(item) = self.0.get_mut(dir) {
+                    item.attrs.mtime = old.attrs.mtime;
+                }
+            }
+        }
+    }
+
+    /// O que mudou desde `before`: `A` entrou, `C` mudou, `D` saiu.
+    pub fn changes(&self, before: &Snapshot) -> Vec<(char, PathBuf)> {
+        let gone = before.0.keys().filter(|p| !self.0.contains_key(*p) && p.parent().is_some_and(|d| self.has_dir(d))).map(|p| ('D', p.clone()));
+        let now = self.0.iter().filter_map(|(p, item)| match before.0.get(p) {
+            None => Some(('A', p.clone())),
+            Some(old) => (!old.same(item)).then(|| ('C', p.clone())),
+        });
+        let mut all: Vec<_> = gone.chain(now).collect();
+        all.sort_by(|a, b| a.1.cmp(&b.1));
+        all
+    }
+
     fn has_dir(&self, path: &Path) -> bool {
         path.as_os_str().is_empty() || self.0.get(path).is_some_and(|i| i.kind == Kind::Dir)
     }

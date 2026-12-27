@@ -30,6 +30,7 @@ use crate::Engine;
 use files::{Filter, Source};
 use parse::{parse, Instr, Lexer};
 use stage::{Cache, Stage};
+pub(crate) use steps::with_changes;
 
 #[derive(Clone, Debug, Default)]
 pub struct BuildOptions {
@@ -447,7 +448,7 @@ impl Builder<'_> {
 
         // Sem nome a limpeza levaria a imagem embora.
         if names.is_empty() {
-            store.set_name(&Reference::parse(&format!("rustdock-build:untagged-{}", &id[..12]))?, &digest)?;
+            store.set_name(&Reference::parse(&format!("{}{}", crate::archive::UNNAMED, &id[..12]))?, &digest)?;
         }
         for name in names {
             store.set_name(name, &digest)?;

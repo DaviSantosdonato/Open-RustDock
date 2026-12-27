@@ -325,6 +325,11 @@ impl Store {
         Ok(GcReport { blobs_removed })
     }
 
+    /// Tudo o que as imagens ocupam.
+    pub fn blobs_size(&self) -> u64 {
+        Store::dir_size(&self.blobs_dir()) + Store::dir_size(&self.rootfs_dir())
+    }
+
     /// Bytes de um arquivo ou de uma pasta inteira, sem seguir links.
     pub fn dir_size(path: &Path) -> u64 {
         match fs::symlink_metadata(path) {

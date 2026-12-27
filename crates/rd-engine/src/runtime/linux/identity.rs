@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 
+use super::seccomp;
 use super::sys::{check, invalid, Doing};
+use crate::container::Ulimit;
+use crate::runtime::Guard;
 
 #[derive(Debug, PartialEq)]
 pub struct User {
@@ -70,29 +73,69 @@ impl User {
         env
     }
 
+    /// Mais grupos, pelo nome ou pelo número.
+    pub fn join_groups(&mut self, names: &[String]) -> io::Result<()> {
+        let table = fs::read_to_string("/etc/group").unwrap_or_default();
+        for name in names {
+            let known = table.lines().find_map(|l| l.strip_prefix(name.as_str())?.strip_prefix(':')?.split(':').nth(1)?.parse().ok());
+            let id = known.or_else(|| name.parse().ok()).ok_or_else(|| invalid(format!("a imagem não tem o grupo {name}")))?;
+            if !self.groups.contains(&id) {
+                self.groups.push(id);
+            }
+        }
+        Ok(())
+    }
+
     /// Vira este usuário. Não tem volta: os poderes extras saem de vez.
-    pub fn become_it(&self) -> io::Result<()> {
-        drop_capabilities().doing("reduzir os poderes de root")?;
+    pub fn become_it(&self, guard: &Guard) -> io::Result<()> {
+        guard.ulimits.iter().try_for_each(limit)?;
+        let filter = || seccomp::apply(guard.seccomp.as_deref(), &guard.caps);
+        if !guard.no_new_privileges {
+            // Ligar o filtro pede um poder que vai embora logo abaixo.
+            filter()?;
+        }
+        drop_capabilities(&guard.caps).doing("reduzir os poderes de root")?;
         // Sem root, o kernel não deixa mudar os grupos e só existe um usuário.
         if fs::read_to_string("/proc/self/setgroups").is_ok_and(|s| s.trim() == "allow") {
             check(unsafe { libc::setgroups(self.groups.len(), self.groups.as_ptr()) }).doing("trocar os grupos")?;
         }
         check(unsafe { libc::setgid(self.gid) }).doing(format_args!("trocar para o grupo {}", self.gid))?;
         check(unsafe { libc::setuid(self.uid) }).doing(format_args!("trocar para o usuário {}", self.uid))?;
+        if guard.no_new_privileges {
+            check(unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) })?;
+            filter()?;
+        }
         Ok(())
     }
 }
 
-/// O que o root do contêiner ainda pode (os números são os do kernel): CHOWN,
-/// DAC_OVERRIDE, FOWNER, FSETID, KILL, SETGID, SETUID, SETPCAP,
-/// NET_BIND_SERVICE, NET_RAW, SYS_CHROOT, AUDIT_WRITE e SETFCAP. É a lista do
-/// Docker sem MKNOD: não há filtro de dispositivos, e com ele daria para criar
-/// um nó do disco do computador e ler tudo.
-const KEPT: [libc::c_ulong; 13] = [0, 1, 3, 4, 5, 6, 7, 8, 10, 13, 18, 29, 31];
+fn limit(u: &Ulimit) -> io::Result<()> {
+    let kind = match u.name.as_str() {
+        "core" => libc::RLIMIT_CORE,
+        "cpu" => libc::RLIMIT_CPU,
+        "data" => libc::RLIMIT_DATA,
+        "fsize" => libc::RLIMIT_FSIZE,
+        "locks" => libc::RLIMIT_LOCKS,
+        "memlock" => libc::RLIMIT_MEMLOCK,
+        "msgqueue" => libc::RLIMIT_MSGQUEUE,
+        "nice" => libc::RLIMIT_NICE,
+        "nofile" => libc::RLIMIT_NOFILE,
+        "nproc" => libc::RLIMIT_NPROC,
+        "rss" => libc::RLIMIT_RSS,
+        "rtprio" => libc::RLIMIT_RTPRIO,
+        "rttime" => libc::RLIMIT_RTTIME,
+        "sigpending" => libc::RLIMIT_SIGPENDING,
+        "stack" => libc::RLIMIT_STACK,
+        other => return Err(invalid(format!("o limite {other} não existe"))),
+    };
+    // -1 vira o maior número, que é o "sem limite" do kernel.
+    let value = libc::rlimit { rlim_cur: u.soft as libc::rlim_t, rlim_max: u.hard as libc::rlim_t };
+    check(unsafe { libc::setrlimit(kind, &value) }).map(drop).doing(format_args!("aplicar o limite {}", u.name))
+}
 
-fn drop_capabilities() -> io::Result<()> {
-    for cap in (0..64).filter(|c| !KEPT.contains(c)) {
-        match check(unsafe { libc::prctl(libc::PR_CAPBSET_DROP, cap, 0, 0, 0) }) {
+fn drop_capabilities(kept: &[u32]) -> io::Result<()> {
+    for cap in (0..64).filter(|c| !kept.contains(c)) {
+        match check(unsafe { libc::prctl(libc::PR_CAPBSET_DROP, cap as libc::c_ulong, 0, 0, 0) }) {
             // Passou do último poder que este kernel conhece.
             Err(e) if e.raw_os_error() == Some(libc::EINVAL) => break,
             other => other?,

@@ -2,10 +2,11 @@
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
+use std::path::Path;
 
-use anyhow::{anyhow, bail, Result};
-use rd_engine::container::PortSpec;
-use rd_engine::util::clean_container_path;
+use anyhow::{anyhow, bail, Context, Result};
+use rd_engine::container::{Extra, PortSpec};
+use rd_engine::util::{clean_container_path, parse_bytes};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Source {
@@ -107,6 +108,68 @@ pub fn mount(text: &str) -> Result<Mount> {
         other => return Err(wrong(format!("type={other} não existe; use bind, volume ou tmpfs"))),
     };
     Ok(Mount { source, target, read_only })
+}
+
+/// `--tmpfs destino[:opções]`, como `/tmp:size=64m,mode=1777`.
+pub fn tmpfs(text: &str) -> Result<Mount> {
+    let (target, options) = text.split_once(':').unwrap_or((text, ""));
+    let target = clean_container_path(target).ok_or_else(|| anyhow!("pasta na memória inválida: {text} (o destino precisa começar com /)"))?;
+    let (mut size, mut mode, mut read_only, mut more) = (None, None, false, String::new());
+    for option in options.split(',').map(str::trim).filter(|o| !o.is_empty()) {
+        match option.split_once('=').unwrap_or((option, "")) {
+            ("size", n) => size = Some(parse_bytes(n).map_err(|e| anyhow!("tamanho inválido em {text}: {e}"))?),
+            ("mode", n) => mode = Some(u32::from_str_radix(n, 8).map_err(|_| anyhow!("permissão inválida em {text}: {n}"))?),
+            ("ro", _) => read_only = true,
+            ("uid" | "gid" | "nr_inodes" | "noexec", _) => more.push_str(&format!(",{option}")),
+            // Já é assim.
+            ("rw" | "exec" | "nosuid" | "nodev", _) => {}
+            (other, _) => bail!("a opção {other} não existe em {text}; use size, mode, uid, gid, ro ou noexec"),
+        }
+    }
+    Ok(Mount { source: Source::Memory(memory_options(size, mode) + &more), target, read_only })
+}
+
+/// `no-new-privileges`, `seccomp=unconfined` ou `seccomp=perfil.json`, a partir
+/// de `dir`. Devolve o que não faz diferença aqui.
+pub fn security(items: &[String], dir: &Path, extra: &mut Extra) -> Result<Vec<String>> {
+    let mut warnings = Vec::new();
+    for item in items {
+        let (name, value) = item.split_once(['=', ':']).unwrap_or((item, ""));
+        match (name, value) {
+            ("no-new-privileges", "" | "true") => extra.no_new_privileges = true,
+            ("no-new-privileges", "false") => extra.no_new_privileges = false,
+            ("seccomp", "unconfined") => extra.seccomp = Some(value.into()),
+            ("seccomp", "builtin" | "default") => extra.seccomp = None,
+            ("seccomp", text) if text.trim_start().starts_with('{') => extra.seccomp = Some(text.into()),
+            ("seccomp", file) if !file.is_empty() => {
+                extra.seccomp = Some(std::fs::read_to_string(dir.join(file)).with_context(|| format!("ler o perfil de seccomp {file}"))?);
+            }
+            ("apparmor" | "label", _) => warnings.push(format!("{item} não faz diferença: o Open RustDock não usa AppArmor nem SELinux")),
+            _ => bail!("opção de segurança desconhecida: {item} (use no-new-privileges, seccomp=unconfined ou seccomp=perfil.json)"),
+        }
+    }
+    Ok(warnings)
+}
+
+/// `CHAVE=VALOR` em cada linha; `#` é comentário.
+pub fn label_file(path: &Path) -> Result<BTreeMap<String, String>> {
+    let text = std::fs::read_to_string(path).with_context(|| format!("ler {}", path.display()))?;
+    labels(&text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect::<Vec<_>>())
+}
+
+/// `nome:ip` ou `nome=ip`.
+pub fn host(text: &str) -> Result<String> {
+    let (name, ip) = text.split_once(['=', ':']).ok_or_else(|| anyhow!("nome fixo inválido: {text} (use nome:ip)"))?;
+    let ip = ip.trim_start_matches('[').trim_end_matches(']');
+    if name.is_empty() || ip != "host-gateway" && ip.parse::<std::net::IpAddr>().is_err() {
+        bail!("nome fixo inválido: {text} (use nome:ip, como servidor:10.0.0.5)");
+    }
+    Ok(format!("{name}:{ip}"))
+}
+
+/// Memória mais swap; -1 é sem limite.
+pub fn swap(text: &str) -> Result<i64> {
+    if text.trim() == "-1" { Ok(-1) } else { parse_bytes(text).map(|n| n as i64).map_err(anyhow::Error::msg) }
 }
 
 pub fn memory_options(size: Option<u64>, mode: Option<u32>) -> String {
@@ -214,6 +277,20 @@ mod tests {
         for bad in ["type=bind,target=/x", "type=bind,source=/x,target=rel", "source=x", "target=/x,nada=1"] {
             assert!(mount(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn memory_folders_and_security() {
+        let m = tmpfs("/t:size=1m,mode=700,noexec,rw").unwrap();
+        assert_eq!((m.source, m.read_only), (Source::Memory("mode=700,size=1048576,noexec".into()), false));
+        assert!(tmpfs("t").is_err() && tmpfs("/t:voar").is_err());
+        let mut extra = Extra::default();
+        let list = |t: &[&str]| t.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let warnings = security(&list(&["no-new-privileges:true", "seccomp=unconfined", "apparmor=unconfined"]), Path::new("."), &mut extra).unwrap();
+        assert!(extra.no_new_privileges && extra.seccomp.as_deref() == Some("unconfined") && warnings.len() == 1);
+        assert!(security(&list(&["voar"]), Path::new("."), &mut extra).is_err());
+        assert_eq!((host("a:1.2.3.4").unwrap(), host("a=::1").unwrap(), host("a:x").is_err()), ("a:1.2.3.4".into(), "a:::1".into(), true));
+        assert_eq!((swap("-1").unwrap(), swap("1k").unwrap()), (-1, 1024));
     }
 
     #[test]

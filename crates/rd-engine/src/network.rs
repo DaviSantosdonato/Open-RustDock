@@ -106,6 +106,16 @@ impl Network {
         [Network::isolated("bridge", "bridge", range, SINCE.into()), bare("host"), bare("none")]
     }
 
+    /// Outros programas esperam um número comprido, como nos contêineres.
+    pub fn id(&self) -> String {
+        rd_core::Digest::sha256_bytes(format!("{}\n{}", self.name, self.created).as_bytes()).hex().to_string()
+    }
+
+    /// A rede é de outro contêiner: devolve o ID dele.
+    pub fn owner(&self) -> Option<&str> {
+        self.name.strip_prefix("container:")
+    }
+
     /// Tem rede própria, separada da do computador.
     pub fn is_bridged(&self) -> bool {
         self.kind == "bridge" || self.kind == "custom"
@@ -171,7 +181,14 @@ impl Engine {
     }
 
     pub fn get_network(&self, name: &str) -> Result<Network> {
-        let found = self.list_networks()?.into_iter().find(|n| n.name == name);
+        if let Some(owner) = name.strip_prefix("container:") {
+            let id = self.resolve_container(owner)?;
+            let blank = Network { name: format!("container:{id}"), kind: "container".into(), subnet: None, gateway: None, bridge: None, created: String::new(), builtin: true, labels: BTreeMap::new() };
+            return Ok(blank);
+        }
+        let list = self.list_networks()?;
+        let by_id = |n: &&Network| name.len() >= 12 && n.id().starts_with(name);
+        let found = list.iter().find(|n| n.name == name).or_else(|| list.iter().find(by_id)).cloned();
         found.ok_or_else(|| Error::other(format!("a rede não existe: {name}")))
     }
 
@@ -208,6 +225,7 @@ impl Engine {
             };
             let net = Network { labels, ..Network::isolated(name, "custom", range, now_rfc3339()) };
             list.push(net.clone());
+            self.event("network", "create", &net.name, [("name".to_string(), net.name.clone())].into());
             Ok(net)
         })
     }
@@ -225,6 +243,7 @@ impl Engine {
             Ok(())
         })?;
         crate::runtime::remove_bridge(&net.bridge_name());
+        self.event("network", "destroy", name, [("name".to_string(), name.to_string())].into());
         Ok(())
     }
 

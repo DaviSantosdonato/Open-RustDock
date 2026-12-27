@@ -9,19 +9,33 @@ use rd_core::oci::ImageConfig;
 use rd_core::Digest;
 use serde::{Deserialize, Serialize};
 
+pub mod attach;
+mod control;
 mod create;
+mod files;
 mod health;
 mod lifecycle;
 mod logs;
+pub mod powers;
 mod records;
+pub mod stats;
 
+pub use control::Changes;
+pub use files::{pack, tar_to, unpack, CommitOptions, FileStat};
 pub use health::{Health, Healthcheck, HealthOptions};
+pub use lifecycle::ExecOptions;
+pub use logs::{LogOptions, LogPiece};
+#[cfg(target_os = "linux")]
+pub(crate) use logs::write_piece;
+pub(crate) use logs::Tail;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
     Created,
     Running,
+    /// Congelado: continua na memória, sem gastar CPU.
+    Paused,
     /// Caiu e vai ser ligado de novo pela política de reinício.
     Restarting,
     Exited,
@@ -32,13 +46,14 @@ impl Status {
         match self {
             Status::Created => "criado",
             Status::Running => "em execução",
+            Status::Paused => "pausado",
             Status::Restarting => "reiniciando",
             Status::Exited => "parado",
         }
     }
 
     pub fn is_active(self) -> bool {
-        matches!(self, Status::Running | Status::Restarting)
+        matches!(self, Status::Running | Status::Paused | Status::Restarting)
     }
 }
 
@@ -135,6 +150,65 @@ pub struct ContainerConfig {
     pub stop_timeout: u64,
     #[serde(default)]
     pub platform: Option<String>,
+    #[serde(default)]
+    pub extra: Extra,
+}
+
+/// Opções menos comuns, todas desligadas por padrão. As mesmas no pedido de
+/// criação e no contêiner pronto.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Extra {
+    /// Quantas palavras de `argv` são do entrypoint; o resto é o comando.
+    pub entrypoint_len: usize,
+    /// A entrada fecha quando quem mandava sair.
+    pub stdin_once: bool,
+    /// Todos os poderes e dispositivos do computador.
+    pub privileged: bool,
+    /// Poderes do root a mais e a menos, com os nomes do Linux, ou `ALL`.
+    pub cap_add: Vec<String>,
+    pub cap_drop: Vec<String>,
+    /// Os arquivos da imagem ficam só para leitura.
+    pub read_only: bool,
+    pub no_new_privileges: bool,
+    /// `None` é o filtro padrão, `unconfined` é nenhum e o resto é o texto de
+    /// um perfil no formato do Docker.
+    pub seccomp: Option<String>,
+    pub devices: Vec<Device>,
+    pub dns: Vec<String>,
+    pub dns_search: Vec<String>,
+    pub dns_options: Vec<String>,
+    pub ulimits: Vec<Ulimit>,
+    pub sysctls: BTreeMap<String, String>,
+    pub shm_size: Option<u64>,
+    /// Um processo 1 pequeno, que recolhe os processos que ficarem órfãos.
+    pub init: bool,
+    pub group_add: Vec<String>,
+    pub oom_score_adj: Option<i32>,
+    /// `host` ou `container:<id>`.
+    pub pid_mode: Option<String>,
+    pub ipc_mode: Option<String>,
+    pub cpuset: Option<String>,
+    pub cpu_shares: Option<u64>,
+    /// Memória mais swap; -1 é sem limite de swap.
+    pub memory_swap: Option<i64>,
+    pub memory_reservation: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Device {
+    pub host: String,
+    pub container: String,
+    /// Alguma mistura de `r`, `w` e `m`.
+    pub access: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Ulimit {
+    pub name: String,
+    /// -1 é sem limite.
+    pub soft: i64,
+    pub hard: i64,
 }
 
 fn default_restart() -> String {
@@ -177,6 +251,9 @@ pub struct ContainerState {
     pub rootless: bool,
     #[serde(default)]
     pub restart_count: u32,
+    /// O Linux matou por falta de memória.
+    #[serde(default)]
+    pub oom_killed: bool,
     #[serde(default)]
     pub warnings: Vec<String>,
 }
@@ -197,6 +274,7 @@ impl Default for ContainerState {
             cgroup: None,
             rootless: false,
             restart_count: 0,
+            oom_killed: false,
             warnings: Vec::new(),
         }
     }
@@ -236,6 +314,14 @@ pub fn valid_restart(policy: &str) -> bool {
 }
 
 impl ContainerRecord {
+    pub fn entrypoint(&self) -> &[String] {
+        &self.config.argv[..self.config.extra.entrypoint_len.min(self.config.argv.len())]
+    }
+
+    pub fn command(&self) -> &[String] {
+        &self.config.argv[self.config.extra.entrypoint_len.min(self.config.argv.len())..]
+    }
+
     /// O endereço nesta rede.
     pub fn address(&self, network: &str) -> Option<&str> {
         if self.config.network == network { self.state.ip.as_deref() } else { self.state.extra_ips.get(network).map(String::as_str) }
@@ -283,6 +369,7 @@ pub struct CreateOptions {
     pub stop_signal: Option<String>,
     pub stop_timeout: Option<u64>,
     pub platform: Option<String>,
+    pub extra: Extra,
 }
 
 /// Código de saída de um processo: se morreu por sinal, 128+sinal (como o shell).

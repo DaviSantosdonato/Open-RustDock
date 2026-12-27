@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use rd_engine::build::BuildOptions;
-use rd_engine::container::{valid_restart, HealthOptions, PortSpec};
+use rd_engine::container::{valid_restart, Extra, HealthOptions, PortSpec};
 use rd_engine::util::{clean_container_path, parse_bytes, parse_duration, parse_signal, valid_name};
 use rd_engine::PullPolicy;
 use serde_json::{Map, Value};
@@ -104,6 +104,8 @@ pub struct Service {
     pub stop_signal: Option<String>,
     pub stop_timeout: Option<u64>,
     pub platform: Option<String>,
+    /// Aqui `pid_mode` e `ipc_mode` também podem ser `service:<nome>`.
+    pub extra: Extra,
     /// Resumo de tudo que influi no contêiner: mudou, precisa recriar.
     pub hash: String,
 }
@@ -180,6 +182,11 @@ impl<'a> At<'a> {
         self.list()?.map(|i| i.text()).collect()
     }
 
+    /// Uma lista, ou um texto sozinho no lugar dela.
+    fn some_texts(&self) -> Result<Vec<String>> {
+        if self.value.is_string() { Ok(vec![self.text()?]) } else { self.texts() }
+    }
+
     fn one<T>(&self, name: &str, read: impl FnOnce(&At<'a>) -> Result<T>) -> Result<Option<T>> {
         self.get(name).map(|at| read(&at)).transpose()
     }
@@ -214,18 +221,17 @@ impl<'a> At<'a> {
 
 const TOP: &[&str] = &["name", "version", "services", "networks", "volumes", "secrets", "configs"];
 const SERVICE: &[&str] = &[
-    "annotations", "attach", "build", "command", "configs", "container_name", "cpus", "depends_on", "deploy", "develop", "entrypoint",
+    "annotations", "attach", "build", "cap_add", "cap_drop", "command", "configs", "container_name", "cpu_shares", "cpus", "cpuset",
+    "depends_on", "deploy", "develop", "devices", "dns", "dns_opt", "dns_search", "entrypoint", "group_add", "ipc", "label_file",
+    "mem_reservation", "memswap_limit", "oom_score_adj", "pid", "privileged", "read_only", "security_opt", "shm_size", "sysctls", "ulimits",
     "env_file", "environment", "expose", "extra_hosts", "healthcheck", "hostname", "image", "init", "labels", "links", "mem_limit",
     "network_mode", "networks", "pids_limit", "platform", "ports", "profiles", "pull_policy", "restart", "scale", "secrets",
     "stdin_open", "stop_grace_period", "stop_signal", "tmpfs", "tty", "user", "volumes", "working_dir",
 ];
 const SERVICE_LATER: &[&str] = &[
-    "blkio_config", "cap_add", "cap_drop", "cgroup", "cgroup_parent", "cpu_count", "cpu_percent", "cpu_period", "cpu_quota",
-    "cpu_rt_period", "cpu_rt_runtime", "cpu_shares", "cpuset", "credential_spec", "device_cgroup_rules", "devices", "dns", "dns_opt",
-    "dns_search", "domainname", "external_links", "gpus", "group_add", "ipc", "isolation", "label_file", "logging", "mac_address",
-    "mem_reservation", "mem_swappiness", "memswap_limit", "models", "oom_kill_disable", "oom_score_adj", "pid", "post_start",
-    "pre_stop", "privileged", "provider", "read_only", "runtime", "security_opt", "shm_size", "storage_opt", "sysctls", "ulimits",
-    "use_api_socket", "userns_mode", "uts", "volumes_from",
+    "blkio_config", "cgroup", "cgroup_parent", "cpu_count", "cpu_percent", "cpu_period", "cpu_quota", "cpu_rt_period", "cpu_rt_runtime",
+    "credential_spec", "device_cgroup_rules", "domainname", "external_links", "gpus", "isolation", "logging", "mac_address",
+    "mem_swappiness", "models", "oom_kill_disable", "post_start", "pre_stop", "provider", "runtime", "storage_opt", "use_api_socket", "userns_mode", "uts", "volumes_from",
 ];
 
 /// Transforma o nome da pasta em um nome de projeto.
@@ -437,7 +443,7 @@ impl Reader<'_> {
             command: at.one("command", At::words)?.filter(|c| !c.is_empty()),
             entrypoint: at.one("entrypoint", At::words)?,
             env: self.env(at)?,
-            labels: at.labels("labels")?,
+            labels: self.labels(at)?,
             extra_hosts: at.one("extra_hosts", extra_hosts)?.unwrap_or_default(),
             health: at.one("healthcheck", |h| health(h, &mut self.warnings))?.unwrap_or_default(),
             workdir: at.one("working_dir", At::text)?,
@@ -453,6 +459,7 @@ impl Reader<'_> {
             stop_timeout: at.one("stop_grace_period", At::time)?.map(|t| t.as_secs_f64().ceil() as u64),
             platform: at.one("platform", At::text)?,
             build,
+            extra: self.extra(at)?,
             hash: String::new(),
         };
         for link in at.one("links", At::texts)?.into_iter().flatten() {
@@ -461,6 +468,11 @@ impl Reader<'_> {
                 self.warnings.push(format!("{}.links: o apelido {alias} foi ignorado; use {to} ou aliases em networks", at.path));
             }
             service.depends_on.entry(to.into()).or_insert(Dependency { condition: Condition::Started, restart: false, required: true });
+        }
+        for mode in [&service.network_mode, &service.extra.pid_mode, &service.extra.ipc_mode] {
+            if let Some(other) = mode.as_ref().and_then(|m| m.strip_prefix("service:")) {
+                service.depends_on.entry(other.into()).or_insert(Dependency { condition: Condition::Started, restart: true, required: true });
+            }
         }
         if service.scale > 1 && service.container_name.is_some() {
             bail!("{}: com container_name só dá para ter um contêiner; tire o nome ou o scale", at.path);
@@ -479,6 +491,66 @@ impl Reader<'_> {
         }
         service.hash = hash(at, &service);
         Ok(service)
+    }
+
+    fn labels(&self, at: &At) -> Result<BTreeMap<String, String>> {
+        let mut out = BTreeMap::new();
+        for file in at.one("label_file", At::some_texts)?.into_iter().flatten() {
+            out.extend(parse::label_file(&local(&file, self.dir))?);
+        }
+        out.extend(at.labels("labels")?);
+        Ok(out)
+    }
+
+    /// As opções de segurança e os ajustes finos.
+    fn extra(&mut self, at: &At) -> Result<Extra> {
+        let texts = |name: &str| at.one(name, At::texts).map(Option::unwrap_or_default);
+        let yes = |name: &str| at.one(name, At::yes).map(|v| v.unwrap_or(false));
+        let mut extra = Extra {
+            privileged: yes("privileged")?,
+            cap_add: texts("cap_add")?,
+            cap_drop: texts("cap_drop")?,
+            read_only: yes("read_only")?,
+            init: yes("init")?,
+            dns: at.one("dns", At::some_texts)?.unwrap_or_default(),
+            dns_search: at.one("dns_search", At::some_texts)?.unwrap_or_default(),
+            dns_options: texts("dns_opt")?,
+            group_add: texts("group_add")?,
+            sysctls: at.labels("sysctls")?,
+            shm_size: at.one("shm_size", At::size)?,
+            oom_score_adj: at.one("oom_score_adj", At::number)?,
+            pid_mode: at.one("pid", At::text)?,
+            ipc_mode: at.one("ipc", At::text)?,
+            cpuset: at.one("cpuset", At::text)?,
+            cpu_shares: at.one("cpu_shares", At::number)?,
+            memory_swap: at.one("memswap_limit", |s| parse::swap(&s.text()?).map_err(|e| s.wrong(e)))?,
+            memory_reservation: at.one("mem_reservation", At::size)?,
+            ..Default::default()
+        };
+        for item in at.get("devices").iter().map(At::list).collect::<Result<Vec<_>>>()?.into_iter().flatten() {
+            let text = match item.value.is_object() {
+                true => {
+                    let source = item.one("source", At::text)?.ok_or_else(|| item.wrong("falta source:"))?;
+                    let target = item.one("target", At::text)?.unwrap_or_else(|| source.clone());
+                    format!("{source}:{target}:{}", item.one("permissions", At::text)?.unwrap_or_else(|| "rwm".into()))
+                }
+                false => item.text()?,
+            };
+            extra.devices.push(text.parse().map_err(|e| item.wrong(e))?);
+        }
+        for (name, limit) in at.get("ulimits").iter().map(At::map).collect::<Result<Vec<_>>>()?.into_iter().flatten() {
+            let value = match limit.value.is_object() {
+                true => format!("{}:{}", limit.one("soft", At::text)?.unwrap_or_default(), limit.one("hard", At::text)?.unwrap_or_default()),
+                false => limit.text()?,
+            };
+            extra.ulimits.push(format!("{name}={value}").parse().map_err(|e| limit.wrong(e))?);
+        }
+        let warnings = parse::security(&texts("security_opt")?, self.dir, &mut extra).with_context(|| format!("{}.security_opt", at.path))?;
+        self.warnings.extend(warnings);
+        // `service:` só vira um contêiner na hora de subir.
+        let shape = |m: &Option<String>| m.clone().filter(|m| !m.starts_with("service:"));
+        Extra { pid_mode: shape(&extra.pid_mode), ipc_mode: shape(&extra.ipc_mode), ..extra.clone() }.check(false).map_err(|e| at.wrong(e))?;
+        Ok(extra)
     }
 
     fn build(&mut self, at: &At) -> Result<BuildOptions> {
@@ -521,8 +593,8 @@ impl Reader<'_> {
                 return Err(mode.wrong("não dá para usar junto com networks"));
             }
             return match mode.text()?.as_str() {
-                mode @ ("host" | "none" | "bridge") => Ok((BTreeMap::new(), Some(mode.into()))),
-                other => Err(mode.wrong(format!("'{other}' ainda não funciona; use host, none, bridge ou networks"))),
+                text if matches!(text, "host" | "none" | "bridge") || text.starts_with("service:") || text.starts_with("container:") => Ok((BTreeMap::new(), Some(text.into()))),
+                other => Err(mode.wrong(format!("'{other}' não existe; use host, none, bridge, service:<nome> ou networks"))),
             };
         }
         let mut out = BTreeMap::new();
@@ -571,13 +643,8 @@ impl Reader<'_> {
         for item in at.get("volumes").iter().map(At::list).collect::<Result<Vec<_>>>()?.into_iter().flatten() {
             out.push(if item.value.is_object() { self.long_mount(&item)? } else { self.short_mount(&item)? });
         }
-        for item in at.one("tmpfs", At::texts)?.into_iter().flatten() {
-            let (target, options) = item.split_once(':').unwrap_or((&item, ""));
-            let option = |name: &str| options.split(',').find_map(|o| o.strip_prefix(name)?.strip_prefix('='));
-            let size = option("size").map(parse_bytes).transpose().map_err(|e| anyhow!("{}.tmpfs: {e}", at.path))?;
-            let mode = option("mode").and_then(|m| u32::from_str_radix(m, 8).ok());
-            let target = clean_container_path(target).ok_or_else(|| anyhow!("{}.tmpfs: o destino precisa começar com /", at.path))?;
-            out.push(Mount { source: Source::Memory(memory_options(size, mode)), target, read_only: false });
+        for item in at.one("tmpfs", At::some_texts)?.into_iter().flatten() {
+            out.push(parse::tmpfs(&item).with_context(|| format!("{}.tmpfs", at.path))?);
         }
         for (kind, known, base) in [("secrets", &self.secrets, "/run/secrets/"), ("configs", &self.configs, "/")] {
             for item in at.get(kind).iter().map(At::list).collect::<Result<Vec<_>>>()?.into_iter().flatten() {
@@ -745,7 +812,7 @@ fn ports(at: &At) -> Result<Vec<Port>> {
 }
 
 /// `80`, `8080:80`, `127.0.0.1::80`, `3000-3005:3000-3005`, `8000-8010:80`.
-fn port(text: &str) -> Result<Vec<Port>> {
+pub(crate) fn port(text: &str) -> Result<Vec<Port>> {
     let (rest, protocol) = text.rsplit_once('/').unwrap_or((text, "tcp"));
     let (ip, host, container) = match rest.rsplitn(3, ':').collect::<Vec<_>>()[..] {
         [container] => ("0.0.0.0", "", container),
@@ -863,7 +930,10 @@ mod tests {
             ("services: {a: {image: x, restart: sempre}}", "sempre"),
             ("services: {a: {image: x, environment: {A: [1]}}}", "services.a.environment.A"),
             ("services: {a: {image: x, scale: 2, container_name: b}}", "container_name"),
-            ("services: {a: {image: x, network_mode: 'service:b'}}", "ainda não funciona"),
+            ("services: {a: {image: x, network_mode: 'service:b'}}", "b não existe"),
+            ("services: {a: {image: x, network_mode: voar}}", "'voar' não existe"),
+            ("services: {a: {image: x, cap_add: [VOAR]}}", "VOAR"),
+            ("services: {a: {image: x, devices: ['sda']}}", "services.a.devices[0]"),
             ("services: {}", "nenhum serviço"),
             ("nada: 1", "'nada' não existe"),
             ("a: b: c", "YAML"),
@@ -871,7 +941,7 @@ mod tests {
             let error = format!("{:#}", read(text).err().unwrap_or_else(|| panic!("passou: {text}")));
             assert!(error.contains(want), "{text}: {error}");
         }
-        let p = read("services: {a: {image: x, privileged: true, read_only: false, x-meu: 1}}").unwrap();
+        let p = read("services: {a: {image: x, gpus: all, isolation: null, oom_kill_disable: false, x-meu: 1}}").unwrap();
         assert_eq!(p.warnings.len(), 1, "{:?}", p.warnings);
     }
 
@@ -894,6 +964,15 @@ mod tests {
         assert_eq!(s.mounts[0], Mount { source: Source::Volume(Some("dados".into())), target: "/d".into(), read_only: true });
         assert_eq!(s.mounts[1].source, Source::Memory("mode=1777,size=1048576".into()));
         assert_eq!(s.restart.as_deref(), Some("no"));
+    }
+
+    #[test]
+    fn fine_tuning() {
+        let e = one("privileged: true\nread_only: true\ncap_add: [NET_ADMIN]\ndevices: ['/dev/fuse:/dev/x:rw', {source: /dev/null, permissions: r}]\nulimits: {nofile: {soft: 1, hard: 2}, nproc: 9}\nsysctls: {net.core.somaxconn: 5}\nshm_size: 1m\ndns: 1.1.1.1\nipc: 'container:b'\nsecurity_opt: ['no-new-privileges:true']\nmemswap_limit: -1").unwrap().extra;
+        assert!(e.privileged && e.read_only && e.no_new_privileges);
+        assert_eq!((e.devices[0].container.as_str(), e.devices[1].access.as_str()), ("/dev/x", "r"));
+        assert_eq!((e.ulimits.len(), e.sysctls["net.core.somaxconn"].as_str(), e.shm_size, e.memory_swap), (2, "5", Some(1 << 20), Some(-1)));
+        assert_eq!((e.dns[0].as_str(), e.ipc_mode.as_deref()), ("1.1.1.1", Some("container:b")));
     }
 
     #[test]

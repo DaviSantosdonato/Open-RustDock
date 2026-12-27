@@ -4,8 +4,8 @@
 //! por um arquivo de controle, que se sabe o que já está no ar.
 
 mod file;
-mod model;
-mod up;
+pub(crate) mod model;
+pub(crate) mod up;
 mod vars;
 pub mod yaml;
 

@@ -1,35 +1,32 @@
 //! `volume`.
 
 use anyhow::Result;
+use rd_engine::filter::Filters;
 use rd_engine::util::{friendly_time, human_size};
+use rd_engine::volume::Volume;
 use rd_engine::Engine;
 use serde_json::json;
 
-use crate::args::VolumeCmd;
+use super::inspect::inspect;
+use crate::args::{ListArgs, VolumeCmd};
 use crate::output::{confirm, each, explain, yes_no, Table};
+use crate::parse;
+use crate::template::Template;
 
 pub fn run(engine: &Engine, command: VolumeCmd) -> Result<i32> {
     match command {
-        VolumeCmd::Create { name } => {
+        VolumeCmd::Create { name, labels } => {
+            let labels = parse::labels(&labels)?;
             if let Some(name) = name.as_ref().filter(|n| engine.get_volume(n).is_ok()) {
                 eprintln!("aviso: o volume {name} já existia");
             }
-            println!("{}", engine.ensure_volume(name.as_deref(), name.is_none())?.name);
+            println!("{}", engine.ensure_labeled_volume(name.as_deref(), name.is_none(), labels)?.name);
             Ok(0)
         }
-        VolumeCmd::Ls { quiet } => list(engine, quiet),
-        VolumeCmd::Inspect { name } => {
-            let v = engine.get_volume(&name)?;
-            let view = json!({
-                "Name": v.name,
-                "CreatedAt": v.created,
-                "Driver": "local",
-                "Mountpoint": engine.volume_data_dir(&v.name),
-                "Labels": v.labels,
-                "Anonymous": v.anonymous,
-            });
-            println!("{}", serde_json::to_string_pretty(&view)?);
-            Ok(0)
+        VolumeCmd::Ls { quiet, list } => self::list(engine, &list, quiet),
+        VolumeCmd::Inspect(mut a) => {
+            a.kind = Some("volume".into());
+            inspect(engine, &a)
         }
         VolumeCmd::Rm { force, names } => each(&names, |name| {
             engine.remove_volume(name, force)?;
@@ -39,10 +36,22 @@ pub fn run(engine: &Engine, command: VolumeCmd) -> Result<i32> {
     }
 }
 
-fn list(engine: &Engine, quiet: bool) -> Result<i32> {
-    let volumes = engine.list_volumes()?;
+fn list(engine: &Engine, a: &ListArgs, quiet: bool) -> Result<i32> {
+    let volumes = engine.filter_volumes(&Filters::from_words(&a.filter)?)?;
     if quiet {
         volumes.iter().for_each(|v| println!("{}", v.name));
+        return Ok(0);
+    }
+    if let Some(format) = &a.format {
+        let row = |v: &Volume| {
+            let labels: Vec<String> = v.labels.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            json!({"Name": v.name, "Driver": "local", "Scope": "local", "Mountpoint": v.mountpoint, "Labels": labels.join(","), "Links": v.in_use.to_string(), "Size": human_size(v.size)})
+        };
+        let titles = json!({"Name": "VOLUME NAME", "Driver": "DRIVER", "Scope": "SCOPE", "Mountpoint": "MOUNTPOINT", "Labels": "LABELS", "Links": "LINKS", "Size": "SIZE"});
+        return Template::new(format)?.print(&volumes.iter().map(row).collect::<Vec<_>>(), &titles).map(|()| 0);
+    }
+    if volumes.is_empty() && !a.filter.is_empty() {
+        println!("nenhum volume combina com o que foi pedido");
         return Ok(0);
     }
     if volumes.is_empty() {

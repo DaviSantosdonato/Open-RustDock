@@ -50,14 +50,17 @@ pub fn run(engine: &Engine, a: ComposeArgs) -> Result<i32> {
             let list = some(find(&services)?)?;
             show_logs(engine, list.iter().map(|c| (c, 0)).collect(), tail, follow, !no_log_prefix);
         }
-        ComposeCmd::Exec { no_tty, env, workdir, user, index, service, command } => {
+        ComposeCmd::Exec { no_tty, env, workdir, user, index, mut words } => {
+            let (command, service) = (words.split_off(1), words.remove(0));
             let list = find(std::slice::from_ref(&service))?;
             let c = list.into_iter().filter(|c| c.state.status.is_active()).nth(index.saturating_sub(1) as usize);
             let c = c.ok_or_else(|| anyhow!("o serviço {service} não está em execução"))?;
             let tty = !no_tty && has_terminal();
-            return engine.exec_container(&c.config.id, command, env, workdir, user, tty).or_else(not_started);
+            let options = rd_engine::container::ExecOptions { argv: command, env, workdir, user, tty, ..Default::default() };
+            return engine.exec_container(&c.config.id, options).or_else(not_started);
         }
-        ComposeCmd::Run { rm, detach, no_deps, no_tty, env, name, service, command } => {
+        ComposeCmd::Run { rm, detach, no_deps, no_tty, env, name, mut words } => {
+            let (command, service) = (words.split_off(1), words.remove(0));
             let project = place.project()?;
             let change = |options: &mut rd_engine::CreateOptions| {
                 options.tty = !no_tty && !detach && has_terminal();

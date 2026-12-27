@@ -7,6 +7,7 @@ mod desktop_api;
 mod motor;
 mod output;
 mod parse;
+mod template;
 mod update;
 
 use anyhow::Result;
@@ -14,7 +15,7 @@ use clap::Parser;
 use rd_engine::{runtime, Engine};
 
 use args::{Cli, Cmd};
-use commands::{build, compose as compose_command, containers, create, images, networks, registry, system, volumes};
+use commands::{build, compose as compose_command, containers, create, files, images, inspect, networks, registry, system, volumes, watch};
 
 fn main() {
     let code = run().unwrap_or_else(|e| {
@@ -29,7 +30,11 @@ fn run() -> Result<i32> {
     if let Some(code) = motor::as_mount() {
         return Ok(code);
     }
-    let command = Cli::parse().command;
+    let command = match Cli::parse().command {
+        Cmd::Container(c) => c.into(),
+        Cmd::Image(c) => c.into(),
+        other => other,
+    };
     if only_prints(&command) {
         output::end_quietly_when_nobody_reads();
     }
@@ -53,13 +58,36 @@ fn run() -> Result<i32> {
         Cmd::Exec(a) => containers::exec(&engine()?, a),
         Cmd::Ps(a) => containers::list(&engine()?, &a),
         Cmd::Logs(a) => containers::logs(&engine()?, &a),
+        Cmd::Attach(a) => {
+            // Antes de o motor abrir outras linhas de execução, que herdam isto.
+            #[cfg(target_os = "linux")]
+            containers::hold_signals();
+            containers::attach(&engine()?, &a)
+        }
+        Cmd::Pause(a) => containers::pause(&engine()?, &a),
+        Cmd::Unpause(a) => containers::unpause(&engine()?, &a),
+        Cmd::Rename(a) => containers::rename(&engine()?, &a),
+        Cmd::Port(a) => containers::port(&engine()?, &a),
+        Cmd::ContainerPrune(a) => containers::prune(&engine()?, &a),
+        Cmd::Cp(a) => files::copy(&engine()?, &a),
+        Cmd::Diff(a) => files::diff(&engine()?, &a),
+        Cmd::Commit(a) => files::commit(&engine()?, &a),
+        Cmd::Export(a) => files::export(&engine()?, &a),
+        Cmd::Stats(a) => watch::stats(&engine()?, &a),
+        Cmd::Top(a) => watch::top(&engine()?, &a),
+        Cmd::Events(a) => watch::events(&engine()?, &a),
+        Cmd::Container(_) | Cmd::Image(_) => unreachable!("trocados acima pelo comando de verdade"),
 
         Cmd::Build(a) => build::build(&engine()?, a),
         Cmd::Images(a) => images::list(&engine()?, &a),
         Cmd::Rmi(a) => images::remove(&engine()?, &a),
         Cmd::Tag(a) => images::tag(&engine()?, &a),
         Cmd::History(a) => images::history(&engine()?, &a),
-        Cmd::Inspect(a) => images::inspect(&engine()?, &a),
+        Cmd::Inspect(a) => inspect::inspect(&engine()?, &a),
+        Cmd::ImagePrune { all, force } => images::prune(&engine()?, all, force),
+        Cmd::Save(a) => files::save(&engine()?, &a),
+        Cmd::Load(a) => files::load(&engine()?, &a),
+        Cmd::Import(a) => files::import(&engine()?, &a),
 
         Cmd::Pull(a) => registry::pull(&engine()?, &a),
         Cmd::Push(a) => registry::push(&engine()?, &a),
@@ -74,6 +102,7 @@ fn run() -> Result<i32> {
         Cmd::Info => system::info(&engine()?),
         Cmd::Version => system::version(),
         Cmd::SelfTest => system::self_test(),
+        Cmd::Update(a) if !a.containers.is_empty() => containers::update(&engine()?, &a),
         Cmd::Update(a) => update::run(a.check),
     }
 }
@@ -89,11 +118,16 @@ fn only_prints(command: &Cmd) -> bool {
             | Cmd::History(_)
             | Cmd::Inspect(_)
             | Cmd::Search(_)
+            | Cmd::Diff(_)
+            | Cmd::Port(_)
+            | Cmd::Stats(_)
+            | Cmd::Top(_)
+            | Cmd::Events(_)
             | Cmd::Info
             | Cmd::Version
             | Cmd::Compose(ComposeArgs { command: ComposeCmd::Ps { .. } | ComposeCmd::Logs { .. } | ComposeCmd::Config { .. } | ComposeCmd::Ls { .. }, .. })
             | Cmd::Volume(VolumeCmd::Ls { .. } | VolumeCmd::Inspect { .. })
             | Cmd::Network(NetworkCmd::Ls { .. } | NetworkCmd::Inspect { .. })
-            | Cmd::System(SystemCmd::Df)
+            | Cmd::System(SystemCmd::Df | SystemCmd::Info | SystemCmd::Events(_))
     )
 }

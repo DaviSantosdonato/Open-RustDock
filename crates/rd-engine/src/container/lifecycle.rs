@@ -17,6 +17,19 @@ use crate::Engine;
 const SIGKILL: i32 = 9;
 const SIGTERM: i32 = 15;
 
+/// Um programa a mais em um contêiner que já roda. O que faltar é igual ao dele.
+#[derive(Clone, Debug, Default)]
+pub struct ExecOptions {
+    pub argv: Vec<String>,
+    /// `CHAVE=valor`, por cima das do contêiner.
+    pub env: Vec<String>,
+    pub env_files: Vec<std::path::PathBuf>,
+    pub workdir: Option<String>,
+    pub user: Option<String>,
+    pub tty: bool,
+    pub privileged: bool,
+}
+
 impl Engine {
     /// Zera o que sobrou da vez passada e garante um endereço na rede. Chamado
     /// por quem já cuida do contêiner (`own_container`).
@@ -92,11 +105,18 @@ impl Engine {
         }
         let id = &rec.config.id;
         self.update_record(id, |r| r.state.stop_requested = true)?;
+        if rec.state.status == Status::Paused {
+            // Congelado, o programa não receberia o pedido de parar.
+            let _ = self.unpause_container(id);
+        }
         self.signal(id, parse_signal(&rec.config.stop_signal).unwrap_or(SIGTERM))?;
         if self.wait_stopped(id, Duration::from_secs(timeout.unwrap_or(rec.config.stop_timeout))) {
+            self.container_event(&rec, "stop", &[]);
             return Ok(());
         }
-        self.force_stop(&rec)
+        self.force_stop(&rec)?;
+        self.container_event(&rec, "stop", &[]);
+        Ok(())
     }
 
     /// Manda um sinal ao programa do contêiner (SIGKILL se não disserem qual).
@@ -109,6 +129,7 @@ impl Engine {
         if !rec.state.status.is_active() {
             return Err(Error::other(format!("o contêiner {} não está em execução", rec.config.name)));
         }
+        self.container_event(&rec, "kill", &[("signal", signal.to_string())]);
         if signal == SIGKILL {
             return self.force_stop(&rec);
         }
@@ -121,7 +142,9 @@ impl Engine {
     pub fn restart_container(&self, key: &str, timeout: Option<u64>) -> Result<String> {
         let id = self.resolve_container(key)?;
         self.stop_container(&id, timeout)?;
-        self.start_container(&id)
+        let id = self.start_container(&id)?;
+        self.container_event(&self.read_record(&id)?, "restart", &[]);
+        Ok(id)
     }
 
     /// Remove e devolve o nome. Com `volumes`, leva junto os volumes sem nome.
@@ -145,6 +168,7 @@ impl Engine {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             other => other.map_err(|e| Error::io(&home, e))?,
         }
+        self.container_event(rec, "destroy", &[]);
         if volumes {
             for m in rec.config.mounts.iter().filter(|m| m.kind == "volume") {
                 if self.get_volume(&m.source).is_ok_and(|v| v.anonymous) {
@@ -176,11 +200,13 @@ impl Engine {
     }
 
     /// Roda mais um programa em um contêiner ligado.
-    pub fn exec_container(&self, key: &str, argv: Vec<String>, env: Vec<String>, workdir: Option<String>, user: Option<String>, tty: bool) -> Result<i32> {
+    pub fn exec_container(&self, key: &str, options: ExecOptions) -> Result<i32> {
+        let ExecOptions { argv, env, env_files, workdir, user, tty, privileged } = options;
         runtime::ensure_supported()?;
         let ContainerRecord { config, state } = self.get_container(key)?;
         let Some(pid) = state.pid.filter(|_| state.status == Status::Running) else {
-            return Err(Error::other(format!("o contêiner {} não está em execução", config.name)));
+            let why = if state.status == Status::Paused { "está pausado; solte com unpause" } else { "não está em execução" };
+            return Err(Error::other(format!("o contêiner {} {why}", config.name)));
         };
         let workdir = match workdir {
             Some(w) => clean_container_path(&w).ok_or_else(|| Error::other(format!("a pasta de trabalho precisa começar com /: {w}")))?,
@@ -188,8 +214,12 @@ impl Engine {
         };
         let mut all = Env::default();
         all.set_all(config.env);
+        env_files.iter().try_for_each(|f| all.read_file(f))?;
         all.set_all(env);
-        let program = Program { argv, env: all.into_map(), workdir, user: user.or(config.user), tty };
+        let mut extra = config.extra;
+        extra.privileged |= privileged;
+        let guard = runtime::Guard::new(&extra)?;
+        let program = Program { argv, env: all.into_map(), workdir, user: user.or(config.user), tty, guard };
         runtime::enter(self, &ExecSpec { pid, rootless: state.rootless, cgroup: state.cgroup.map(Into::into), program })
     }
 }

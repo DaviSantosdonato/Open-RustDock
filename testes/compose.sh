@@ -85,13 +85,13 @@ $D -f falha.yaml down >/dev/null 2>&1
 
 cat > frente.yaml <<'FIM'
 services:
-  a: {image: alpine, command: 'sh -c "echo um; sleep 600"', stop_grace_period: 1s, cap_add: [X]}
+  a: {image: alpine, command: 'sh -c "echo um; sleep 600"', stop_grace_period: 1s, mac_address: x}
   b: {image: alpine, command: echo dois}
 FIM
 $D -p frente -f frente.yaml up >"$T/s" 2>"$T/e" & P=$!
 for i in $(seq 50); do grep -q um "$T/s" && grep -q dois "$T/s" && break; sleep 0.2; done
 kill -TERM $P; wait $P; quero "interromper para tudo" "$? $($D -p frente ps -q | wc -l)" "130 0"
-tem "registros na tela" "$(cat "$T/s")" "a-1 | um"; tem "avisa o que não funciona" "$(cat "$T/e")" "cap_add ainda não funciona"
+tem "registros na tela" "$(cat "$T/s")" "a-1 | um"; tem "avisa o que não funciona" "$(cat "$T/e")" "mac_address ainda não funciona"
 sed -i '/^  b:/d' frente.yaml; tem "órfão" "$($D -p frente -f frente.yaml up -d --remove-orphans 2>&1)" "frente-b-1 removido"
 $D -p frente down -t 0 >/dev/null 2>&1
 

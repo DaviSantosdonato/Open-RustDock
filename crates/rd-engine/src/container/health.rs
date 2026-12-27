@@ -96,6 +96,9 @@ impl Healthcheck {
         let mut counts_from = Instant::now() + self.start_period.max(self.interval);
         let (mut health, mut failures) = (Health::Starting, 0);
         while !ended_within(ended, if health == Health::Starting { eager } else { self.interval }) {
+            if engine.read_record(id).is_ok_and(|r| r.state.status == super::Status::Paused) {
+                continue;
+            }
             let Some(passed) = self.check(engine, id, ended) else { return };
             let now = if passed {
                 failures = 0;
@@ -109,7 +112,10 @@ impl Healthcheck {
             };
             if now != health {
                 health = now;
-                let _ = engine.update_record(id, |r| r.state.health = Some(now));
+                if let Ok(rec) = engine.update_record(id, |r| r.state.health = Some(now)) {
+                    let word = if now == Health::Healthy { "healthy" } else { "unhealthy" };
+                    engine.container_event(&rec, &format!("health_status: {word}"), &[]);
+                }
             }
         }
     }

@@ -15,13 +15,14 @@ use rd_core::error::{Error, Result};
 
 use super::cgroup::Cgroup;
 use super::host_net::{publish, Cable};
+use super::hub::Hub;
 use super::init::ISOLATED;
 use super::launch::{launch, Failure};
 use super::sys::{self, Doing};
 use super::terminal::{self, pump};
-use crate::container::{ContainerRecord, Health, Status};
+use crate::container::{write_piece, ContainerRecord, Extra, Health, Status};
 use crate::network::Network;
-use crate::runtime::{BindMount, BridgeNet, InitSpec, Program, Rootfs};
+use crate::runtime::{BindMount, BridgeNet, Guard, InitSpec, Program, Rootfs};
 use crate::util::now_rfc3339;
 use crate::Engine;
 
@@ -105,6 +106,14 @@ impl<'a> Supervisor<'a> {
         let mut quick_failures = 0u32;
         loop {
             let started = Instant::now();
+            // Enquanto rodava podem ter mudado o nome, os limites ou as redes.
+            if self.announced {
+                if let Ok(rec) = self.engine.read_record(self.id()) {
+                    let networks = rec.config.networks().map(|n| self.engine.get_network(n)).collect::<Result<_>>();
+                    self.networks = networks.unwrap_or_else(|_| std::mem::take(&mut self.networks));
+                    self.rec = rec;
+                }
+            }
             let code = match self.run_once() {
                 Ok(code) => code,
                 Err(failure) if !self.announced => return Err(self.never_started(failure)),
@@ -123,6 +132,7 @@ impl<'a> Supervisor<'a> {
             });
             refresh_hosts(self.engine, &self.networks);
             let Some(rec) = rec else { return Ok(code) };
+            self.engine.container_event(&rec, "die", &[("exitCode", code.to_string())]);
             if rec.config.auto_remove {
                 self.engine.delete_container(&rec, true)?;
                 return Ok(code);
@@ -169,10 +179,19 @@ impl<'a> Supervisor<'a> {
     }
 
     fn publish_ports(&self) -> io::Result<()> {
-        match self.rec.state.ip.as_ref().and_then(|ip| ip.parse().ok()) {
-            Some(ip) => publish(&self.rec.config.ports, ip),
-            None => Ok(()),
+        if self.rec.state.ip.is_none() || self.rec.config.ports.is_empty() {
+            return Ok(());
         }
+        // Só relê de vez em quando: um site movimentado abre muitas conexões.
+        let (engine, id) = (Engine::open_at(self.engine.store.root()).map_err(|e| sys::invalid(e.to_string()))?, self.id().to_string());
+        let known = Mutex::new((Instant::now(), self.rec.state.ip.as_ref().and_then(|ip| ip.parse().ok())));
+        publish(&self.rec.config.ports, move || {
+            let mut known = known.lock().unwrap();
+            if known.0.elapsed() > Duration::from_secs(1) {
+                *known = (Instant::now(), engine.read_record(&id).ok().and_then(|r| r.state.ip?.parse().ok()));
+            }
+            known.1
+        })
     }
 
     fn run_once(&mut self) -> std::result::Result<i32, Failure> {
@@ -182,21 +201,36 @@ impl<'a> Supervisor<'a> {
         let spec = self.spec(&dir)?;
 
         let mut namespaces = ISOLATED;
-        if self.networks[0].kind != "host" {
+        if !matches!(self.networks[0].kind.as_str(), "host" | "container") {
             namespaces |= libc::CLONE_NEWNET;
+        }
+        let common = |mode: &Option<String>| mode.as_ref().is_some_and(|m| m == "host" || m.starts_with("container:"));
+        if common(&cfg.extra.pid_mode) {
+            namespaces &= !libc::CLONE_NEWPID;
+        }
+        if common(&cfg.extra.ipc_mode) {
+            namespaces &= !libc::CLONE_NEWIPC;
         }
         if !sys::is_root() {
             namespaces |= libc::CLONE_NEWUSER;
         }
         let keyboard = self.attach && cfg.open_stdin;
         let mut outputs = Vec::new();
+        let mut input = None;
         let mut run = launch("__init", namespaces, |cmd| {
             if cfg.tty {
                 // O terminal nasce lá dentro e chega pelo canal.
                 cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
                 return;
             }
-            cmd.stdin(if keyboard { Stdio::inherit() } else { Stdio::null() });
+            cmd.stdin(match sys::pipe() {
+                _ if keyboard => Stdio::inherit(),
+                Ok((from, to)) if cfg.open_stdin => {
+                    input = Some(File::from(to));
+                    from.into()
+                }
+                _ => Stdio::null(),
+            });
             if let (Ok((out, out_w)), Ok((err, err_w))) = (sys::pipe(), sys::pipe()) {
                 cmd.stdout(out_w).stderr(err_w);
                 outputs = vec![(1, File::from(out)), (2, File::from(err))];
@@ -223,7 +257,10 @@ impl<'a> Supervisor<'a> {
             }
             outputs = vec![(1, master)];
         }
-        let readers: Vec<_> = outputs.into_iter().map(|(fd, from)| record(from, log.clone(), self.attach.then_some(fd))).collect();
+        let window = outputs.first().filter(|_| cfg.tty).and_then(|(_, m)| m.try_clone().ok());
+        let keys = if cfg.open_stdin { input.or_else(|| window.as_ref()?.try_clone().ok()) } else { None };
+        let guests = Hub::open(&dir, keys, window, cfg.extra.stdin_once && !cfg.tty);
+        let readers: Vec<_> = outputs.into_iter().map(|(fd, from)| record(from, fd, log.clone(), guests.hub(), self.attach)).collect();
 
         let now = self.update(|r| {
             r.state.status = Status::Running;
@@ -233,9 +270,13 @@ impl<'a> Supervisor<'a> {
             r.state.finished_at = None;
             r.state.exit_code = None;
             r.state.error = None;
+            r.state.oom_killed = false;
             r.state.warnings = warnings;
             r.state.health = r.config.healthcheck.as_ref().map(|_| Health::Starting);
         });
+        if let Some(rec) = &now {
+            self.engine.container_event(rec, "start", &[]);
+        }
         if now.is_none_or(|r| r.state.stop_requested) {
             // Mandaram parar bem na hora em que religava.
             let _ = sys::signal(run.pid(), libc::SIGKILL);
@@ -252,12 +293,16 @@ impl<'a> Supervisor<'a> {
             }
             run.wait()
         });
+        if cgroup.as_ref().is_some_and(Cgroup::ran_out_of_memory) {
+            self.update(|r| r.state.oom_killed = true);
+        }
         // Os limites saem primeiro: isso encerra o que tiver sobrado e solta
         // as saídas que os leitores esperam terminar.
         drop(cgroup);
         for reader in readers {
             let _ = reader.join();
         }
+        drop(guests);
         drop(terminal);
         Ok(code)
     }
@@ -302,10 +347,17 @@ impl<'a> Supervisor<'a> {
         let files = [
             ("hosts", "/etc/hosts", hosts(&self.rec, &running, &self.networks)),
             ("hostname", "/etc/hostname", format!("{}\n", cfg.hostname)),
-            ("resolv.conf", "/etc/resolv.conf", resolvers(&self.networks[0])),
+            ("resolv.conf", "/etc/resolv.conf", resolvers(&self.networks[0], &cfg.extra)),
         ];
+        let landlord = self.networks[0].owner().map(|id| self.engine.container_dir(id));
         for (name, target, text) in files {
-            if !mounts.iter().any(|m| m.target == target) {
+            if mounts.iter().any(|m| m.target == target) {
+                continue;
+            }
+            if let Some(source) = landlord.as_ref().filter(|_| name != "hostname").map(|dir| dir.join(name)) {
+                // Mesma rede, mesmos nomes.
+                mounts.push(BindMount { source, target: target.into(), read_only: false, in_memory: false });
+            } else {
                 fs::write(part(name), text)?;
                 mounts.push(BindMount { source: part(name), target: target.into(), read_only: false, in_memory: false });
             }
@@ -319,17 +371,47 @@ impl<'a> Supervisor<'a> {
         };
         let bridges = self.networks.iter().filter_map(bridge).collect();
         let env: BTreeMap<_, _> = cfg.env.iter().filter_map(|e| e.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        let program = Program { argv: cfg.argv.clone(), env, workdir: cfg.workdir.clone(), user: cfg.user.clone(), tty: cfg.tty };
-        Ok(InitSpec { rootfs, hostname: cfg.hostname.clone(), mounts, bridges, program })
+        let guard = Guard::new(&cfg.extra).map_err(|e| sys::invalid(e.to_string()))?;
+        let program = Program { argv: cfg.argv.clone(), env, workdir: cfg.workdir.clone(), user: cfg.user.clone(), tty: cfg.tty, guard };
+        let of = |id: &str| -> io::Result<i32> {
+            let other = self.engine.get_container(id).map_err(|e| sys::invalid(e.to_string()))?;
+            let pid = other.state.pid.filter(|_| other.state.status == Status::Running);
+            pid.ok_or_else(|| sys::invalid(format!("o contêiner {} precisa estar em execução, porque este divide partes com ele", other.config.name)))
+        };
+        Ok(InitSpec {
+            rootfs,
+            hostname: cfg.hostname.clone(),
+            mounts,
+            bridges,
+            program,
+            share_pid: Extra::shares_with(&cfg.extra.pid_mode).map(of).transpose()?,
+            share_ipc: Extra::shares_with(&cfg.extra.ipc_mode).map(of).transpose()?,
+            share_net: self.networks[0].owner().map(of).transpose()?,
+            extra: cfg.extra.clone(),
+        })
     }
 }
 
 /// Quem resolve nomes na internet. Um endereço local do computador (como o do
 /// systemd-resolved) não existe dentro do contêiner.
-fn resolvers(net: &Network) -> String {
-    if net.kind == "none" {
-        return String::new();
+fn resolvers(net: &Network, extra: &Extra) -> String {
+    let base = if net.kind == "none" { String::new() } else { own_resolvers(net) };
+    let replaced = |line: &&str| {
+        let word = line.split_whitespace().next().unwrap_or("");
+        !(word == "nameserver" && !extra.dns.is_empty() || matches!(word, "search" | "domain") && !extra.dns_search.is_empty() || word == "options" && !extra.dns_options.is_empty())
+    };
+    let mut out: String = base.lines().filter(replaced).map(|l| format!("{l}\n")).collect();
+    extra.dns.iter().for_each(|ip| out.push_str(&format!("nameserver {ip}\n")));
+    if !extra.dns_search.is_empty() && extra.dns_search != ["."] {
+        out.push_str(&format!("search {}\n", extra.dns_search.join(" ")));
     }
+    if !extra.dns_options.is_empty() {
+        out.push_str(&format!("options {}\n", extra.dns_options.join(" ")));
+    }
+    out
+}
+
+fn own_resolvers(net: &Network) -> String {
     let own = |text: String| -> String {
         let useful = |l: &&str| !l.trim_start().starts_with("nameserver") || net.kind == "host" || !l.contains(" 127.");
         text.lines().filter(useful).map(|l| format!("{l}\n")).collect()
@@ -365,7 +447,7 @@ fn hosts(rec: &ContainerRecord, running: &[ContainerRecord], nets: &[Network]) -
 
 /// Reescreve os nomes nos contêineres destas redes. Grava no mesmo arquivo,
 /// sem trocar, porque é ele que está montado lá dentro.
-fn refresh_hosts(engine: &Engine, nets: &[Network]) {
+pub fn refresh_hosts(engine: &Engine, nets: &[Network]) {
     let running = engine.list_containers(false).unwrap_or_default();
     let shares = |c: &&ContainerRecord| nets.iter().any(|n| n.is_bridged() && c.config.networks().any(|m| *m == n.name));
     for rec in running.iter().filter(shares) {
@@ -376,12 +458,14 @@ fn refresh_hosts(engine: &Engine, nets: &[Network]) {
     }
 }
 
-/// Guarda o que sai do contêiner e, se pedido, mostra neste terminal.
-fn record(mut from: File, log: Arc<Mutex<Log>>, show: Option<i32>) -> JoinHandle<()> {
+/// Guarda o que sai do contêiner, manda para quem acompanha e, se pedido,
+/// mostra neste terminal.
+fn record(mut from: File, fd: i32, log: Arc<Mutex<Log>>, guests: Arc<Hub>, show: bool) -> JoinHandle<()> {
     std::thread::spawn(move || {
-        let mut screen = show.and_then(|fd| sys::dup(fd).ok()).map(File::from);
+        let mut screen = show.then(|| sys::dup(fd).ok()).flatten().map(File::from);
         pump(&mut from, |bytes| {
-            log.lock().unwrap().write(bytes);
+            log.lock().unwrap().write(fd as u8, bytes);
+            guests.send(fd as u8, bytes);
             if let Some(out) = &mut screen {
                 let _ = out.write_all(bytes);
             }
@@ -407,13 +491,13 @@ impl Log {
         Log { path, file, size }
     }
 
-    fn write(&mut self, bytes: &[u8]) {
+    fn write(&mut self, stream: u8, bytes: &[u8]) {
         if self.size > Self::MAX {
             let _ = fs::rename(&self.path, self.path.with_extension("log.1"));
             *self = Log::open(std::mem::take(&mut self.path));
         }
         if let Some(file) = &mut self.file {
-            if file.write_all(bytes).is_ok() {
+            if write_piece(file, stream, bytes).is_ok() {
                 self.size += bytes.len() as u64;
             }
         }

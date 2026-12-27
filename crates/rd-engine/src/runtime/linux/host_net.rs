@@ -43,6 +43,44 @@ impl Cable {
     }
 }
 
+/// Roda `act` dentro da rede do processo, sem mexer na deste programa.
+fn in_net<T: Send>(pid: i32, act: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {
+    let space = std::fs::File::open(format!("/proc/{pid}/ns/net"))?;
+    let run = || {
+        super::sys::check(unsafe { libc::setns(std::os::fd::AsRawFd::as_raw_fd(&space), libc::CLONE_NEWNET) })?;
+        act()
+    };
+    std::thread::scope(|scope| scope.spawn(run).join()).unwrap_or_else(|_| Err(super::sys::invalid("a rede parou no meio")))
+}
+
+/// Liga um contêiner que já roda em mais uma rede.
+pub fn plug_live(net: &Network, id: &str, pid: i32, ends: &BridgeNet) -> io::Result<Vec<String>> {
+    let mut warnings = Vec::new();
+    let free = in_net(pid, || (0..1000).find(|n| index_of(&inner_name(*n)).is_err()).ok_or_else(|| super::sys::invalid("redes demais")))?;
+    // Fica no lugar: quem tira é `unplug_live` ou o fim do contêiner.
+    std::mem::forget(Cable::plug(net, free, id, pid, &mut warnings)?);
+    in_net(pid, || {
+        let (links, eth) = (Links::open()?, index_of(&inner_name(free))?);
+        links.add_address(eth, ends.ip, ends.prefix)?;
+        links.set_up(eth)?;
+        // Se ele já sai para a internet por outra rede, continua por lá.
+        unless_exists(links.add_default_route(eth, ends.gateway))
+    })?;
+    Ok(warnings)
+}
+
+/// Tira o contêiner de uma rede. A internet passa a sair por `next`.
+pub fn unplug_live(net: &Network, id: &str, pid: i32, next: Option<&BridgeNet>) -> io::Result<()> {
+    Links::open()?.delete(&crate::network::cable_name(&net.name, id))?;
+    let Some(next) = next else { return Ok(()) };
+    in_net(pid, || {
+        let links = Links::open()?;
+        // Só uma das interfaces alcança esse endereço; as outras recusam.
+        let done = (0..64).filter_map(|n| index_of(&inner_name(n)).ok()).any(|i| unless_exists(links.add_default_route(i, next.gateway)).is_ok());
+        if done { Ok(()) } else { Err(super::sys::invalid("o contêiner ficou sem internet")) }
+    })
+}
+
 impl Drop for Cable {
     fn drop(&mut self) {
         // Quando a rede do contêiner acaba, o kernel já leva o cabo junto.
@@ -104,7 +142,9 @@ pub fn configure_inside(nets: &[BridgeNet]) -> io::Result<()> {
 
 /// Abre as portas publicadas e repassa para o contêiner até o processo acabar.
 /// Abertas uma vez só: um reinício não perde a porta para outro programa.
-pub fn publish(ports: &[PortSpec], container: Ipv4Addr) -> io::Result<()> {
+/// `address` diz onde o contêiner está agora: trocar de rede muda isso.
+pub fn publish(ports: &[PortSpec], address: impl Fn() -> Option<Ipv4Addr> + Send + Sync + 'static) -> io::Result<()> {
+    let address = Arc::new(address);
     enum Open {
         Tcp(TcpListener),
         Udp(UdpSocket),
@@ -118,22 +158,24 @@ pub fn publish(ports: &[PortSpec], container: Ipv4Addr) -> io::Result<()> {
             io::ErrorKind::AddrInUse => io::Error::new(e.kind(), format!("a porta {} já está em uso no computador", p.host_port)),
             _ => io::Error::new(e.kind(), format!("abrir a porta {}: {e}", p.host_port)),
         })?;
-        open.push((bound, SocketAddr::from((container, p.container_port))));
+        let (address, port) = (address.clone(), p.container_port);
+        open.push((bound, move || address().map(|ip| SocketAddr::from((ip, port)))));
     }
     for (socket, to) in open {
         std::thread::spawn(move || match socket {
-            Open::Tcp(listener) => relay_tcp(&listener, to),
-            Open::Udp(socket) => relay_udp(Arc::new(socket), to),
+            Open::Tcp(listener) => relay_tcp(&listener, Arc::new(to)),
+            Open::Udp(socket) => relay_udp(Arc::new(socket), &to),
         });
     }
     Ok(())
 }
 
-fn relay_tcp(listener: &TcpListener, to: SocketAddr) {
+fn relay_tcp(listener: &TcpListener, to: Arc<impl Fn() -> Option<SocketAddr> + Send + Sync + 'static>) {
     for client in listener.incoming() {
         match client {
             Ok(client) => {
-                std::thread::spawn(move || join(client, to));
+                let to = to.clone();
+                std::thread::spawn(move || to().map(|to| join(client, to)));
             }
             // Sem arquivos livres, por exemplo: tenta de novo sem girar à toa.
             Err(_) => std::thread::sleep(Duration::from_millis(50)),
@@ -158,7 +200,7 @@ fn join(client: TcpStream, to: SocketAddr) -> io::Result<()> {
 
 /// UDP não tem conexão: cada cliente ganha um canal próprio, que fecha depois
 /// de um tempo sem uso.
-fn relay_udp(socket: Arc<UdpSocket>, to: SocketAddr) {
+fn relay_udp(socket: Arc<UdpSocket>, to: &impl Fn() -> Option<SocketAddr>) {
     const IDLE: Duration = Duration::from_secs(90);
     let clients: Arc<Mutex<HashMap<SocketAddr, Arc<UdpSocket>>>> = Arc::default();
     let mut buf = vec![0u8; 65536];
@@ -167,7 +209,7 @@ fn relay_udp(socket: Arc<UdpSocket>, to: SocketAddr) {
         let known = clients.lock().unwrap().get(&client).cloned();
         let channel = known.or_else(|| {
             let channel = Arc::new(UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?);
-            channel.connect(to).ok()?;
+            channel.connect(to()?).ok()?;
             channel.set_read_timeout(Some(IDLE)).ok()?;
             clients.lock().unwrap().insert(client, channel.clone());
             let (socket, clients, answers) = (socket.clone(), clients.clone(), channel.clone());

@@ -8,13 +8,18 @@ use std::path::PathBuf;
 use rd_core::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::container::{Extra, Ulimit};
+
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(not(target_os = "linux"))]
 #[path = "runtime/unsupported.rs"]
 mod linux;
 
-pub use linux::{enter, exec_main, init_main, is_root, overlay_works, remove_bridge, run_step, signal, start_detached, supervise};
+pub use linux::{enter, exec_main, init_main, is_root, overlay_works, remove_bridge, run_step, signal, start_detached, supervise, with_files, View};
+pub(crate) use linux::{freeze, plug_live, refresh_hosts, set_limits, unplug_live};
+#[cfg(target_os = "linux")]
+pub use linux::{attach, attach_here, wait_attach};
 
 /// Pasta ou arquivo do host que aparece dentro do contêiner.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -52,6 +57,32 @@ pub struct Program {
     pub workdir: String,
     pub user: Option<String>,
     pub tty: bool,
+    #[serde(default)]
+    pub guard: Guard,
+}
+
+/// O que o programa pode fazer.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Guard {
+    /// Os números dos poderes do root que ficam.
+    pub caps: Vec<u32>,
+    pub no_new_privileges: bool,
+    /// Como em `Extra::seccomp`.
+    pub seccomp: Option<String>,
+    pub groups: Vec<String>,
+    pub ulimits: Vec<Ulimit>,
+}
+
+impl Guard {
+    pub fn new(extra: &Extra) -> Result<Guard> {
+        Ok(Guard {
+            caps: extra.caps()?,
+            no_new_privileges: extra.no_new_privileges,
+            seccomp: if extra.privileged { Some("unconfined".into()) } else { extra.seccomp.clone() },
+            groups: extra.group_add.clone(),
+            ulimits: extra.ulimits.clone(),
+        })
+    }
 }
 
 /// Tudo o que o processo `__init` precisa para montar o contêiner.
@@ -63,6 +94,15 @@ pub struct InitSpec {
     /// Uma por rede, a principal primeiro.
     pub bridges: Vec<BridgeNet>,
     pub program: Program,
+    #[serde(default)]
+    pub extra: Extra,
+    /// Processo de quem ele divide os processos, a memória ou a rede.
+    #[serde(default)]
+    pub share_pid: Option<i32>,
+    #[serde(default)]
+    pub share_ipc: Option<i32>,
+    #[serde(default)]
+    pub share_net: Option<i32>,
 }
 
 /// Rodar mais um programa em um contêiner que já está ligado.

@@ -11,6 +11,8 @@ use crate::output::{confirm, short_id, Table};
 pub fn run(engine: &Engine, command: SystemCmd) -> Result<i32> {
     match command {
         SystemCmd::Df => df(engine),
+        SystemCmd::Info => info(engine),
+        SystemCmd::Events(a) => super::watch::events(engine, &a),
         SystemCmd::Prune { all, volumes, force } => prune(engine, all, volumes, force),
     }
 }

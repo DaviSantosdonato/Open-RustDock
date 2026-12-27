@@ -50,7 +50,7 @@ impl Env {
         entries.into_iter().for_each(|e| self.set(e.as_ref()));
     }
 
-    fn read_file(&mut self, path: &Path) -> Result<()> {
+    pub(super) fn read_file(&mut self, path: &Path) -> Result<()> {
         let text = fs::read_to_string(path).map_err(|e| Error::io(path, e))?;
         self.set_all(text.lines().map(str::trim_start).filter(|l| !l.is_empty() && !l.starts_with('#')));
         Ok(())
@@ -69,7 +69,7 @@ impl Engine {
     /// Cria sem ligar.
     pub fn create_container(&self, opts: CreateOptions) -> Result<ContainerRecord> {
         let img = &opts.image_config;
-        let argv = command(&opts)?;
+        let (argv, entrypoint_len) = command(&opts)?;
         let mut env = Env::default();
         env.set("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
         env.set_all(img.env());
@@ -96,6 +96,13 @@ impl Engine {
         for extra in &opts.extra_networks {
             if !network.is_bridged() || !self.get_network(extra)?.is_bridged() {
                 return Err(Error::other(format!("as redes {} e {extra} não funcionam juntas", network.name)));
+            }
+        }
+        opts.extra.check(network.kind == "host")?;
+        let mut extra = super::Extra { entrypoint_len, ..opts.extra.clone() };
+        for mode in [&mut extra.pid_mode, &mut extra.ipc_mode] {
+            if let Some(owner) = super::Extra::shares_with(mode) {
+                *mode = Some(format!("container:{}", self.resolve_container(owner)?));
             }
         }
         let healthcheck = opts.healthcheck.over(img.config.healthcheck.as_ref());
@@ -151,6 +158,7 @@ impl Engine {
             stop_signal: opts.stop_signal.or_else(|| img.config.stop_signal.clone()).unwrap_or_else(|| "SIGTERM".into()),
             stop_timeout: opts.stop_timeout.unwrap_or(10),
             platform: opts.platform,
+            extra,
             id,
         };
         let mut record = ContainerRecord { config, state: ContainerState { warnings, ..Default::default() } };
@@ -169,6 +177,7 @@ impl Engine {
             let _ = fs::remove_dir_all(&draft);
             return Err(e);
         }
+        self.container_event(&record, "create", &[]);
         Ok(record)
     }
 
@@ -205,9 +214,10 @@ impl Engine {
 
 /// Entrypoint e comando, da imagem ou de quem chamou. Trocar o entrypoint
 /// descarta o comando da imagem, que era feito para o outro.
-fn command(opts: &CreateOptions) -> Result<Vec<String>> {
+fn command(opts: &CreateOptions) -> Result<(Vec<String>, usize)> {
     let img = &opts.image_config;
     let mut argv = opts.entrypoint.clone().unwrap_or_else(|| img.entrypoint());
+    let entrypoint_len = argv.len();
     if !opts.command.is_empty() {
         argv.extend(opts.command.iter().cloned());
     } else if opts.entrypoint.is_none() {
@@ -216,7 +226,7 @@ fn command(opts: &CreateOptions) -> Result<Vec<String>> {
     if argv.is_empty() {
         return Err(Error::other("a imagem não diz o que rodar; escreva um comando depois do nome dela"));
     }
-    Ok(argv)
+    Ok((argv, entrypoint_len))
 }
 
 /// Um volume novo começa com o que a imagem já tem naquela pasta, com os

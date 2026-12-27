@@ -4,6 +4,7 @@ use std::path::Path;
 
 use rd_core::error::{Error, Result};
 use rd_core::layer::extract_layer;
+use rd_core::oci::ImageConfig;
 use rd_core::store::random_hex;
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
@@ -205,6 +206,20 @@ fn pairs(stage: &Stage, ins: &Instr) -> Result<Vec<(String, String)>> {
 /// `["programa", ...]` ou um comando para o shell da imagem.
 fn program(stage: &Stage, ins: &Instr) -> Vec<String> {
     ins.json().unwrap_or_else(|| stage.shell.iter().chain([&ins.args]).cloned().collect())
+}
+
+/// Aplica linhas de Dockerfile que só mudam a configuração, como `ENV A=1`.
+pub fn with_changes(config: ImageConfig, changes: &[String]) -> Result<ImageConfig> {
+    let mut stage = Stage::new(config, Vec::new(), None, Default::default());
+    for ins in super::parse::parse(&changes.join("\n"))? {
+        if ins.kw == "WORKDIR" {
+            let dir = crate::util::clean_container_path(&ins.args).ok_or_else(|| ins.fail("precisa começar com /"))?;
+            stage.config.config.working_dir = Some(dir);
+            continue;
+        }
+        settings(&mut stage, &ins)?;
+    }
+    Ok(stage.config)
 }
 
 /// O que só muda a configuração da imagem.

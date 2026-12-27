@@ -129,6 +129,56 @@ pub fn relative_time(iso: &str) -> String {
     }
 }
 
+/// Há quanto tempo foi, com as palavras do Docker: `3 minutes`.
+pub fn uptime_words(iso: &str) -> String {
+    let Ok(then) = chrono::DateTime::parse_from_rfc3339(iso) else { return "Less than a second".into() };
+    let secs = (Utc::now() - then.with_timezone(&Utc)).num_seconds();
+    match secs {
+        ..1 => "Less than a second".into(),
+        1 => "1 second".into(),
+        2..60 => format!("{secs} seconds"),
+        60..120 => "About a minute".into(),
+        120..3600 => format!("{} minutes", secs / 60),
+        3600..7200 => "About an hour".into(),
+        7200..172_800 => format!("{} hours", secs / 3600),
+        172_800..1_209_600 => format!("{} days", secs / 86400),
+        1_209_600..5_184_000 => format!("{} weeks", secs / 604_800),
+        _ => format!("{} months", secs / 2_592_000),
+    }
+}
+
+pub type Moment = chrono::DateTime<Utc>;
+
+/// Como o Docker escreve datas nas listas, na hora deste computador.
+pub fn docker_time(iso: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(iso).map_or_else(|_| iso.into(), |t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S %z %Z").to_string())
+}
+
+/// Um momento: `2026-01-31T10:00:00Z`, `2026-01-31`, segundos desde 1970 ou há
+/// quanto tempo foi, como `10m`.
+pub fn parse_when(text: &str) -> Option<chrono::DateTime<Utc>> {
+    use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone};
+    let text = text.trim();
+    if let Ok(t) = DateTime::parse_from_rfc3339(text) {
+        return Some(t.with_timezone(&Utc));
+    }
+    let local = |t: NaiveDateTime| Local.from_local_datetime(&t).earliest().map(|t| t.with_timezone(&Utc));
+    for form in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M"] {
+        if let Ok(t) = NaiveDateTime::parse_from_str(text, form) {
+            return local(t);
+        }
+    }
+    if let Ok(day) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
+        return local(day.and_hms_opt(0, 0, 0)?);
+    }
+    let (secs, part) = text.split_once('.').unwrap_or((text, "0"));
+    if let (Ok(secs), true) = (secs.parse::<i64>(), part.bytes().all(|b| b.is_ascii_digit())) {
+        let nanos = format!("{part:0<9}")[..9].parse().ok()?;
+        return DateTime::from_timestamp(secs, nanos);
+    }
+    Some(Utc::now() - chrono::Duration::from_std(parse_duration(text)?).ok()?)
+}
+
 /// Duração curta a partir de dois RFC 3339: `2 min 5 s`.
 pub fn uptime_between(start: &str, end: Option<&str>) -> String {
     let Ok(s) = chrono::DateTime::parse_from_rfc3339(start) else { return "-".into() };
