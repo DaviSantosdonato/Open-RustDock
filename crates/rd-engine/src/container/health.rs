@@ -52,7 +52,8 @@ pub struct HealthOptions {
 }
 
 impl HealthOptions {
-    fn of_image(image: &Value) -> HealthOptions {
+    /// Do formato do Docker, com os tempos em nanossegundos; zero é o padrão.
+    pub fn from_docker(image: &Value) -> HealthOptions {
         let time = |name: &str| image[name].as_u64().filter(|n| *n > 0).map(Duration::from_nanos);
         HealthOptions {
             test: serde_json::from_value(image["Test"].clone()).ok(),
@@ -65,7 +66,7 @@ impl HealthOptions {
 
     pub(super) fn over(&self, image: Option<&Value>) -> Option<Healthcheck> {
         const COMMON: Duration = Duration::from_secs(30);
-        let image = image.map(Self::of_image).unwrap_or_default();
+        let image = image.map(Self::from_docker).unwrap_or_default();
         let test = self.test.clone().filter(|t| !t.is_empty()).or(image.test)?;
         let command = match test.split_first()? {
             (kind, rest) if kind == "CMD" => rest.to_vec(),

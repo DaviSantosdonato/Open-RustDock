@@ -235,6 +235,7 @@ impl Engine {
         if net.builtin {
             return Err(Error::other(format!("a rede {name} faz parte do RustDock e não pode ser removida")));
         }
+        let name = net.name.as_str();
         if self.network_usage()?.contains_key(name) {
             return Err(Error::other(format!("a rede {name} ainda tem contêineres; remova-os antes")));
         }

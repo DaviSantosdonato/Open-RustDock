@@ -120,9 +120,7 @@ impl Drop for Open {
 /// Liga em um contêiner que está rodando.
 pub fn attach(engine: &Engine, id: &str) -> Result<UnixStream> {
     let path = engine.container_dir(id).join(SOCKET);
-    let stream = short(&path, |p| UnixStream::connect(p)).map_err(|_| Error::other("este contêiner não pode ser acompanhado agora"))?;
-    engine.container_event(&engine.get_container(id)?, "attach", &[]);
-    Ok(stream)
+    short(&path, |p| UnixStream::connect(p)).map_err(|_| Error::other("este contêiner não pode ser acompanhado agora"))
 }
 
 /// Fica na fila de um contêiner que ainda vai ser ligado. A conexão chega

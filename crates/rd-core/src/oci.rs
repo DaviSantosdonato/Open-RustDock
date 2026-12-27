@@ -79,15 +79,15 @@ fn default_schema() -> u32 {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageConfig {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub architecture: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
     #[serde(default)]
     pub config: ContainerConfig,
@@ -140,18 +140,18 @@ pub struct ContainerConfig {
     pub on_build: Option<Vec<String>>,
 }
 
+/// Um passo da imagem. As feitas até a 0.1.0 têm os nomes com maiúscula no meio.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct HistoryEntry {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "createdBy", skip_serializing_if = "Option::is_none")]
     pub created_by: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "emptyLayer", skip_serializing_if = "std::ops::Not::not")]
     pub empty_layer: bool,
 }
 
@@ -227,6 +227,14 @@ pub enum ManifestOrIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_uses_the_standard_names() {
+        let old: HistoryEntry = serde_json::from_str(r#"{"createdBy":"RUN a","author":null,"emptyLayer":true}"#).unwrap();
+        assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"created_by":"RUN a","empty_layer":true}"#);
+        let new: HistoryEntry = serde_json::from_str(r#"{"created_by":"CMD","empty_layer":true}"#).unwrap();
+        assert_eq!((new.created_by.as_deref(), new.empty_layer), (Some("CMD"), true));
+    }
 
     #[test]
     fn parses_docker_v2_manifest() {

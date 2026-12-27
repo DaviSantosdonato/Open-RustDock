@@ -25,6 +25,7 @@
 - **Volumes e pastas:** os dados continuam existindo quando o contêiner é removido.
 - **Redes:** portas TCP e UDP, internet sem precisar do `iptables` e contêineres que se acham pelo nome.
 - **Isolamento e limites:** o root de dentro do contêiner tem poderes reduzidos e não alcança as partes perigosas do sistema, e dá para limitar memória, processador e processos.
+- **Programas do Docker funcionam aqui:** o próprio comando `docker`, o `docker compose` e outros programas conversam com o nosso motor. [Como ligar](#usar-programas-do-docker).
 - **Os comandos do Docker no terminal:** `cp`, `stats`, `attach`, `commit`, `save` e quase todos os outros, com as mesmas opções. [Quais são](#no-terminal).
 
 ## Subir vários contêineres juntos
@@ -49,6 +50,20 @@ Também há `build`, `pull`, `start`, `stop`, `restart`, `exec`, `run`, `config`
 - `privileged`, `cap_add`, `cap_drop`, `devices`, `dns`, `ulimits`, `sysctls`, `read_only`, `init` e `network_mode: service:<nome>`.
 
 Campos que ainda não funcionam, como `gpus`, `logging` e `mac_address`, geram um aviso. `include` é recusado com o motivo.
+
+## Usar programas do Docker
+
+O `rustdock serve` fala a mesma língua do Docker (a Docker Engine API). No Linux, deixe ligado junto com o computador:
+
+```sh
+sudo rustdock service install
+export DOCKER_HOST=unix:///run/rustdock.sock
+docker ps
+```
+
+O serviço também religa, quando o computador liga, os contêineres com `--restart always`, `unless-stopped` ou `on-failure`. Parar ou tirar o serviço (`rustdock service remove`) não para os contêineres.
+
+Só o root pode usar esse endereço, e nenhuma porta é aberta na rede. O BuildKit, o construtor novo do Docker, ainda não funciona por aqui: use `DOCKER_BUILDKIT=0 docker build`, ou o `rustdock build`. Swarm, GPU, IP fixo e redes internas também não.
 
 ## No terminal
 
@@ -119,9 +134,9 @@ Para o aplicativo do Windows levar o motor dentro:
 | `rd-cli` | o comando `rustdock` e o Compose |
 | `rd-desktop` | o aplicativo, feito com [egui](https://github.com/emilk/egui) |
 
-O aplicativo conversa com o motor pela entrada e saída do programa, sem servidor HTTP e sem abrir portas.
+O aplicativo conversa com o motor pela entrada e saída do programa, sem abrir portas. O `rustdock serve`, para programas do Docker, atende em um arquivo do computador (socket), também sem portas.
 
-`cargo test --workspace --locked` roda os testes de código. Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `construtor.sh`, `compose.sh`, os três `docker-*.sh`, `motor-dificil.sh`, `seg.sh` e os demais. Os `motor-*`, `net` e `seg*` usam a mesma pasta e rodam um de cada vez; os outros podem ir juntos, e no Windows o `bash testes/varios.sh docker-comandos docker-rede` faz isso. O `compose.sh` cria uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apaga.
+`cargo test --workspace --locked` roda os testes de código. Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `construtor.sh`, `compose.sh`, os `docker-*.sh`, `boot.sh`, `motor-dificil.sh`, `seg.sh` e os demais. Os `motor-*`, `net` e `seg*` usam a mesma pasta e rodam um de cada vez; os outros podem ir juntos, e no Windows o `bash testes/varios.sh docker-comandos docker-rede` faz isso. O `docker-api.sh` usa o cliente oficial do Docker, que precisa estar em `/var/tmp/ow-dock/docker-cli` (`docker` e `plugins/docker-compose`). O `compose.sh` cria uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apaga.
 
 ## Documentação
 

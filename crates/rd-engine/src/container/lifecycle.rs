@@ -9,7 +9,7 @@ use rd_core::error::{Error, Result};
 use rd_core::store::locked;
 
 use super::create::Env;
-use super::{ContainerRecord, Status};
+use super::{ContainerRecord, Extra, Status};
 use crate::runtime::{self, ExecSpec, Program};
 use crate::util::{clean_container_path, parse_signal};
 use crate::Engine;
@@ -57,7 +57,13 @@ impl Engine {
         runtime::ensure_supported()?;
         let rec = self.get_container(key)?;
         if !rec.state.status.is_active() {
-            runtime::start_detached(self, &rec.config.id)?;
+            if let Err(e) = runtime::start_detached(self, &rec.config.id) {
+                // Um `--rm` que nem começou também não fica.
+                if rec.config.auto_remove {
+                    let _ = self.delete_container(&rec, true);
+                }
+                return Err(e);
+            }
         }
         Ok(rec.config.id)
     }
@@ -145,6 +151,26 @@ impl Engine {
         let id = self.start_container(&id)?;
         self.container_event(&self.read_record(&id)?, "restart", &[]);
         Ok(id)
+    }
+
+    /// Religa, uma vez a cada vez que o computador liga, o que tem `--restart`,
+    /// e tira o que era `--rm` e foi interrompido.
+    pub fn start_after_boot(&self) -> Vec<(String, Result<()>)> {
+        let Ok(mut list) = self.list_containers(true) else { return Vec::new() };
+        if !runtime::first_time_since_boot(self.store.root()) {
+            return Vec::new();
+        }
+        // Quem divide a rede ou os processos com outro espera por ele.
+        list.sort_by_key(|c| (c.config.networks().any(|n| n.starts_with("container:")) || Extra::shares_with(&c.config.extra.pid_mode).is_some() || Extra::shares_with(&c.config.extra.ipc_mode).is_some(), c.config.created.clone()));
+        let mut done = Vec::new();
+        for c in list.iter().filter(|c| !c.state.status.is_active()) {
+            if c.config.auto_remove && c.state.started_at.is_some() {
+                let _ = self.delete_container(c, true);
+            } else if c.returns_after_boot() {
+                done.push((c.config.name.clone(), self.start_container(&c.config.id).map(drop)));
+            }
+        }
+        done
     }
 
     /// Remove e devolve o nome. Com `volumes`, leva junto os volumes sem nome.

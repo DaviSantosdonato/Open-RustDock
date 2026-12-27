@@ -102,6 +102,7 @@ impl Engine {
 
     /// Põe o contêiner em mais uma rede, ligado ou não.
     pub fn connect_network(&self, network: &str, key: &str, aliases: &[String]) -> Result<Vec<String>> {
+        let network = &self.get_network(network)?.name;
         let rec = self.get_container(key)?;
         let (id, name) = (&rec.config.id, &rec.config.name);
         if rec.config.networks().any(|n| n == network) {
@@ -153,6 +154,7 @@ impl Engine {
     }
 
     pub fn disconnect_network(&self, network: &str, key: &str) -> Result<()> {
+        let network = &self.get_network(network)?.name;
         let rec = self.get_container(key)?;
         let id = &rec.config.id;
         if !rec.config.networks().any(|n| n == network) {
@@ -162,7 +164,7 @@ impl Engine {
         if !net.is_bridged() {
             return Err(Error::other(format!("um contêiner não sai da rede {network}; crie outro na rede certa")));
         }
-        let was_main = rec.config.network == network;
+        let was_main = rec.config.network == *network;
         let after = self.leave_network(id, network)?;
         if let Some(pid) = rec.state.pid.filter(|_| matches!(rec.state.status, Status::Running | Status::Paused)) {
             let next = was_main.then(|| self.get_network(&after.config.network).ok()).flatten();

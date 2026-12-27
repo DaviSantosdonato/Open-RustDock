@@ -1,5 +1,7 @@
 //! O programa `rustdock`.
 
+#![recursion_limit = "256"]
+
 mod args;
 mod commands;
 mod compose;
@@ -7,6 +9,8 @@ mod desktop_api;
 mod motor;
 mod output;
 mod parse;
+#[cfg(target_os = "linux")]
+mod serve;
 mod template;
 mod update;
 
@@ -15,7 +19,7 @@ use clap::Parser;
 use rd_engine::{runtime, Engine};
 
 use args::{Cli, Cmd};
-use commands::{build, compose as compose_command, containers, create, files, images, inspect, networks, registry, system, volumes, watch};
+use commands::{build, compose as compose_command, containers, create, files, images, inspect, networks, registry, service, system, volumes, watch};
 
 fn main() {
     let code = run().unwrap_or_else(|e| {
@@ -45,6 +49,16 @@ fn run() -> Result<i32> {
         Cmd::ExecInternal => Ok(runtime::exec_main()?),
         Cmd::Supervise { id } => Ok(runtime::supervise(&engine()?, &id, false)?),
         Cmd::DesktopApi => desktop_api::run(),
+        #[cfg(target_os = "linux")]
+        Cmd::Serve { socket, no_restart } => serve::serve(socket, !no_restart),
+        #[cfg(target_os = "linux")]
+        Cmd::Dial { socket } => serve::dial(socket),
+        #[cfg(not(target_os = "linux"))]
+        Cmd::Serve { .. } | Cmd::Dial { .. } => {
+            runtime::ensure_supported()?;
+            Ok(1)
+        }
+        Cmd::Service { command } => service::run(command),
         Cmd::EngineReplace => motor::replace(),
 
         Cmd::Run(a) => create::run(&engine()?, &a),

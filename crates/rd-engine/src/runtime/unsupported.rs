@@ -9,6 +9,9 @@ fn refuse<T>() -> Result<T> {
     Err(ensure_supported().expect_err("só compila fora do Linux"))
 }
 
+pub fn first_time_since_boot(_: &std::path::Path) -> bool {
+    false
+}
 pub fn is_root() -> bool {
     false
 }

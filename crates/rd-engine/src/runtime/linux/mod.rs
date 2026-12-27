@@ -29,3 +29,20 @@ pub use supervisor::{refresh_hosts, start_detached, supervise};
 pub use sys::{is_root, signal};
 pub use terminal::attach_here;
 pub use view::{with_files, View};
+
+/// A primeira vez que perguntam desde que este Linux ligou. A marca fica em
+/// uma pasta que se esvazia sozinha a cada partida.
+pub fn first_time_since_boot(root: &std::path::Path) -> bool {
+    let dir = match std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !is_root() && !d.is_empty()) {
+        Some(dir) => std::path::PathBuf::from(dir),
+        None => "/run".into(),
+    };
+    let name = rd_core::Digest::sha256_bytes(root.as_os_str().as_encoded_bytes());
+    let mark = dir.join(format!("rustdock-{}.boot", &name.hex()[..12]));
+    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
+    if std::fs::read_to_string(&mark).is_ok_and(|b| b == boot) {
+        return false;
+    }
+    // Sem a marca, religar a cada partida do serviço contrariaria quem parou.
+    std::fs::write(&mark, boot).is_ok()
+}

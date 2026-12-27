@@ -124,6 +124,25 @@ pub enum Cmd {
     /// Confere o armazenamento e o ambiente sem alterar nada
     #[command(name = "self-test")]
     SelfTest,
+    /// Atende programas do Docker e religa os contêineres com --restart quando o computador liga
+    Serve {
+        /// Onde atender (padrão: /run/rustdock.sock)
+        #[arg(long, value_name = "ARQUIVO")]
+        socket: Option<PathBuf>,
+        /// Não religa nada
+        #[arg(long = "no-restart")]
+        no_restart: bool,
+    },
+    /// Deixa o motor ligado junto com o Linux
+    Service {
+        #[command(subcommand)]
+        command: ServiceCmd,
+    },
+    #[command(name = "__dial", hide = true)]
+    Dial {
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
     /// Protocolo local do aplicativo desktop
     #[command(name = "__desktop-api", hide = true)]
     DesktopApi,
@@ -521,6 +540,16 @@ pub struct WaitArgs {
     pub containers: Vec<String>,
 }
 
+#[derive(Subcommand, Debug)]
+pub enum ServiceCmd {
+    /// Instala e liga (precisa de root)
+    Install,
+    /// Desliga e tira; os contêineres continuam rodando
+    Remove,
+    /// Diz se está ligado
+    Status,
+}
+
 #[derive(Args, Debug)]
 pub struct BuildArgs {
     /// Nome e tag da imagem (ex.: -t minha/app:1.0); pode repetir
@@ -547,6 +576,9 @@ pub struct BuildArgs {
     /// Rótulo aplicado à imagem final (CHAVE=VALOR); pode repetir
     #[arg(long = "label", value_name = "CHAVE=VALOR")]
     pub labels: Vec<String>,
+    /// Grava o ID da imagem neste arquivo
+    #[arg(long, value_name = "ARQUIVO")]
+    pub iidfile: Option<PathBuf>,
     /// Diretório de contexto do build
     #[arg(default_value = ".", value_name = "CONTEXTO")]
     pub context: PathBuf,

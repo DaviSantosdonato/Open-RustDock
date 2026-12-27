@@ -51,6 +51,10 @@ impl Engine {
         self.event("container", action, &rec.config.id, attributes);
     }
 
+    pub fn note_attach(&self, rec: &ContainerRecord) {
+        self.container_event(rec, "attach", &[]);
+    }
+
     /// Entrega o que aconteceu desde `since` e continua até `until`, ou para
     /// sempre. Sem `since`, só o que acontecer daqui em diante. `on_event`
     /// devolve `false` para parar; com `None` só diz que o tempo passou.
@@ -74,7 +78,7 @@ impl Engine {
             if over || !on_event(None) {
                 return Ok(());
             }
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 }

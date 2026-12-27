@@ -113,9 +113,29 @@ pub fn home_dir() -> PathBuf {
     PathBuf::from(".")
 }
 
+/// O cabeçalho que o cliente do Docker manda com usuário e senha.
+pub fn from_header(text: &str) -> Option<(String, String)> {
+    let text = text.trim_end_matches('=').replace('-', "+").replace('_', "/");
+    let bytes = base64::engine::general_purpose::STANDARD_NO_PAD.decode(text).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let field = |name: &str| value[name].as_str().unwrap_or_default().to_string();
+    Some((field("username"), field("password"))).filter(|(user, _)| !user.is_empty())
+}
+
+pub fn encode(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_docker_header() {
+        let header = encode(br#"{"username":"ana","password":"s?>~e"}"#).replace('+', "-").replace('/', "_");
+        assert_eq!(from_header(&header), Some(("ana".into(), "s?>~e".into())));
+        assert_eq!((from_header(""), from_header(&encode(b"{}"))), (None, None));
+    }
 
     #[test]
     fn saves_and_reads_credentials() {

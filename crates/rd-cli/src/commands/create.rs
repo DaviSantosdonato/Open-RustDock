@@ -70,21 +70,9 @@ pub fn prepare(engine: &Engine, a: &CommonRunArgs, on_event: &mut dyn FnMut(Prog
         }
     }
 
-    let mut borrowed = Vec::new();
-    for item in &a.volumes_from {
-        let (key, access) = item.split_once(':').unwrap_or((item, ""));
-        if !matches!(access, "" | "ro" | "rw") {
-            bail!("--volumes-from {item}: use ro ou rw depois do nome");
-        }
-        for m in engine.get_container(key)?.config.mounts.into_iter().filter(|m| m.kind != "tmpfs") {
-            if !mounts.iter().any(|x| x.target == m.target) && !borrowed.iter().any(|x: &MountSpec| x.target == m.target) {
-                borrowed.push(MountSpec { read_only: m.read_only || access == "ro", ..m });
-            }
-        }
-    }
-
+    let borrowed = borrow_volumes(engine, &a.volumes_from, &mounts)?;
     let image = engine.ensure_image(a.image(), a.platform.as_deref(), a.pull.to_policy(), Some(on_event))?;
-    let ports = ports(a, wanted, image.config.config.exposed_ports.iter().flat_map(|p| p.keys()))?;
+    let ports = ports(a.publish_all, wanted, image.config.config.exposed_ports.iter().flat_map(|p| p.keys()))?;
     let mut networks = a.network.iter().cloned();
     let mut mounts: Vec<MountSpec> = mounts.into_iter().map(|m| resolve(engine, m)).collect::<Result<_>>()?;
     mounts.extend(borrowed);
@@ -120,10 +108,27 @@ pub fn prepare(engine: &Engine, a: &CommonRunArgs, on_event: &mut dyn FnMut(Prog
     })
 }
 
+/// As montagens de outros contêineres que não batem com as pedidas.
+pub fn borrow_volumes(engine: &Engine, items: &[String], mounts: &[Mount]) -> Result<Vec<MountSpec>> {
+    let mut borrowed = Vec::new();
+    for item in items {
+        let (key, access) = item.split_once(':').unwrap_or((item, ""));
+        if !matches!(access, "" | "ro" | "rw") {
+            bail!("--volumes-from {item}: use ro ou rw depois do nome");
+        }
+        for m in engine.get_container(key)?.config.mounts.into_iter().filter(|m| m.kind != "tmpfs") {
+            if !mounts.iter().any(|x| x.target == m.target) && !borrowed.iter().any(|x: &MountSpec| x.target == m.target) {
+                borrowed.push(MountSpec { read_only: m.read_only || access == "ro", ..m });
+            }
+        }
+    }
+    Ok(borrowed)
+}
+
 /// As portas pedidas e, com `-P`, as que a imagem declara, já com uma livre
 /// para cada uma que não disse qual quer.
-fn ports<'a>(a: &CommonRunArgs, mut wanted: Vec<Port>, declared: impl Iterator<Item = &'a String>) -> Result<Vec<PortSpec>> {
-    for port in declared.filter(|_| a.publish_all) {
+pub fn ports<'a>(all: bool, mut wanted: Vec<Port>, declared: impl Iterator<Item = &'a String>) -> Result<Vec<PortSpec>> {
+    for port in declared.filter(|_| all) {
         for port in compose::model::port(port)? {
             if !wanted.iter().any(|w| w.spec.container_port == port.spec.container_port && w.spec.protocol == port.spec.protocol) {
                 wanted.push(port);
@@ -195,7 +200,7 @@ fn health(a: &CommonRunArgs) -> Result<HealthOptions> {
     })
 }
 
-fn resolve(engine: &Engine, mount: Mount) -> Result<MountSpec> {
+pub fn resolve(engine: &Engine, mount: Mount) -> Result<MountSpec> {
     let (kind, source) = match mount.source {
         Source::Path(path) => ("bind", full_path(&path)?),
         Source::Memory(options) => ("tmpfs", options),

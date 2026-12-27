@@ -1,6 +1,6 @@
 //! `build`.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rd_engine::build::{self, BuildEvent, BuildOptions};
 use rd_engine::util::human_size;
 use rd_engine::Engine;
@@ -34,6 +34,9 @@ pub fn build(engine: &Engine, a: BuildArgs) -> Result<i32> {
     let mut progress = Progress::default();
     let report = build::build(engine, &options, &mut |event| show(event, &mut progress))?;
 
+    if let Some(file) = &a.iidfile {
+        std::fs::write(file, format!("sha256:{}", report.image_id)).with_context(|| format!("gravar {}", file.display()))?;
+    }
     println!();
     if report.tags.is_empty() {
         println!("imagem construída: rustdock-build:untagged-{}", report.short_id());

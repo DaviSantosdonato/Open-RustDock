@@ -72,6 +72,11 @@ pub struct RegistryClient {
 impl RegistryClient {
     pub fn new(store: Store) -> Result<Self> {
         let creds = store.load_auth()?;
+        Self::with_logins(store, creds)
+    }
+
+    /// Com estes logins no lugar dos guardados.
+    pub fn with_logins(store: Store, creds: AuthConfig) -> Result<Self> {
         let http = Client::builder()
             .user_agent(concat!("rustdock/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(20))

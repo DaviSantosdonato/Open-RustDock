@@ -9,6 +9,7 @@ pub mod images;
 pub mod inspect;
 pub mod networks;
 pub mod registry;
+pub mod service;
 pub mod system;
 pub mod volumes;
 pub mod watch;

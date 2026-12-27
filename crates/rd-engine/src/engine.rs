@@ -126,6 +126,18 @@ impl Engine {
         checked
     }
 
+    /// Um motor igual a este, com um login a mais que não fica guardado.
+    pub fn with_login(&self, registry: &str, user: &str, pass: &str) -> Result<Engine> {
+        let mut logins = self.store.load_auth()?;
+        logins.set(registry, user, pass);
+        Ok(Engine { registry: RegistryClient::with_logins(self.store.clone(), logins)?, store: self.store.clone(), sizes: Mutex::default() })
+    }
+
+    /// Só confere, sem guardar.
+    pub fn check_login(&self, registry: &str, user: &str, pass: &str) -> Result<()> {
+        self.with_login(registry, user, pass)?.registry.verify_login(registry)
+    }
+
     pub fn logout(&self, registry: &str) -> Result<bool> {
         let mut cfg = self.store.load_auth()?;
         let removed = cfg.remove(registry);

@@ -119,6 +119,7 @@ pub fn attach(engine: &Engine, a: &AttachArgs) -> Result<i32> {
         send_signals_to(&id)?;
     }
     let stream = runtime::attach(engine, &id)?;
+    engine.note_attach(&c);
     // Começa a esperar antes: com `--rm` ele some assim que acaba.
     let waiting = std::thread::spawn({
         let (root, id) = (engine.store.root().to_path_buf(), id.clone());

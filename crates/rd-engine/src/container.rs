@@ -314,6 +314,15 @@ pub fn valid_restart(policy: &str) -> bool {
 }
 
 impl ContainerRecord {
+    /// Deve voltar quando o computador liga? Como no Docker: `always` volta até
+    /// se a pessoa parou; os outros, só se não foi ela.
+    pub fn returns_after_boot(&self) -> bool {
+        let ContainerRecord { config, state } = self;
+        // Sem código de saída, o que parou o contêiner foi o desligamento.
+        let code = state.exit_code.unwrap_or(1);
+        state.started_at.is_some() && (config.restart == "always" || config.should_restart(code, state))
+    }
+
     pub fn entrypoint(&self) -> &[String] {
         &self.config.argv[..self.config.extra.entrypoint_len.min(self.config.argv.len())]
     }
@@ -385,11 +394,29 @@ pub fn exit_code_of(status: std::process::ExitStatus) -> i32 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn restart_policies() {
+    fn config() -> ContainerConfig {
         let base = serde_json::json!({"id": "a", "name": "a", "image_ref": "a", "image_id": "a", "image_manifest": "a", "created": "",
             "argv": ["a"], "env": [], "workdir": "/", "hostname": "a", "network": "bridge"});
-        let mut cfg: ContainerConfig = serde_json::from_value(base).unwrap();
+        serde_json::from_value(base).unwrap()
+    }
+
+    #[test]
+    fn who_returns_after_boot() {
+        let mut c = ContainerRecord { config: config(), state: ContainerState::default() };
+        let mut check = |policy: &str, stopped: bool, code: Option<i32>, started: bool| {
+            c.config.restart = policy.into();
+            (c.state.stop_requested, c.state.exit_code, c.state.started_at) = (stopped, code, started.then(String::new));
+            c.returns_after_boot()
+        };
+        assert!(check("always", true, Some(0), true) && !check("always", false, None, false));
+        assert!(check("unless-stopped", false, Some(0), true) && !check("unless-stopped", true, Some(0), true));
+        assert!(check("on-failure", false, None, true) && !check("on-failure", false, Some(0), true));
+        assert!(!check("no", false, None, true));
+    }
+
+    #[test]
+    fn restart_policies() {
+        let mut cfg = config();
         let mut state = ContainerState { restart_count: 2, ..Default::default() };
         let mut again = |policy: &str, code: i32, state: &ContainerState| {
             assert!(valid_restart(policy));

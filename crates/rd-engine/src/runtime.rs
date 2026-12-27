@@ -16,7 +16,7 @@ mod linux;
 #[path = "runtime/unsupported.rs"]
 mod linux;
 
-pub use linux::{enter, exec_main, init_main, is_root, overlay_works, remove_bridge, run_step, signal, start_detached, supervise, with_files, View};
+pub use linux::{enter, exec_main, first_time_since_boot, init_main, is_root, overlay_works, remove_bridge, run_step, signal, start_detached, supervise, with_files, View};
 pub(crate) use linux::{freeze, plug_live, refresh_hosts, set_limits, unplug_live};
 #[cfg(target_os = "linux")]
 pub use linux::{attach, attach_here, wait_attach};
