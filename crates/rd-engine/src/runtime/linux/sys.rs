@@ -76,7 +76,7 @@ pub fn close_stdout() {
     }
 }
 
-/// Divide o processo. Só pode ser chamado com uma linha de execução.
+/// Divide o processo. No filho só existe a linha de execução que chamou.
 /// No filho devolve `None`.
 pub fn fork() -> io::Result<Option<libc::pid_t>> {
     let pid = check(unsafe { libc::fork() })?;
@@ -129,11 +129,19 @@ pub fn on_signal(sig: libc::c_int, handler: libc::sighandler_t) {
     }
 }
 
+/// Todos os que alguém pode mandar de propósito. Ficam de fora os que o kernel
+/// usa para falhas, filhos e terminal, e os reservados pela biblioteca C.
+pub fn all_signals() -> impl Iterator<Item = libc::c_int> {
+    use libc::*;
+    const KEEP_OUT: [c_int; 13] = [SIGKILL, SIGSTOP, SIGCHLD, SIGILL, SIGTRAP, SIGBUS, SIGFPE, SIGSEGV, SIGTSTP, SIGTTIN, SIGTTOU, 32, 33];
+    (1..=64).filter(|s| !KEEP_OUT.contains(s))
+}
+
 /// Repassa os sinais da lista para `pid` na hora em que chegam.
-pub fn forward_signals(pid: libc::pid_t, signals: &[libc::c_int]) {
+pub fn forward_signals(pid: libc::pid_t, signals: impl IntoIterator<Item = libc::c_int>) {
     FORWARD_TO.store(pid, Ordering::SeqCst);
     for sig in signals {
-        on_signal(*sig, forward as *const () as libc::sighandler_t);
+        on_signal(sig, forward as *const () as libc::sighandler_t);
     }
 }
 

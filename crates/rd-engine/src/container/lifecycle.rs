@@ -1,0 +1,189 @@
+//! Ligar, parar, esperar e remover.
+
+use std::fs;
+use std::io::Read;
+use std::time::{Duration, Instant};
+
+use fs2::FileExt;
+use rd_core::error::{Error, Result};
+use rd_core::store::locked;
+
+use super::create::Env;
+use super::{ContainerRecord, Status};
+use crate::runtime::{self, ExecSpec, Program};
+use crate::util::{clean_container_path, parse_signal};
+use crate::Engine;
+
+const SIGKILL: i32 = 9;
+const SIGTERM: i32 = 15;
+
+impl Engine {
+    /// Zera o que sobrou da vez passada e garante um endereço na rede. Chamado
+    /// por quem já cuida do contêiner (`own_container`).
+    pub(crate) fn prepare_start(&self, id: &str) -> Result<ContainerRecord> {
+        let network = self.usable_network(&self.read_record(id)?.config.network)?;
+        locked(&self.containers_lock(), || {
+            let ip = match network.range() {
+                Some(_) => Some(self.allocate_ip(&network, id)?),
+                None => None,
+            };
+            self.update_record(id, |r| {
+                r.state = super::ContainerState { ip, rootless: !runtime::is_root(), ..Default::default() };
+            })
+        })
+    }
+
+    /// Liga em segundo plano. Volta quando o programa começou.
+    pub fn start_container(&self, key: &str) -> Result<String> {
+        runtime::ensure_supported()?;
+        let rec = self.get_container(key)?;
+        if !rec.state.status.is_active() {
+            runtime::start_detached(self, &rec.config.id)?;
+        }
+        Ok(rec.config.id)
+    }
+
+    /// Liga preso a este terminal e devolve o código de saída.
+    pub fn run_foreground(&self, key: &str) -> Result<i32> {
+        runtime::ensure_supported()?;
+        runtime::supervise(self, &self.resolve_container(key)?, true)
+    }
+
+    fn signal(&self, id: &str, signal: i32) -> Result<()> {
+        match self.read_record(id).ok().and_then(|r| r.state.pid) {
+            Some(pid) if self.has_owner(id) => runtime::signal(pid, signal),
+            _ => Ok(()),
+        }
+    }
+
+    fn wait_stopped(&self, id: &str, limit: Duration) -> bool {
+        let until = Instant::now() + limit;
+        while self.has_owner(id) {
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        true
+    }
+
+    fn force_stop(&self, rec: &ContainerRecord) -> Result<()> {
+        let id = &rec.config.id;
+        // Com `--rm` ele pode sumir a qualquer momento, e isso já é parar.
+        let _ = self.update_record(id, |r| r.state.stop_requested = true);
+        self.signal(id, SIGKILL)?;
+        if self.wait_stopped(id, Duration::from_secs(10)) {
+            return Ok(());
+        }
+        Err(Error::other(format!("o contêiner {} não parou nem à força", rec.config.name)))
+    }
+
+    /// Pede para parar, espera e só depois força.
+    pub fn stop_container(&self, key: &str, timeout: Option<u64>) -> Result<()> {
+        let rec = self.get_container(key)?;
+        if !rec.state.status.is_active() {
+            return Ok(());
+        }
+        let id = &rec.config.id;
+        self.update_record(id, |r| r.state.stop_requested = true)?;
+        self.signal(id, parse_signal(&rec.config.stop_signal).unwrap_or(SIGTERM))?;
+        if self.wait_stopped(id, Duration::from_secs(timeout.unwrap_or(rec.config.stop_timeout))) {
+            return Ok(());
+        }
+        self.force_stop(&rec)
+    }
+
+    /// Manda um sinal ao programa do contêiner (SIGKILL se não disserem qual).
+    pub fn kill_container(&self, key: &str, signal: Option<&str>) -> Result<()> {
+        let signal = match signal {
+            Some(s) => parse_signal(s).ok_or_else(|| Error::other(format!("sinal desconhecido: {s}")))?,
+            None => SIGKILL,
+        };
+        let rec = self.get_container(key)?;
+        if !rec.state.status.is_active() {
+            return Err(Error::other(format!("o contêiner {} não está em execução", rec.config.name)));
+        }
+        if signal == SIGKILL {
+            return self.force_stop(&rec);
+        }
+        if parse_signal(&rec.config.stop_signal) == Some(signal) {
+            self.update_record(&rec.config.id, |r| r.state.stop_requested = true)?;
+        }
+        self.signal(&rec.config.id, signal)
+    }
+
+    pub fn restart_container(&self, key: &str, timeout: Option<u64>) -> Result<String> {
+        let id = self.resolve_container(key)?;
+        self.stop_container(&id, timeout)?;
+        self.start_container(&id)
+    }
+
+    /// Remove e devolve o nome. Com `volumes`, leva junto os volumes sem nome.
+    pub fn remove_container(&self, key: &str, force: bool, volumes: bool) -> Result<String> {
+        let rec = self.get_container(key)?;
+        if rec.state.status.is_active() {
+            if !force {
+                return Err(Error::other(format!("o contêiner {} está em execução; pare antes ou use -f", rec.config.name)));
+            }
+            self.force_stop(&rec)?;
+        }
+        self.delete_container(&rec, volumes)?;
+        Ok(rec.config.name)
+    }
+
+    pub(crate) fn delete_container(&self, rec: &ContainerRecord, volumes: bool) -> Result<()> {
+        // Sai da lista de uma vez; apagar os arquivos pode demorar.
+        let home = self.container_dir(&rec.config.id);
+        let gone = self.store.temp_path("removed");
+        match fs::rename(&home, &gone) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            other => other.map_err(|e| Error::io(&home, e))?,
+        }
+        if volumes {
+            for m in rec.config.mounts.iter().filter(|m| m.kind == "volume") {
+                if self.get_volume(&m.source).is_ok_and(|v| v.anonymous) {
+                    // Outro contêiner pode estar usando: aí ele fica.
+                    let _ = self.remove_volume(&m.source, false);
+                }
+            }
+        }
+        fs::remove_dir_all(&gone).map_err(|e| Error::io(&gone, e))
+    }
+
+    /// Espera acabar e devolve o código de saída.
+    pub fn wait_container(&self, key: &str) -> Result<i32> {
+        let rec = self.get_container(key)?;
+        if rec.state.status == Status::Created {
+            return Err(Error::other(format!("o contêiner {} ainda não foi iniciado", rec.config.name)));
+        }
+        if let (true, Some(mut owner)) = (rec.state.status.is_active(), self.open_owner(&rec.config.id)) {
+            FileExt::lock_shared(&owner).map_err(|e| Error::other(format!("esperar o contêiner: {e}")))?;
+            // O supervisor deixa o código aqui: vale até se ele já foi removido.
+            let mut code = String::new();
+            if owner.read_to_string(&mut code).is_ok() {
+                if let Ok(code) = code.parse() {
+                    return Ok(code);
+                }
+            }
+        }
+        Ok(self.get_container(&rec.config.id)?.state.exit_code.unwrap_or(1))
+    }
+
+    /// Roda mais um programa em um contêiner ligado.
+    pub fn exec_container(&self, key: &str, argv: Vec<String>, env: Vec<String>, workdir: Option<String>, user: Option<String>, tty: bool) -> Result<i32> {
+        runtime::ensure_supported()?;
+        let ContainerRecord { config, state } = self.get_container(key)?;
+        let Some(pid) = state.pid.filter(|_| state.status == Status::Running) else {
+            return Err(Error::other(format!("o contêiner {} não está em execução", config.name)));
+        };
+        let workdir = match workdir {
+            Some(w) => clean_container_path(&w).ok_or_else(|| Error::other(format!("a pasta de trabalho precisa começar com /: {w}")))?,
+            None => config.workdir,
+        };
+        let mut all = Env::default();
+        all.set_all(config.env);
+        all.set_all(env);
+        let program = Program { argv, env: all.into_map(), workdir, user: user.or(config.user), tty };
+        runtime::enter(self, &ExecSpec { pid, rootless: state.rootless, cgroup: state.cgroup.map(Into::into), program })
+    }
+}

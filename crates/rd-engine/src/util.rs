@@ -15,6 +15,9 @@ pub fn parse_signal(s: &str) -> Option<i32> {
     }
     let name = t.to_ascii_uppercase();
     let name = name.strip_prefix("SIG").unwrap_or(&name);
+    if let Some(n) = name.strip_prefix("RTMIN+") {
+        return n.parse().ok().map(|n: i32| 34 + n).filter(|n| (34..=64).contains(n));
+    }
     Some(match name {
         "HUP" => 1,
         "INT" => 2,
@@ -49,37 +52,6 @@ pub fn parse_signal(s: &str) -> Option<i32> {
         "SYS" => 31,
         _ => return None,
     })
-}
-
-/// Formata um sinal como `SIGTERM`.
-pub fn signal_label(n: i32) -> String {
-    let name = match n {
-        1 => "SIGHUP",
-        2 => "SIGINT",
-        3 => "SIGQUIT",
-        6 => "SIGABRT",
-        9 => "SIGKILL",
-        10 => "SIGUSR1",
-        12 => "SIGUSR2",
-        13 => "SIGPIPE",
-        14 => "SIGALRM",
-        15 => "SIGTERM",
-        17 => "SIGCHLD",
-        18 => "SIGCONT",
-        19 => "SIGSTOP",
-        20 => "SIGTSTP",
-        28 => "SIGWINCH",
-        _ => return format!("SIG{n}"),
-    };
-    name.to_string()
-}
-
-/// `KEY=VAL` (ou `KEY`, que herda do ambiente do host).
-pub fn parse_env_arg(s: &str) -> (String, Option<String>) {
-    match s.split_once('=') {
-        Some((k, v)) => (k.to_string(), Some(v.to_string())),
-        None => (s.to_string(), None),
-    }
 }
 
 /// Valida nome de contêiner/rede/volume (mesma regra do Docker).
@@ -191,7 +163,7 @@ pub fn parse_bytes(s: &str) -> Result<u64, String> {
         (t.as_str(), 1)
     };
     let v: f64 = num.parse().map_err(|_| format!("memória inválida: {s} (ex.: 512m, 1g)"))?;
-    if v <= 0.0 {
+    if !v.is_finite() || v <= 0.0 {
         return Err(format!("memória inválida: {s}"));
     }
     Ok((v * mult as f64) as u64)
@@ -208,7 +180,8 @@ mod tests {
         assert_eq!(parse_signal("9"), Some(9));
         assert_eq!(parse_signal("KILL"), Some(9));
         assert_eq!(parse_signal("nada"), None);
-        assert_eq!(signal_label(15), "SIGTERM");
+        assert_eq!(parse_signal("SIGRTMIN+3"), Some(37));
+        assert_eq!(parse_signal("RTMIN+99"), None);
     }
 
     #[test]
@@ -229,7 +202,7 @@ mod tests {
         assert_eq!(parse_bytes("1024k").unwrap(), 1024 * 1024);
         assert_eq!(parse_bytes("123").unwrap(), 123);
         assert!(parse_bytes("abc").is_err());
-        assert!(parse_bytes("0").is_err());
+        assert!(parse_bytes("0").is_err() && parse_bytes("nan").is_err());
     }
 
     #[test]

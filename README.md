@@ -10,7 +10,7 @@ Motor de contêineres Linux escrito em Rust, com linha de comando e aplicativo d
 
 ## O que está disponível
 
-- Contêineres — criar com porta, variáveis, pastas, volumes e rede; iniciar, parar, reiniciar, remover, abrir no navegador e ver os registros ao vivo.
+- Contêineres — criar com porta (TCP ou UDP), variáveis, pastas, volumes e rede; iniciar, parar, reiniciar, remover, abrir no navegador e ver os registros ao vivo.
 - Imagens OCI/Docker — baixar, listar, remover, construir com Dockerfile e enviar ao registro pela CLI.
 - Volumes e redes — listar, criar e remover.
 - Armazenamento local e comandos de diagnóstico pela CLI.

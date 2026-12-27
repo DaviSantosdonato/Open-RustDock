@@ -1,8 +1,12 @@
-//! Volumes: pastas persistentes gerenciadas pelo RustDock (`volumes/<nome>/_data`).
+//! Volumes: pastas que continuam existindo quando o contêiner sai
+//! (`volumes/<nome>/_data`).
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
 
 use rd_core::error::{Error, Result};
+use rd_core::store::{random_hex, write_atomic};
 use serde::{Deserialize, Serialize};
 
 use crate::util::{now_rfc3339, valid_name};
@@ -12,6 +16,7 @@ use crate::Engine;
 pub struct VolumeMeta {
     pub name: String,
     pub created: String,
+    /// Criado sozinho, sem nome escolhido: sai junto com o contêiner.
     #[serde(default)]
     pub anonymous: bool,
     #[serde(default)]
@@ -29,89 +34,76 @@ pub struct Volume {
 }
 
 impl Engine {
-    pub fn volume_dir(&self, name: &str) -> std::path::PathBuf {
+    fn volume_dir(&self, name: &str) -> PathBuf {
         self.store.volumes_dir().join(name)
     }
 
-    pub fn volume_data_dir(&self, name: &str) -> std::path::PathBuf {
+    pub fn volume_data_dir(&self, name: &str) -> PathBuf {
         self.volume_dir(name).join("_data")
     }
 
-    /// Garante que o volume existe; se não existir, cria.
+    /// O volume com esse nome, criado se faltar.
     pub fn ensure_volume(&self, name: Option<&str>, anonymous: bool) -> Result<VolumeMeta> {
-        let name = match name {
-            Some(n) => {
-                if !valid_name(n) {
-                    return Err(Error::other(format!("nome de volume inválido: {n}")));
-                }
-                n.to_string()
-            }
-            None => rd_core::store::random_hex(32),
-        };
-        let dir = self.volume_dir(&name);
-        let meta_path = dir.join("volume.json");
-        if meta_path.is_file() {
-            let bytes = std::fs::read(&meta_path).map_err(|e| Error::io(&meta_path, e))?;
-            return Ok(serde_json::from_slice(&bytes)?);
+        let name = name.map_or_else(|| random_hex(32), str::to_string);
+        if !valid_name(&name) {
+            return Err(Error::other(format!("nome de volume inválido: {name}")));
         }
-        std::fs::create_dir_all(dir.join("_data")).map_err(|e| Error::io(dir.join("_data"), e))?;
-        let meta = VolumeMeta { name: name.clone(), created: now_rfc3339(), anonymous, labels: BTreeMap::new() };
-        let bytes = serde_json::to_vec_pretty(&meta)?;
-        rd_core::store::write_atomic(&meta_path, &bytes)?;
+        if let Ok(meta) = self.get_volume(&name) {
+            return Ok(meta);
+        }
+        let data = self.volume_data_dir(&name);
+        fs::create_dir_all(&data).map_err(|e| Error::io(&data, e))?;
+        let meta = VolumeMeta { name, created: now_rfc3339(), anonymous, labels: BTreeMap::new() };
+        write_atomic(&self.volume_dir(&meta.name).join("volume.json"), &serde_json::to_vec_pretty(&meta)?)?;
         Ok(meta)
     }
 
     pub fn get_volume(&self, name: &str) -> Result<VolumeMeta> {
-        let meta_path = self.volume_dir(name).join("volume.json");
-        let bytes = std::fs::read(&meta_path).map_err(|_| Error::other(format!("volume não existe: {name}")))?;
+        let missing = || Error::other(format!("o volume não existe: {name}"));
+        if !valid_name(name) {
+            return Err(missing());
+        }
+        let bytes = fs::read(self.volume_dir(name).join("volume.json")).map_err(|_| missing())?;
         Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    /// Nomes dos contêineres que usam o volume.
+    fn volume_users(&self, name: &str) -> Result<Vec<String>> {
+        let uses = |c: &crate::ContainerRecord| c.config.mounts.iter().any(|m| m.kind == "volume" && m.source == name);
+        Ok(self.list_containers(true)?.into_iter().filter(uses).map(|c| c.config.name).collect())
     }
 
     pub fn list_volumes(&self) -> Result<Vec<Volume>> {
         let containers = self.list_containers(true)?;
-        let mut out = Vec::new();
-        let dir = self.store.volumes_dir();
-        let Ok(rd) = std::fs::read_dir(&dir) else { return Ok(out) };
-        for entry in rd.flatten() {
-            let meta_path = entry.path().join("volume.json");
-            let Ok(bytes) = std::fs::read(&meta_path) else { continue };
-            let Ok(meta) = serde_json::from_slice::<VolumeMeta>(&bytes) else { continue };
-            let in_use = containers
-                .iter()
-                .flat_map(|c| c.config.mounts.iter())
-                .filter(|m| m.kind == "volume" && m.source == meta.name)
-                .count();
-            out.push(Volume {
-                mountpoint: self.volume_data_dir(&meta.name).display().to_string(),
-                size: rd_core::store::Store::dir_size(&self.volume_data_dir(&meta.name)),
-                name: meta.name.clone(),
-                created: meta.created,
-                anonymous: meta.anonymous,
-                in_use,
-            });
-        }
+        let mounts: Vec<_> = containers.iter().flat_map(|c| &c.config.mounts).filter(|m| m.kind == "volume").collect();
+        let names = fs::read_dir(self.store.volumes_dir()).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok());
+        let mut out: Vec<Volume> = names
+            .filter_map(|name| self.get_volume(&name).ok())
+            .map(|meta| {
+                let data = self.volume_data_dir(&meta.name);
+                Volume {
+                    mountpoint: data.display().to_string(),
+                    size: self.recent_size(&data),
+                    in_use: mounts.iter().filter(|m| m.source == meta.name).count(),
+                    name: meta.name,
+                    created: meta.created,
+                    anonymous: meta.anonymous,
+                }
+            })
+            .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(out)
     }
 
     pub fn remove_volume(&self, name: &str, force: bool) -> Result<()> {
-        let _ = self.get_volume(name)?;
-        if !force {
-            let users: Vec<String> = self
-                .list_containers(true)?
-                .into_iter()
-                .filter(|c| c.config.mounts.iter().any(|m| m.kind == "volume" && m.source == name))
-                .map(|c| c.config.name)
-                .collect();
-            if !users.is_empty() {
-                return Err(Error::other(format!(
-                    "o volume {name} está em uso por: {} (pare/remova esses contêineres ou use -f)",
-                    users.join(", ")
-                )));
-            }
+        self.get_volume(name)?;
+        let users = if force { Vec::new() } else { self.volume_users(name)? };
+        if !users.is_empty() {
+            return Err(Error::other(format!("o volume {name} está em uso por: {}", users.join(", "))));
         }
+        let gone = self.store.temp_path("volume");
         let dir = self.volume_dir(name);
-        std::fs::remove_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
-        Ok(())
+        fs::rename(&dir, &gone).map_err(|e| Error::io(&dir, e))?;
+        fs::remove_dir_all(&gone).map_err(|e| Error::io(&gone, e))
     }
 }

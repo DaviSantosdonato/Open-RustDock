@@ -260,17 +260,7 @@ impl Store {
     }
 
     fn with_lock<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
-        let lock_path = self.root.join("repositories.lock");
-        let lock_file = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(false)
-            .open(&lock_path)
-            .map_err(|e| Error::io(&lock_path, e))?;
-        lock_file.lock_exclusive().map_err(|e| Error::io(&lock_path, e))?;
-        let result = f();
-        let _ = lock_file.unlock();
-        result
+        locked(&self.root.join("repositories.lock"), f)
     }
 
     fn save_repositories(&self, map: &BTreeMap<String, BTreeMap<String, Digest>>) -> Result<()> {
@@ -413,14 +403,15 @@ impl Store {
 
     // ---------- limpeza (system prune) ----------
 
-    /// Remove blobs, camadas e rootfs que nenhuma tag usa mais.
-    pub fn gc_unused(&self) -> Result<GcReport> {
+    /// Remove blobs, camadas e rootfs que nenhuma tag usa mais. O rootfs das
+    /// imagens em `in_use` fica: é a base dos contêineres feitos com elas.
+    pub fn gc_unused(&self, in_use: BTreeSet<String>) -> Result<GcReport> {
         let mut report = GcReport::default();
         let repos = self.load_repositories()?;
 
         let mut keep_blobs: BTreeSet<String> = BTreeSet::new();
         let mut keep_layers: BTreeSet<String> = BTreeSet::new();
-        let mut keep_rootfs: BTreeSet<String> = BTreeSet::new();
+        let mut keep_rootfs = in_use;
 
         for tags in repos.values() {
             for manifest_digest in tags.values() {
@@ -440,8 +431,6 @@ impl Store {
             }
         }
 
-        // Camadas referenciadas por containers em construção não são apagadas:
-        // contêineres já criados têm rootfs próprio e não dependem destes blobs.
         if let Ok(entries) = std::fs::read_dir(self.blobs_dir()) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
@@ -515,6 +504,15 @@ pub struct DiskUsage {
     pub blobs_bytes: u64,
     pub layers_bytes: u64,
     pub rootfs_cache_bytes: u64,
+}
+
+/// Roda `f` com a trava do arquivo `path`. Vale entre processos diferentes.
+pub fn locked<T>(path: &Path, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    let file = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(path).map_err(|e| Error::io(path, e))?;
+    file.lock_exclusive().map_err(|e| Error::io(path, e))?;
+    let result = f();
+    let _ = fs2::FileExt::unlock(&file);
+    result
 }
 
 /// Escreve um arquivo de forma atômica (temporário + rename).

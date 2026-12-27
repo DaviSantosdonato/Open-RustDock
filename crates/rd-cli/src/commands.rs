@@ -253,12 +253,8 @@ pub(crate) fn prepare_create(engine: &Engine, a: &CommonRunArgs) -> Result<Creat
         }
     }
     if let Some(r) = &a.restart {
-        let ok = matches!(r.as_str(), "no" | "on-failure" | "always")
-            || r.strip_prefix("on-failure:")
-                .map(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
-                .unwrap_or(false);
-        if !ok {
-            bail!("política de reinício inválida: {r} (use no, on-failure[:N] ou always)");
+        if !rd_engine::container::valid_restart(r) {
+            bail!("política de reinício inválida: {r} (use no, on-failure[:N], always ou unless-stopped)");
         }
     }
     for f in &a.env_file {
@@ -352,6 +348,17 @@ pub fn cmd_create(engine: &Engine, a: &CreateArgs) -> Result<i32> {
     Ok(0)
 }
 
+/// O código de saída é o do shell: 127 quando o programa não existe.
+fn did_not_run(e: rd_core::Error) -> Result<i32> {
+    match e {
+        rd_core::Error::Program { code, reason } => {
+            eprintln!("erro: {reason}");
+            Ok(code)
+        }
+        other => Err(other.into()),
+    }
+}
+
 pub fn cmd_run(engine: &Engine, a: &RunArgs) -> Result<i32> {
     let opts = prepare_create(engine, &a.common)?;
     let rec = engine.create_container(opts).map_err(|e| anyhow!(e.to_string()))?;
@@ -360,7 +367,7 @@ pub fn cmd_run(engine: &Engine, a: &RunArgs) -> Result<i32> {
     if a.detach {
         if let Err(e) = engine.start_container(&id) {
             let _ = engine.remove_container(&id, true, true);
-            return Err(anyhow!(e.to_string()));
+            return did_not_run(e);
         }
         println!("{id}");
         return Ok(0);
@@ -370,7 +377,7 @@ pub fn cmd_run(engine: &Engine, a: &RunArgs) -> Result<i32> {
         Err(e) => {
             // não chegou a rodar: não deixa o contêiner criado para trás
             let _ = engine.remove_container(&id, true, true);
-            Err(anyhow!(e.to_string()))
+            did_not_run(e)
         }
     }
 }
@@ -409,6 +416,7 @@ fn status_text(c: &ContainerRecord) -> String {
                 .unwrap_or_else(|| "-".into());
             format!("em execução há {up}")
         }
+        Status::Restarting => format!("reiniciando ({}ª vez)", c.state.restart_count),
         Status::Exited => {
             let when = c
                 .state
@@ -1137,24 +1145,4 @@ pub fn cmd_self_test() -> Result<i32> {
     }
     println!("autoteste OK");
     Ok(0)
-}
-
-// ---------------------------------------------------------------------------
-// Subcomandos internos
-// ---------------------------------------------------------------------------
-
-pub fn cmd_supervise(id: &str) -> Result<i32> {
-    rd_engine::runtime::supervise(id).map_err(|e| anyhow!(e.to_string()))
-}
-
-pub fn cmd_init(spec: &Path) -> Result<i32> {
-    rd_engine::runtime::init_main(spec).map_err(|e| anyhow!(e.to_string()))
-}
-
-pub fn cmd_exec_internal(spec: &Path) -> Result<i32> {
-    rd_engine::runtime::exec_main(spec).map_err(|e| anyhow!(e.to_string()))
-}
-
-pub fn cmd_step(spec: &Path) -> Result<i32> {
-    rd_engine::runtime::step_main(spec).map_err(|e| anyhow!(e.to_string()))
 }

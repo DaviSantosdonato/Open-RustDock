@@ -8,6 +8,7 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
 use super::sys::{check, cpath, cstring, fork, invalid, unshare, wait, Doing};
+use super::terminal::Pty;
 use crate::runtime::{BindMount, Rootfs};
 
 const NO_TRICKS: libc::c_ulong = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
@@ -137,7 +138,8 @@ fn file_inside(root: &Path, rel: &Path) -> io::Result<PathBuf> {
 
 /// Monta tudo e troca a raiz deste processo pela do contêiner. Precisa rodar
 /// já como processo 1, senão `/proc` mostraria os processos do computador.
-pub fn enter(rootfs: &Rootfs, mounts: &[BindMount]) -> io::Result<()> {
+/// Com `tty`, devolve o terminal criado lá dentro.
+pub fn enter(rootfs: &Rootfs, mounts: &[BindMount], tty: bool) -> io::Result<Option<Pty>> {
     let root = match rootfs {
         Rootfs::Folder(dir) => {
             bind(dir, dir, false)?;
@@ -149,7 +151,7 @@ pub fn enter(rootfs: &Rootfs, mounts: &[BindMount]) -> io::Result<()> {
         }
     };
     mount_new(c"proc", &dir_inside(root, Path::new("proc"))?, NO_TRICKS, "")?;
-    mount_dev(root)?;
+    let pty = mount_dev(root, tty)?;
     mount_sys(root)?;
     for m in mounts {
         let rel = Path::new(&m.target);
@@ -157,10 +159,11 @@ pub fn enter(rootfs: &Rootfs, mounts: &[BindMount]) -> io::Result<()> {
         bind(&m.source, &target.doing(format_args!("preparar {}", m.target))?, m.read_only)?;
     }
     change_root(root)?;
-    protect_proc()
+    protect_proc()?;
+    Ok(pty)
 }
 
-fn mount_dev(root: &Path) -> io::Result<()> {
+fn mount_dev(root: &Path, tty: bool) -> io::Result<Option<Pty>> {
     let dev = dir_inside(root, Path::new("dev"))?;
     mount_new(c"tmpfs", &dev, libc::MS_NOSUID, "mode=755,size=64k")?;
     for name in ["null", "zero", "full", "random", "urandom", "tty"] {
@@ -178,13 +181,15 @@ fn mount_dev(root: &Path) -> io::Result<()> {
     mount_new(c"devpts", &dev.join("pts"), libc::MS_NOSUID | libc::MS_NOEXEC, "newinstance,ptmxmode=0666,mode=0620")?;
     mount_new(c"tmpfs", &dev.join("shm"), NO_TRICKS, "mode=1777,size=64m")?;
     let _ = mount_new(c"mqueue", &dev.join("mqueue"), NO_TRICKS, "");
-    // Com `-t`, o terminal do contêiner também atende por /dev/console.
-    if let Some(tty) = fs::read_link("/proc/self/fd/0").ok().filter(|p| p.starts_with("/dev/pts")) {
-        let console = dev.join("console");
-        File::create(&console)?;
-        bind(&tty, &console, false)?;
+    if !tty {
+        return Ok(None);
     }
-    Ok(())
+    // O terminal principal também atende por /dev/console.
+    let pty = Pty::open(&dev).doing("criar o terminal")?;
+    let console = dev.join("console");
+    File::create(&console)?;
+    bind(&dev.join("pts/0"), &console, false)?;
+    Ok(Some(pty))
 }
 
 /// `/sys` só para leitura, com os limites deste contêiner. Sem root o kernel

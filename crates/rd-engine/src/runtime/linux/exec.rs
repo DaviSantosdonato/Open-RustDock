@@ -4,6 +4,7 @@ use std::convert::Infallible;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
+use std::path::Path;
 
 use rd_core::error::{Error, Result};
 
@@ -21,7 +22,13 @@ pub fn enter(_: &Engine, spec: &ExecSpec) -> Result<i32> {
     sys::on_signal(libc::SIGINT, libc::SIG_IGN);
     sys::on_signal(libc::SIGQUIT, libc::SIG_IGN);
     match run.begin(spec) {
-        Ok(()) => Ok(run.wait()),
+        Ok(None) => Ok(run.wait()),
+        Ok(Some(mut master)) => {
+            let _bridge = terminal::Bridge::connect(&master);
+            let mut out = io::stdout();
+            pump(&mut master, |b| out.write_all(b).and_then(|()| out.flush()));
+            Ok(run.wait())
+        }
         Err(failure) => {
             eprintln!("rustdock: {}", failure.reason);
             Ok(failure.code)
@@ -34,28 +41,18 @@ pub fn exec_main() -> Result<i32> {
         Ok(got) => got,
         Err(e) => return Err(Error::other(e.reason)),
     };
-    // O terminal vem do computador, antes de entrar no contêiner.
-    let pty = match spec.program.tty.then(Pty::open).transpose() {
-        Ok(pty) => pty,
-        Err(e) => return Ok(channel.fail(&e.into())),
-    };
     if let Err(e) = join(&spec) {
         return Ok(channel.fail(&Failure::new(126, format!("entrar no contêiner: {e}"))));
     }
     match sys::fork() {
         Err(e) => Ok(channel.fail(&e.into())),
         Ok(None) => {
-            let Err(failure) = become_program(&spec, pty);
+            let Err(failure) = become_program(&channel, &spec);
             unsafe { libc::_exit(channel.fail(&failure)) }
         }
         Ok(Some(pid)) => {
             drop(channel);
-            sys::forward_signals(pid, &[libc::SIGHUP, libc::SIGTERM]);
-            let Some(Pty { mut master, slave }) = pty else { return Ok(sys::wait(pid)) };
-            drop(slave);
-            let _bridge = terminal::Bridge::connect(&master);
-            let mut out = io::stdout();
-            pump(&mut master, |b| out.write_all(b).and_then(|()| out.flush()));
+            sys::forward_signals(pid, [libc::SIGHUP, libc::SIGTERM]);
             Ok(sys::wait(pid))
         }
     }
@@ -78,13 +75,12 @@ fn join(spec: &ExecSpec) -> io::Result<()> {
     Ok(())
 }
 
-fn become_program(spec: &ExecSpec, pty: Option<Pty>) -> std::result::Result<Infallible, Failure> {
+fn become_program(channel: &Channel, spec: &ExecSpec) -> std::result::Result<Infallible, Failure> {
     sys::die_with_parent()?;
-    if let Some(pty) = pty {
-        for fd in 0..3 {
-            check(unsafe { libc::dup2(pty.slave.as_raw_fd(), fd) })?;
-        }
-        terminal::take_control().doing("ligar o terminal")?;
+    if spec.program.tty {
+        let pty = Pty::open(Path::new("/dev")).doing("criar o terminal")?;
+        pty.take().doing("ligar o terminal")?;
+        channel.give(&pty.master).doing("entregar o terminal")?;
     }
     super::init::run(&spec.program)
 }

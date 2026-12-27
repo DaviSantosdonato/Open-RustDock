@@ -18,7 +18,7 @@ use super::host_net::{publish, Cable};
 use super::init::ISOLATED;
 use super::launch::{launch, Failure};
 use super::sys::{self, Doing};
-use super::terminal::{self, pump, Pty};
+use super::terminal::{self, pump};
 use crate::container::{ContainerRecord, Status};
 use crate::network::Network;
 use crate::runtime::{BindMount, BridgeNet, InitSpec, Program, Rootfs};
@@ -54,7 +54,12 @@ pub fn start_detached(engine: &Engine, id: &str) -> Result<()> {
 
 /// Cuida do contêiner até o fim. `attach` liga este terminal a ele.
 pub fn supervise(engine: &Engine, id: &str, attach: bool) -> Result<i32> {
-    let result = Supervisor::new(engine, id, attach).and_then(|mut s| s.run());
+    let result = Supervisor::new(engine, id, attach).and_then(|mut s| {
+        let code = s.run()?;
+        // Quem espera o fim lê daqui, mesmo que o contêiner já tenha saído.
+        let _ = write!(s.owned, "{code}");
+        Ok(code)
+    });
     if let (false, Err(e)) = (attach, &result) {
         let failure = match e {
             Error::Program { code, reason } => Failure::new(*code, reason),
@@ -73,7 +78,7 @@ struct Supervisor<'a> {
     attach: bool,
     announced: bool,
     /// Enquanto existir, ninguém mais cuida deste contêiner.
-    _owned: File,
+    owned: File,
 }
 
 impl<'a> Supervisor<'a> {
@@ -81,7 +86,7 @@ impl<'a> Supervisor<'a> {
         let owned = engine.own_container(id)?;
         let rec = engine.prepare_start(id)?;
         let network = engine.get_network(&rec.config.network)?;
-        Ok(Supervisor { engine, rec, network, attach, announced: false, _owned: owned })
+        Ok(Supervisor { engine, rec, network, attach, announced: false, owned })
     }
 
     fn id(&self) -> &str {
@@ -174,7 +179,6 @@ impl<'a> Supervisor<'a> {
         let mut warnings = self.rec.state.warnings.clone();
         let spec = self.spec(&dir)?;
 
-        let pty = cfg.tty.then(Pty::open).transpose().doing("criar o terminal")?;
         let mut namespaces = ISOLATED;
         if self.network.kind != "host" {
             namespaces |= libc::CLONE_NEWNET;
@@ -185,9 +189,9 @@ impl<'a> Supervisor<'a> {
         let keyboard = self.attach && cfg.open_stdin;
         let mut outputs = Vec::new();
         let mut run = launch("__init", namespaces, |cmd| {
-            if let Some(Ok(copies)) = pty.as_ref().map(|p| [0; 3].map(|_| p.slave.try_clone()).into_iter().collect::<io::Result<Vec<_>>>()) {
-                let mut copies = copies.into_iter().map(Stdio::from);
-                cmd.stdin(copies.next().unwrap()).stdout(copies.next().unwrap()).stderr(copies.next().unwrap());
+            if cfg.tty {
+                // O terminal nasce lá dentro e chega pelo canal.
+                cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
                 return;
             }
             cmd.stdin(if keyboard { Stdio::inherit() } else { Stdio::null() });
@@ -206,14 +210,12 @@ impl<'a> Supervisor<'a> {
             Some(_) => Some(Cable::plug(&self.network, &cfg.id, run.pid(), &mut warnings)?),
             None => None,
         };
-        run.begin(&spec)?;
+        let master = run.begin(&spec)?;
 
-        let hangup = if self.attach { &[libc::SIGTERM, libc::SIGHUP][..] } else { &[libc::SIGTERM] };
-        sys::forward_signals(run.pid(), hangup);
+        sys::forward_signals(run.pid(), [libc::SIGTERM].into_iter().chain(self.attach.then_some(libc::SIGHUP)));
         let log = Arc::new(Mutex::new(Log::open(self.engine.container_log_path(&cfg.id))));
         let mut terminal = None;
-        if let Some(Pty { master, slave }) = pty {
-            drop(slave);
+        if let Some(master) = master {
             if self.attach {
                 terminal = terminal::Bridge::connect(&master).ok();
             }
@@ -221,7 +223,7 @@ impl<'a> Supervisor<'a> {
         }
         let readers: Vec<_> = outputs.into_iter().map(|(fd, from)| record(from, log.clone(), self.attach.then_some(fd))).collect();
 
-        self.update(|r| {
+        let now = self.update(|r| {
             r.state.status = Status::Running;
             r.state.pid = Some(run.pid());
             r.state.cgroup = cgroup.as_ref().map(|c| c.path().display().to_string());
@@ -231,6 +233,10 @@ impl<'a> Supervisor<'a> {
             r.state.error = None;
             r.state.warnings = warnings;
         });
+        if now.is_none_or(|r| r.state.stop_requested) {
+            // Mandaram parar bem na hora em que religava.
+            let _ = sys::signal(run.pid(), libc::SIGKILL);
+        }
         refresh_hosts(self.engine, &self.network);
         self.announce();
 

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
-use rd_engine::engine::PullPolicy;
+use rd_engine::PullPolicy;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -100,17 +100,9 @@ pub enum Cmd {
         id: String,
     },
     #[command(name = "__init", hide = true)]
-    Init {
-        spec: PathBuf,
-    },
+    Init,
     #[command(name = "__exec", hide = true)]
-    ExecInternal {
-        spec: PathBuf,
-    },
-    #[command(name = "__step", hide = true)]
-    Step {
-        spec: PathBuf,
-    },
+    ExecInternal,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]

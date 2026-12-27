@@ -8,6 +8,7 @@
 pub mod build;
 pub mod container;
 pub mod engine;
+pub mod image;
 pub mod network;
 pub mod runtime;
 pub mod util;
@@ -22,4 +23,5 @@ pub use container::{
     exit_code_of, ContainerConfig, ContainerRecord, ContainerState, CreateOptions, MountSpec,
     PortSpec, Status,
 };
-pub use engine::{create_options_from_image, state_view, Engine, PullPolicy, ResolvedImage};
+pub use engine::{create_options_from_image, state_view, Engine};
+pub use image::{PullPolicy, ResolvedImage};

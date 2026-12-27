@@ -26,7 +26,7 @@ use crate::build::{
     append_history, lookup_stage, run_build_command, set_env_value, sha256_hex, BuildCtx,
     StageState,
 };
-use crate::engine::PullPolicy;
+use crate::image::PullPolicy;
 use crate::util::{clean_container_path, parse_signal};
 
 /// Registra uma instrução sem camada: histórico + encadeamento de estado.

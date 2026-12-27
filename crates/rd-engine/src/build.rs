@@ -39,7 +39,7 @@ use rd_core::store::{random_hex, write_atomic};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as Sha2Digest, Sha256};
 
-use crate::engine::PullPolicy;
+use crate::image::PullPolicy;
 use crate::runtime;
 use crate::util::now_rfc3339;
 use crate::Engine;
@@ -888,37 +888,11 @@ pub(crate) fn run_build_command(
     for (k, v) in args_env {
         env.entry(k.clone()).or_insert_with(|| v.clone());
     }
-    // Rede do passo é a do host (namespace de rede não é isolado); para o
-    // apt/apk resolver nomes, aponta o /etc/resolv.conf do host por bind.
-    let mut mounts: Vec<runtime::BindMount> = Vec::new();
-    for (host, target) in [
-        ("/etc/resolv.conf", "/etc/resolv.conf"),
-        ("/etc/hosts", "/etc/hosts"),
-    ] {
-        if Path::new(host).exists() && !mounts.iter().any(|m| m.target == target) {
-            mounts.push(runtime::BindMount {
-                source: PathBuf::from(host),
-                target: target.to_string(),
-                read_only: true,
-            });
-        }
-    }
-    let spec = runtime::StepSpec {
-        rootfs: stage.rootfs.clone(),
-        argv,
-        env,
-        workdir: stage.workdir(),
-        user: stage.config.user(),
-        hostname: "rustdock-build".to_string(),
-        tty: false,
-        mounts,
-        isolate: true,
-    };
-    let code = runtime::run_step(&spec)?;
-    // O runtime cria alvos vazios de bind/estrutura dentro do rootfs (ex.:
-    // /dev/null, /etc/resolv.conf, /proc). Remove só o que não existia antes?
-    // A limpeza fina é feita em `instructions::clean_runtime_artifacts`.
-    Ok(code)
+    // O passo usa a rede do computador, então os nomes resolvem como nele.
+    let hosts = ["/etc/resolv.conf", "/etc/hosts"].into_iter().filter(|p| Path::new(p).exists());
+    let mounts = hosts.map(|p| runtime::BindMount { source: p.into(), target: p.into(), read_only: true }).collect();
+    let program = runtime::Program { argv, env, workdir: stage.workdir(), user: stage.config.user(), tty: false };
+    runtime::run_step(&runtime::StepSpec { rootfs: stage.rootfs.clone(), mounts, program })
 }
 
 #[cfg(test)]

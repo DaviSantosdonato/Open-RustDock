@@ -32,10 +32,9 @@ fn real_main() -> Result<i32> {
     let cli = Cli::parse();
     match cli.command {
         // Subcomandos internos: nada de abrir motor nem imprimir nada antes.
-        Cmd::Supervise { id } => commands::cmd_supervise(&id),
-        Cmd::Init { spec } => commands::cmd_init(&spec),
-        Cmd::ExecInternal { spec } => commands::cmd_exec_internal(&spec),
-        Cmd::Step { spec } => commands::cmd_step(&spec),
+        Cmd::Supervise { id } => Ok(rd_engine::runtime::supervise(&commands::open_engine()?, &id, false)?),
+        Cmd::Init => Ok(rd_engine::runtime::init_main()),
+        Cmd::ExecInternal => Ok(rd_engine::runtime::exec_main()?),
 
         Cmd::Run(a) => commands::cmd_run(&commands::open_engine()?, &a),
         Cmd::Create(a) => commands::cmd_create(&commands::open_engine()?, &a),

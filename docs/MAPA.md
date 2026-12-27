@@ -6,7 +6,7 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 
 - Rodar, parar, religar, reiniciar, remover, ver registros e executar comandos.
 - Baixar imagens e construir com Dockerfile. Enviar ao registro existe, mas ainda não foi testado nesta rodada.
-- Volumes, portas publicadas, limites de memória, CPU e processos.
+- Volumes, portas publicadas (TCP e UDP), limites de memória, CPU e processos.
 - Internet sem `iptables` instalado, redes próprias e contêineres que se acham pelo nome.
 - Isolamento: processos, poderes de root reduzidos, ajustes do kernel somente leitura.
 
@@ -20,9 +20,9 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 
 - [ ] Compose: `up`, `down`, `ps`, `logs`, `build`, com o mesmo `docker-compose.yml`.
 - [ ] Comandos que faltam: `stats`, `top`, `pause`, `unpause`, `rename`, `cp`, `diff`, `commit`, `save`, `load`, `export`, `import`, `port`, `attach`, `events`, `network connect` e `disconnect`, `container` e `image prune`.
-- [ ] Teste de saúde (`HEALTHCHECK`), portas UDP, IPv6, dispositivos e GPU.
+- [ ] Teste de saúde (`HEALTHCHECK`), IPv6, dispositivos e GPU.
 - [ ] Contêineres com reinício automático voltam quando o computador liga.
-- [ ] Camadas com overlayfs: hoje cada contêiner copia a imagem inteira.
+- [x] Camadas com overlayfs: o contêiner guarda só o que mudou, sem copiar a imagem.
 - [ ] Filtro de chamadas do sistema (seccomp) e opções `--cap-add`, `--cap-drop`, `--privileged` e `--read-only`.
 
 ## Etapa 3: conversa com o mundo Docker

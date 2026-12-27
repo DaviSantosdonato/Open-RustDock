@@ -38,6 +38,9 @@ pub enum Error {
         #[source]
         source: std::io::Error,
     },
+    /// O programa do contêiner não começou. O código é o mesmo do shell.
+    #[error("{reason}")]
+    Program { code: i32, reason: String },
     #[error("{0}")]
     Other(String),
 }

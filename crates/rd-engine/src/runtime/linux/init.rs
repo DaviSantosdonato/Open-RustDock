@@ -13,7 +13,7 @@ use rd_core::error::{Error, Result};
 
 use super::launch::{launch, Channel, Failure};
 use super::sys::{self, check, cstring, Doing};
-use super::{host_net, identity, rootfs, terminal};
+use super::{host_net, identity, rootfs};
 use crate::runtime::{InitSpec, Program, Rootfs, StepSpec};
 
 const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -31,22 +31,19 @@ pub fn init_main() -> i32 {
     match sys::fork() {
         Err(e) => channel.fail(&e.into()),
         Ok(None) => {
-            let Err(failure) = become_program(&spec);
+            let Err(failure) = become_program(&channel, &spec);
             unsafe { libc::_exit(channel.fail(&failure)) }
         }
         Ok(Some(pid)) => {
             drop(channel);
-            sys::forward_signals(pid, &[libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGUSR1, libc::SIGUSR2]);
+            sys::forward_signals(pid, sys::all_signals());
             sys::wait(pid)
         }
     }
 }
 
-fn become_program(spec: &InitSpec) -> std::result::Result<Infallible, Failure> {
+fn become_program(channel: &Channel, spec: &InitSpec) -> std::result::Result<Infallible, Failure> {
     sys::die_with_parent()?;
-    if spec.program.tty {
-        terminal::take_control().doing("ligar o terminal")?;
-    }
     let name = cstring(&spec.hostname)?;
     check(unsafe { libc::sethostname(name.as_ptr(), spec.hostname.len()) }).doing("definir o nome da máquina")?;
     rootfs::detach_from_host()?;
@@ -56,7 +53,14 @@ fn become_program(spec: &InitSpec) -> std::result::Result<Infallible, Failure> {
         // Na rede do computador o `lo` já existe e não é nosso para mexer.
         let _ = host_net::configure_inside(None);
     }
-    rootfs::enter(&spec.rootfs, &spec.mounts)?;
+    match rootfs::enter(&spec.rootfs, &spec.mounts, spec.program.tty)? {
+        Some(pty) => {
+            pty.take().doing("ligar o terminal")?;
+            channel.give(&pty.master).doing("entregar o terminal")?;
+        }
+        // Sessão própria: o Ctrl+C chega uma vez só, repassado pelo `__init`.
+        None => check(unsafe { libc::setsid() }).map(drop)?,
+    }
     run(&spec.program)
 }
 
@@ -116,7 +120,7 @@ pub fn run_step(step: &StepSpec) -> Result<i32> {
         program: step.program.clone(),
     };
     match run.begin(&spec) {
-        Ok(()) => Ok(run.wait()),
+        Ok(_) => Ok(run.wait()),
         Err(failure) => Err(Error::other(failure.reason)),
     }
 }

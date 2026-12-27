@@ -4,6 +4,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use super::sys::{check, dup, on_signal};
@@ -15,22 +16,30 @@ pub struct Pty {
 }
 
 impl Pty {
-    pub fn open() -> io::Result<Pty> {
-        unsafe {
-            let master = File::from_raw_fd(check(libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC))?);
-            let fd = master.as_raw_fd();
-            check(libc::grantpt(fd))?;
-            check(libc::unlockpt(fd))?;
-            let mut number: libc::c_uint = 0;
-            check(libc::ioctl(fd, libc::TIOCGPTN as _, &mut number))?;
-            let slave = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NOCTTY).open(format!("/dev/pts/{number}"))?;
-            Ok(Pty { master, slave })
+    /// Cria nos terminais do próprio contêiner, em `<dev>/pts`: assim os
+    /// programas de dentro acham o terminal em que estão.
+    pub fn open(dev: &Path) -> io::Result<Pty> {
+        let how = libc::O_NOCTTY | libc::O_CLOEXEC;
+        let master = OpenOptions::new().read(true).write(true).custom_flags(how).open(dev.join("pts/ptmx"))?;
+        let unlock: libc::c_int = 0;
+        let slave = unsafe {
+            check(libc::ioctl(master.as_raw_fd(), libc::TIOCSPTLCK as _, &unlock))?;
+            File::from_raw_fd(check(libc::ioctl(master.as_raw_fd(), libc::TIOCGPTPEER as _, libc::O_RDWR | how))?)
+        };
+        Ok(Pty { master, slave })
+    }
+
+    /// Entrada, saída e erros deste processo passam a ser este terminal.
+    pub fn take(&self) -> io::Result<()> {
+        for fd in 0..3 {
+            check(unsafe { libc::dup2(self.slave.as_raw_fd(), fd) })?;
         }
+        take_control()
     }
 }
 
 /// A entrada padrão vira o terminal de controle deste processo.
-pub fn take_control() -> io::Result<()> {
+fn take_control() -> io::Result<()> {
     unsafe {
         check(libc::setsid())?;
         check(libc::ioctl(0, libc::TIOCSCTTY as _, 0)).map(drop)

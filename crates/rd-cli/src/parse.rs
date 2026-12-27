@@ -34,8 +34,7 @@ impl MountArg {
 
 /// `[ip:]porta_host:porta_contêiner[/tcp]`.
 ///
-/// Formas aceitas: `8080:80`, `127.0.0.1:8080:80`, `8080:80/tcp`.
-/// (Só TCP: o motor ainda não publica UDP — melhor recusar aqui do que fingir.)
+/// Formas aceitas: `8080:80`, `127.0.0.1:8080:80`, `8080:80/udp`.
 pub fn parse_port_spec(spec: &str) -> Result<PortSpec, String> {
     let s = spec.trim();
     if s.is_empty() {
@@ -45,11 +44,8 @@ pub fn parse_port_spec(spec: &str) -> Result<PortSpec, String> {
         Some((m, p)) => (m, p.to_ascii_lowercase()),
         None => (s, "tcp".to_string()),
     };
-    // O protocolo sempre vai em minúsculas no motor; udp é recusado com clareza.
-    if proto != "tcp" {
-        return Err(format!(
-            "protocolo /{proto} ainda não é suportado em -p {s}: por enquanto só publicamos portas TCP"
-        ));
+    if proto != "tcp" && proto != "udp" {
+        return Err(format!("protocolo desconhecido em -p {s}: use /tcp ou /udp"));
     }
     let (host_ip, host_raw, container_raw) = if let Some(rest) = main.strip_prefix('[') {
         // IPv6 no estilo [::1]:8080:80 — o encaminhamento de portas ainda é só IPv4.
@@ -86,7 +82,7 @@ pub fn parse_port_spec(spec: &str) -> Result<PortSpec, String> {
         host_ip,
         host_port,
         container_port,
-        protocol: "tcp".into(),
+        protocol: proto,
     })
 }
 
@@ -363,7 +359,7 @@ mod tests {
         let p = parse_port_spec("127.0.0.1:5353:53/tcp").unwrap();
         assert_eq!((p.host_ip.as_str(), p.host_port, p.container_port), ("127.0.0.1", 5353, 53));
         assert!(parse_port_spec("80").unwrap_err().contains("informe a porta do host"));
-        assert!(parse_port_spec("8080:80/udp").unwrap_err().contains("TCP"));
+        assert_eq!(parse_port_spec("53:53/udp").unwrap().protocol, "udp");
         assert!(parse_port_spec("0:80").is_err());
         assert!(parse_port_spec("70000:80").is_err());
         assert!(parse_port_spec("localhost:8080:80").is_err());

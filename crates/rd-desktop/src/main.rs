@@ -408,7 +408,7 @@ impl App {
                 continue;
             }
             shown += 1;
-            let running = text(c, "status") == "running";
+            let running = is_on(c);
             let busy = self.busy(id);
             theme::card(&p).show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -427,7 +427,9 @@ impl App {
                             if title.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 self.show_detail(id);
                             }
-                            let state = if running {
+                            let state = if text(c, "status") == "restarting" {
+                                "caiu, ligando de novo".to_string()
+                            } else if running {
                                 "rodando".to_string()
                             } else if failed {
                                 format!("parou com erro {}", c["exit_code"].as_i64().unwrap_or(1))
@@ -631,7 +633,7 @@ impl App {
         let p = self.palette;
         let Some(id) = self.detail.as_ref().map(|d| d.id.clone()) else { return };
         let Some(c) = self.list("containers").iter().find(|c| text(c, "id") == id).cloned() else { return };
-        let running = text(&c, "status") == "running";
+        let running = is_on(&c);
         ui.horizontal(|ui| {
             if theme::icon(ui, &p, ph::ARROW_LEFT, "Voltar").clicked() {
                 self.detail = None;
@@ -1001,6 +1003,11 @@ impl App {
         self.dialogs(ctx);
         self.notices(ctx);
     }
+}
+
+/// Ligado, ou caiu e está sendo ligado de novo: dá para parar.
+fn is_on(container: &Value) -> bool {
+    matches!(text(container, "status"), "running" | "restarting")
 }
 
 fn main() -> eframe::Result {
