@@ -5,6 +5,9 @@
 //! O `rd-core` cuida do formato OCI, do store de blobs e do cliente de
 //! registro; este crate traz o comportamento de "motor" por cima.
 
+// Fora do Linux não há contêineres, e parte do motor fica sem uso.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+
 pub mod build;
 pub mod container;
 pub mod engine;

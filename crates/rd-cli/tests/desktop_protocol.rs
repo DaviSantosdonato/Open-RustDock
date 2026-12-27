@@ -7,7 +7,7 @@ struct Store(PathBuf);
 impl Store {
     fn new() -> Self {
         let path =
-            std::env::temp_dir().join(format!("rustdock-desktop-test-{}", rand::random::<u64>()));
+            std::env::temp_dir().join(format!("rustdock-desktop-test-{}", rd_core::store::random_hex(8)));
         std::fs::create_dir(&path).unwrap();
         Self(path)
     }

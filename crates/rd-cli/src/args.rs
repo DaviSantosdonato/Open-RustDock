@@ -10,8 +10,8 @@ use rd_engine::PullPolicy;
 #[command(
     name = "rustdock",
     version,
-    about = "Open RustDock — contêineres Linux com motor próprio em Rust",
-    long_about = "Open RustDock — um motor de contêineres Linux próprio, escrito em Rust, sem Docker, containerd ou runc por baixo.\n\nO armazenamento fica em ~/.rustdock (ou em RUSTDOCK_HOME). O runtime de contêineres (namespaces, cgroups, rede bridge, portas) roda no Linux; no Windows o CLI cuida de imagens, registro e build, e avisa com clareza quando um comando precisa do runtime Linux (WSL2 ou uma máquina Linux)."
+    about = "Open RustDock: contêineres Linux com motor próprio em Rust",
+    long_about = "Open RustDock: contêineres Linux com motor próprio em Rust, sem Docker, containerd ou runc por baixo.\n\nOs dados ficam em ~/.rustdock, ou na pasta indicada em RUSTDOCK_HOME. Contêineres rodam no Linux. No Windows este programa cuida de imagens e registros, e o aplicativo Open RustDock roda os contêineres pelo WSL 2."
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -152,8 +152,8 @@ pub struct CommonRunArgs {
     /// Mantém a entrada padrão aberta (-i)
     #[arg(short = 'i', long = "interactive")]
     pub interactive: bool,
-    /// Publica uma porta TCP: [ip:]porta_do_host:porta_do_contêiner
-    #[arg(short = 'p', long = "publish", value_name = "[IP:]PORTA_HOST:PORTA")]
+    /// Publica uma porta: [ip:]porta_do_computador:porta_do_contêiner[/udp]
+    #[arg(short = 'p', long = "publish", value_name = "[IP:]PORTA:PORTA")]
     pub publish: Vec<String>,
     /// Monta um volume ou pasta: [origem:]destino[:ro]
     #[arg(short = 'v', long = "volume", value_name = "[ORIGEM:]DESTINO[:ro]")]
@@ -164,13 +164,13 @@ pub struct CommonRunArgs {
     /// Rede: bridge (padrão), host, none ou uma rede criada com `network create`
     #[arg(long, value_name = "REDE")]
     pub network: Option<String>,
-    /// Política de reinício: no (padrão), on-failure[:N] ou always
+    /// Quando religar sozinho: no (padrão), on-failure[:N], always ou unless-stopped
     #[arg(long, value_name = "POLÍTICA")]
     pub restart: Option<String>,
     /// Remove o contêiner quando ele parar
     #[arg(long = "rm")]
     pub auto_remove: bool,
-    /// Rótulo CHAVE=VALOR; pode repetir
+    /// Rótulo CHAVE[=VALOR]; pode repetir
     #[arg(short = 'l', long = "label", value_name = "CHAVE=VALOR")]
     pub label: Vec<String>,
     /// Limite de memória (ex.: 512m, 1g)
@@ -326,7 +326,7 @@ pub struct BuildArgs {
     /// Nome e tag da imagem (ex.: -t minha/app:1.0); pode repetir
     #[arg(short = 't', long = "tag", value_name = "NOME:TAG")]
     pub tags: Vec<String>,
-    /// Caminho do Dockerfile (padrão: <contexto>/Dockerfile)
+    /// Caminho do Dockerfile (padrão: <contexto>/Dockerfile; - lê da entrada)
     #[arg(short = 'f', long = "file", value_name = "ARQUIVO")]
     pub file: Option<PathBuf>,
     /// Argumento de build: NOME=VALOR (ou só NOME para herdar do ambiente); pode repetir
@@ -335,13 +335,13 @@ pub struct BuildArgs {
     /// Ignora o cache de build
     #[arg(long = "no-cache")]
     pub no_cache: bool,
-    /// Constrói só até este estágio
-    #[arg(long, value_name = "ESTÁGIO")]
+    /// Constrói só até esta etapa
+    #[arg(long, value_name = "ETAPA")]
     pub target: Option<String>,
     /// Sempre consulta o registro para as imagens base
     #[arg(long)]
     pub pull: bool,
-    /// Plataforma alvo (padrão: linux/amd64)
+    /// Plataforma da imagem (padrão: a deste computador)
     #[arg(long, value_name = "PLATAFORMA")]
     pub platform: Option<String>,
     /// Rótulo aplicado à imagem final (CHAVE=VALOR); pode repetir
@@ -357,7 +357,7 @@ pub struct PullArgs {
     /// Imagem (ex.: alpine:3.20, ghcr.io/dono/app:1.0)
     #[arg(value_name = "IMAGEM")]
     pub image: String,
-    /// Plataforma (padrão: linux/amd64)
+    /// Plataforma (padrão: a deste computador)
     #[arg(long, value_name = "PLATAFORMA")]
     pub platform: Option<String>,
 }
@@ -519,7 +519,7 @@ pub enum NetworkCmd {
 pub enum SystemCmd {
     /// Mostra o uso de disco de imagens, contêineres e volumes
     Df,
-    /// Remove contêineres parados, imagens sem uso, volumes e blobs órfãos
+    /// Remove contêineres parados, imagens sem uso, volumes e sobras
     Prune {
         /// Remove também imagens que nenhum contêiner usa (mesmo com tag)
         #[arg(short = 'a', long = "all")]

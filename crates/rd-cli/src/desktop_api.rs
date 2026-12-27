@@ -1,8 +1,8 @@
 //! Protocolo JSON local usado pelo aplicativo desktop. Não abre portas de rede.
-use anyhow::{anyhow, bail, Result};
+use anyhow::{bail, Result};
 use clap::Parser;
 use rd_core::registry::ProgressEvent;
-use rd_engine::{state_view, Engine, PullPolicy};
+use rd_engine::{state_view, Engine};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::{BufRead, Read, Write};
@@ -116,15 +116,14 @@ impl Progress {
 }
 
 fn snapshot(engine: &Engine) -> Result<Value> {
-    let err = |e: rd_core::Error| anyhow!(e.to_string());
-    let containers = engine.list_containers(true).map_err(err)?;
+    let containers = engine.list_containers(true)?;
     Ok(json!({
-        "info": engine.info().map_err(err)?,
+        "info": engine.info()?,
         "runtime_supported": rd_engine::runtime::is_supported(),
         "containers": containers.iter().map(state_view).collect::<Vec<_>>(),
-        "images": engine.list_images().map_err(err)?,
-        "volumes": engine.list_volumes().map_err(err)?,
-        "networks": engine.list_networks().map_err(err)?,
+        "images": engine.list_images()?,
+        "volumes": engine.list_volumes()?,
+        "networks": engine.list_networks()?,
     }))
 }
 
@@ -149,20 +148,18 @@ fn watch(engine: &Engine) -> Result<Value> {
 }
 
 fn execute(request: Request) -> Result<Value> {
-    let engine = Engine::open().map_err(|e| anyhow!(e.to_string()))?;
-    let err = |e: rd_core::Error| anyhow!(e.to_string());
+    let engine = Engine::open()?;
     Ok(match request {
         Request::Snapshot {} => snapshot(&engine)?,
         Request::Watch {} => return watch(&engine),
         Request::Pull { image } => {
             required(&image, "imagem")?;
-            engine.pull(&image, None, &mut Progress::default().sink()).map_err(err)?;
+            engine.pull(&image, None, &mut Progress::default().sink())?;
             json!({"message": format!("Imagem {image} baixada")})
         }
         Request::Run { image, name, ports, env, volumes, network, always_on, command } => {
-            rd_engine::runtime::ensure_supported().map_err(err)?;
             required(&image, "imagem")?;
-            // Valida tudo pelo mesmo caminho do terminal antes de baixar.
+            // O mesmo caminho do terminal, que confere tudo antes de baixar.
             let mut args = vec!["rustdock".to_string(), "create".into(), "--pull=missing".into()];
             for (flag, value) in [("name", &name), ("network", &network)] {
                 if !value.trim().is_empty() {
@@ -177,17 +174,11 @@ fn execute(request: Request) -> Result<Value> {
             }
             args.push("--".into());
             args.push(image.trim().to_string());
-            args.extend(crate::parse::split_words(&command).map_err(|e| anyhow!(e))?);
-            let cli = crate::args::Cli::try_parse_from(args).map_err(|e| anyhow!(e.to_string()))?;
+            args.extend(crate::parse::words(&command)?);
+            let cli = crate::args::Cli::try_parse_from(args)?;
             let crate::args::Cmd::Create(create) = cli.command else { bail!("pedido inválido") };
-            if !name.trim().is_empty() && engine.get_container(name.trim()).is_ok() {
-                bail!("já existe um contêiner chamado {}", name.trim());
-            }
-            engine
-                .ensure_image(image.trim(), None, PullPolicy::Missing, Some(&mut Progress::default().sink()))
-                .map_err(err)?;
-            let opts = crate::commands::prepare_create(&engine, &create.common)?;
-            let id = engine.create_container(opts).map_err(err)?.config.id;
+            let opts = crate::commands::create::prepare(&engine, &create.common, &mut Progress::default().sink())?;
+            let id = engine.create_container(opts)?.config.id;
             if let Err(e) = engine.start_container(&id) {
                 // Quem clicou em criar não quer um contêiner quebrado na lista.
                 let _ = engine.remove_container(&id, true, false);
@@ -197,22 +188,22 @@ fn execute(request: Request) -> Result<Value> {
         }
         Request::Start { id } => {
             required(&id, "contêiner")?;
-            engine.start_container(&id).map_err(err)?;
+            engine.start_container(&id)?;
             json!({"message": "Contêiner iniciado"})
         }
         Request::Stop { id } => {
             required(&id, "contêiner")?;
-            engine.stop_container(&id, None).map_err(err)?;
+            engine.stop_container(&id, None)?;
             json!({"message": "Contêiner parado"})
         }
         Request::Restart { id } => {
             required(&id, "contêiner")?;
-            engine.restart_container(&id, None).map_err(err)?;
+            engine.restart_container(&id, None)?;
             json!({"message": "Contêiner reiniciado"})
         }
         Request::Remove { id } => {
             required(&id, "contêiner")?;
-            engine.remove_container(&id, true, false).map_err(err)?;
+            engine.remove_container(&id, true, false)?;
             json!({"message": "Contêiner removido"})
         }
         Request::Logs { id } => {
@@ -221,37 +212,36 @@ fn execute(request: Request) -> Result<Value> {
             engine
                 .container_logs(&id, Some(300), false, &mut |line| {
                     lines.push(line.to_string())
-                })
-                .map_err(err)?;
+                })?;
             json!({"text": lines.join("\n")})
         }
         Request::Inspect { id } => {
             required(&id, "contêiner")?;
-            json!(engine.get_container(&id).map_err(err)?)
+            json!(engine.get_container(&id)?)
         }
         Request::RemoveImage { image } => {
             required(&image, "imagem")?;
-            engine.remove_image(&image, false).map_err(err)?;
+            engine.remove_image(&image, false)?;
             json!({"message": "Imagem removida"})
         }
         Request::CreateVolume { name } => {
             required(&name, "nome")?;
-            engine.ensure_volume(Some(&name), false).map_err(err)?;
+            engine.ensure_volume(Some(&name), false)?;
             json!({"message": "Volume criado"})
         }
         Request::RemoveVolume { name } => {
             required(&name, "nome")?;
-            engine.remove_volume(&name, false).map_err(err)?;
+            engine.remove_volume(&name, false)?;
             json!({"message": "Volume removido"})
         }
         Request::CreateNetwork { name } => {
             required(&name, "nome")?;
-            engine.create_network(&name, None).map_err(err)?;
+            engine.create_network(&name, None)?;
             json!({"message": "Rede criada"})
         }
         Request::RemoveNetwork { name } => {
             required(&name, "nome")?;
-            engine.remove_network(&name).map_err(err)?;
+            engine.remove_network(&name)?;
             json!({"message": "Rede removida"})
         }
     })
@@ -271,7 +261,7 @@ pub fn run() -> Result<i32> {
     let (response, code) = match result {
         Ok(data) => (json!({"version": VERSION, "ok": true, "data": data}), 0),
         Err(e) => (
-            json!({"version": VERSION, "ok": false, "error": e.to_string()}),
+            json!({"version": VERSION, "ok": false, "error": crate::output::explain(&e)}),
             1,
         ),
     };

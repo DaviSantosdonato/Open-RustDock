@@ -3,8 +3,8 @@ C=casa-nomes; export RUSTDOCK_HOME=/var/tmp/ow-dock/$C; R=/var/tmp/ow-dock/src/t
 rm -rf $C; falhas=0
 quero(){ if [ "$2" = "$3" ]; then echo "ok    $1 (${SECONDS}s)"; else falhas=$((falhas+1)); echo "FALHA $1: veio [$2], queria [$3]"; fi; }
 tem(){ case "$2" in *"$3"*) echo "ok    $1 (${SECONDS}s)";; *) falhas=$((falhas+1)); echo "FALHA $1: [$2] não tem [$3]";; esac; }
-tem "baixa" "$($R pull nginx:alpine-slim 2>&1)" "baixada(s) agora, 0 já"
-tem "baixa de novo" "$($R pull nginx:alpine-slim 2>&1)" "0 baixada(s) agora"
+tem "baixa" "$($R pull nginx:alpine-slim 2>&1)" "baixadas agora, 0 já"
+tem "baixa de novo" "$($R pull nginx:alpine-slim 2>&1)" "0 baixadas agora"
 D=$($R inspect nginx:alpine-slim | grep -o '"ManifestDigest": *"[^"]*' | grep -o 'sha256:.*'); I=$(ls $C/rootfs | head -1)
 quero "donos" "$(stat -c %u $C/rootfs/$I/var/cache/nginx/client_temp 2>/dev/null || stat -c %U:%G $C/rootfs/$I/etc/shadow)" "$(stat -c %U:%G $C/rootfs/$I/etc/shadow)"
 quero "datas" "$(find $C/rootfs/$I/bin -newermt '-1 hour' | wc -l)" 0

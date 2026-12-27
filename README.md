@@ -65,7 +65,7 @@ cargo check --workspace --locked
 
 Os crates `rd-core`, `rd-engine`, `rd-cli` e `rd-desktop` contêm respectivamente o armazenamento e os registros, o motor, a CLI e a janela nativa. O desktop conversa com a CLI por um protocolo JSON local via entrada e saída padrão, sem servidor HTTP.
 
-Testes de execução real de contêineres exigem Linux com os recursos e permissões necessários. Testes unitários no Windows cobrem as partes portáveis.
+Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `construtor.sh`, `motor-dificil.sh`, `seg.sh` e os demais. Rode um de cada vez, porque eles usam as mesmas pastas. Testes unitários no Windows cobrem as partes portáveis.
 
 ## Telas
 
