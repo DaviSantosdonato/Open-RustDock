@@ -20,7 +20,7 @@ mod terminal;
 mod view;
 
 pub use exec::{enter, exec_main};
-pub use cgroup::{freeze, set_limits};
+pub use cgroup::{clear, freeze, set_limits};
 pub use host_net::{plug_live, remove_bridge, unplug_live};
 pub use hub::{attach, wait_attach};
 pub use init::{init_main, run_step};

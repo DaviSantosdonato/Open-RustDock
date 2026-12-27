@@ -1,7 +1,10 @@
 #![cfg_attr(all(windows, not(feature = "roteiro")), windows_subsystem = "windows")]
 
 mod backend;
+#[cfg(windows)]
+mod docker;
 mod engine;
+mod install;
 #[cfg(feature = "roteiro")]
 mod script;
 mod theme;
@@ -86,6 +89,8 @@ enum Message {
     Done(u64, Result<Value, String>),
     Logs(String, Result<Value, String>),
     Inspect(String, Result<Value, String>),
+    /// A versão nova já está no lugar desta.
+    Updated(Result<Option<String>, String>, bool),
 }
 
 struct App {
@@ -106,6 +111,13 @@ struct App {
     jobs: Vec<Job>,
     next_job: u64,
     toast: Option<(String, bool, Instant)>,
+    /// A versão que abre da próxima vez.
+    updated: Option<String>,
+    updating: bool,
+    asked: Option<Instant>,
+    /// Abrir junto com o Windows.
+    #[cfg(windows)]
+    at_login: bool,
     tx: Sender<Message>,
     rx: Receiver<Message>,
     #[cfg(feature = "roteiro")]
@@ -202,6 +214,11 @@ impl App {
             jobs: Vec::new(),
             next_job: 0,
             toast: None,
+            updated: None,
+            updating: false,
+            asked: None,
+            #[cfg(windows)]
+            at_login: install::starts_with_windows(),
             tx,
             rx,
             #[cfg(feature = "roteiro")]
@@ -219,6 +236,10 @@ impl App {
         let (round, connection, tx, ctx) = (self.round, self.connection.clone(), self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             let ready = if connection.wsl { Ok(()) } else { engine::prepare() };
+            #[cfg(windows)]
+            if ready.is_ok() && !connection.wsl {
+                docker::start();
+            }
             let result = ready.and_then(|()| {
                 let (tx, ctx) = (tx.clone(), ctx.clone());
                 backend::watch(&connection, move |state| {
@@ -323,6 +344,20 @@ impl App {
                         }
                     }
                 }
+                Message::Updated(result, manual) => {
+                    self.updating = false;
+                    match result {
+                        Ok(Some(version)) => {
+                            if manual {
+                                self.say(format!("Versão {version} pronta. Reinicie para usar"), false);
+                            }
+                            self.updated = Some(version);
+                        }
+                        Ok(None) if manual => self.say("Você já está na versão mais recente", false),
+                        Err(e) if manual => self.say(e, true),
+                        _ => {}
+                    }
+                }
                 Message::Inspect(id, result) => {
                     if let Some(d) = self.detail.as_mut().filter(|d| d.id == id) {
                         d.full = Some(match result {
@@ -391,7 +426,45 @@ impl App {
             if theme::nav(ui, &p, ph::GEAR_SIX, "Ajustes", 0, self.page == Page::Settings).clicked() {
                 self.go(Page::Settings);
             }
+            if let Some(version) = &self.updated {
+                let text = format!("Versão {version} pronta");
+                if theme::nav(ui, &p, ph::ARROW_CLOCKWISE, "Reiniciar e atualizar", 0, false).on_hover_text(text).clicked() {
+                    self.restart(ui.ctx());
+                }
+            }
         });
+    }
+
+    /// Procura e já põe no lugar, sem interromper: vale na próxima abertura.
+    fn look_for_update(&mut self, ctx: &egui::Context, manual: bool) {
+        if self.updating || self.updated.is_some() {
+            return;
+        }
+        (self.updating, self.asked) = (true, Some(Instant::now()));
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let result = update().map_err(|e| format!("Não deu para atualizar: {e:#}"));
+            let _ = tx.send(Message::Updated(result, manual));
+            ctx.request_repaint();
+        });
+    }
+
+    fn update_now_and_then(&mut self, ctx: &egui::Context) {
+        const EVERY: Duration = Duration::from_secs(60 * 60);
+        if install::is_homemade() || self.updated.is_some() {
+            return;
+        }
+        if self.asked.is_none_or(|t| t.elapsed() >= EVERY) {
+            self.look_for_update(ctx, false);
+        }
+        ctx.request_repaint_after(EVERY);
+    }
+
+    fn restart(&mut self, ctx: &egui::Context) {
+        match install::me().ok_or_else(|| "Não deu para achar o programa".to_string()).and_then(|me| std::process::Command::new(me).spawn().map_err(|e| e.to_string())) {
+            Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(e) => self.say(format!("Feche e abra de novo para atualizar. {e}"), true),
+        }
     }
 
     fn go(&mut self, page: Page) {
@@ -844,6 +917,47 @@ impl App {
                 }
             });
         });
+        #[cfg(windows)]
+        if !self.connection.wsl {
+            theme::card(&p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(theme::strong("Programas do Docker", 15.0));
+                ui.label(theme::muted(&p, "O docker, o docker compose e outros programas podem usar este motor. Ponha este endereço na variável DOCKER_HOST:"));
+                ui.horizontal(|ui| {
+                    ui.add(egui::Label::new(RichText::new(docker::ADDRESS).monospace()).selectable(true));
+                    if theme::icon(ui, &p, ph::COPY, "Copiar").clicked() {
+                        ui.ctx().copy_text(docker::ADDRESS.into());
+                        self.say("Endereço copiado", false);
+                    }
+                });
+                if ui.checkbox(&mut self.at_login, "Ligar o motor junto com o Windows").on_hover_text("Religa os contêineres com reinício automático, sem abrir a janela").changed() {
+                    if let Err(e) = install::start_with_windows(self.at_login) {
+                        self.at_login = !self.at_login;
+                        self.say(e, true);
+                    }
+                }
+            });
+        }
+        theme::card(&p).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(theme::strong("Atualizações", 15.0));
+                    ui.label(theme::muted(&p, match &self.updated {
+                        Some(version) => format!("A versão {version} está pronta e abre da próxima vez."),
+                        None => "O aplicativo procura versões novas e se atualiza sozinho.".into(),
+                    }));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if self.updated.is_some() {
+                        if theme::primary(ui, ph::ARROW_CLOCKWISE, "Reiniciar").clicked() {
+                            self.restart(ctx);
+                        }
+                    } else if theme::secondary(ui, &p, ph::ARROW_CLOCKWISE, if self.updating { "Procurando" } else { "Procurar agora" }).clicked() {
+                        self.look_for_update(ctx, true);
+                    }
+                });
+            });
+        });
         ui.label(theme::note(&p, format!("Open RustDock {}  ·  Open World", env!("CARGO_PKG_VERSION"))));
     }
 
@@ -1084,6 +1198,7 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.receive(ctx);
+        self.update_now_and_then(ctx);
         self.draw(ctx);
         #[cfg(feature = "roteiro")]
         ctx.request_repaint_after(Duration::from_millis(50));
@@ -1127,7 +1242,47 @@ fn is_on(container: &Value) -> bool {
     matches!(text(container, "status"), "running" | "restarting")
 }
 
+/// Baixa e troca, se houver versão nova.
+fn update() -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
+    if install::is_homemade() {
+        return Err("esta cópia foi compilada em casa".into());
+    }
+    let new = rd_update::check()?;
+    if !new.newer {
+        return Ok(None);
+    }
+    let me = install::me().ok_or("não achei o programa")?;
+    if cfg!(windows) {
+        new.install("open-rustdock-windows-x64.exe", &me)?;
+    } else {
+        new.install_pack("open-rustdock-linux-x64.tar.gz", &me, install::PROGRAMS)?;
+    }
+    install::note_version(&new.version);
+    Ok(Some(new.version))
+}
+
 fn main() -> eframe::Result {
+    install::me();
+    #[cfg(windows)]
+    match std::env::args().nth(1).as_deref() {
+        Some("--desinstalar") => std::process::exit(install::uninstall(std::env::args().any(|a| a == "--quieto"))),
+        Some(install::BACKGROUND) => {
+            if engine::prepare().is_ok() {
+                docker::start();
+                loop {
+                    std::thread::park();
+                }
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
+    if install::first_run() {
+        return Ok(());
+    }
+    if let Some(me) = install::me().filter(|_| !install::is_homemade()) {
+        rd_update::clean(&me);
+    }
     let icon = image::load_from_memory(include_bytes!("../../../brand/logo.png")).ok().map(|img| {
         let rgba = img.resize_exact(64, 64, image::imageops::FilterType::Lanczos3).to_rgba8();
         egui::IconData { rgba: rgba.into_raw(), width: 64, height: 64 }

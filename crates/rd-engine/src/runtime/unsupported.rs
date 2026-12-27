@@ -18,6 +18,7 @@ pub fn is_root() -> bool {
 pub fn overlay_works(_: &std::path::Path) -> bool {
     false
 }
+pub fn clear(_: &str) {}
 pub fn remove_bridge(_: &str) {}
 pub fn signal(_: i32, _: i32) -> Result<()> {
     refuse()

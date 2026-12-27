@@ -15,7 +15,7 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 
 - [x] No Windows, o aplicativo liga o motor sozinho (WSL 2), sem compilar nada.
 - [x] Tela nova no padrão Open Build: lista que se atualiza, progresso do download, registros ao vivo.
-- [ ] Instala no menu Iniciar e se atualiza pelo GitLab e pelo GitHub.
+- [x] Instala no menu Iniciar e se atualiza pelo GitLab e pelo GitHub.
 
 ## Etapa 2: igual ao Docker no dia a dia
 
@@ -26,13 +26,13 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 - [x] Teste de saúde (`HEALTHCHECK`), da imagem ou do Compose.
 - [x] Dispositivos (`--device`).
 - [ ] IPv6 e GPU.
-- [x] Contêineres com reinício automático voltam quando o computador liga (no Linux, com `rustdock service install`).
+- [x] Contêineres com reinício automático voltam quando o computador liga (no Linux, com `rustdock service install`; no Windows, pelos Ajustes).
 - [x] Camadas com overlayfs: o contêiner guarda só o que mudou, sem copiar a imagem.
 - [x] Filtro de chamadas do sistema (seccomp) e opções `--cap-add`, `--cap-drop`, `--privileged` e `--read-only`.
 
 ## Etapa 3: conversa com o mundo Docker
 
-- [x] API compatível com a do Docker, testada com o `docker` e o `docker compose` oficiais.
+- [x] API compatível com a do Docker, testada com o `docker` e o `docker compose` oficiais, no Linux e no Windows.
 - [ ] BuildKit pela API, para o `docker build` novo e o `buildx`.
 - [ ] API testada com VS Code (Dev Containers), Testcontainers e ferramentas de CI.
 - [ ] Construir para várias arquiteturas, segredos e SSH no build, `ADD` de repositório git e de `.tar.xz`.

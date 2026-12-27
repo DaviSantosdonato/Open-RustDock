@@ -14,7 +14,9 @@ use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use rd_core::Error;
@@ -32,6 +34,8 @@ pub const API_MIN: &str = "1.24";
 pub struct Api {
     pub engine: Engine,
     pub execs: Mutex<HashMap<String, Arc<exec::Exec>>>,
+    /// Conexões abertas agora.
+    open: AtomicUsize,
 }
 
 pub fn default_socket() -> PathBuf {
@@ -42,13 +46,13 @@ pub fn default_socket() -> PathBuf {
     }
 }
 
-pub fn serve(socket: Option<PathBuf>, restore: bool) -> Result<i32> {
+pub fn serve(socket: Option<PathBuf>, restore: bool, while_stdin: bool) -> Result<i32> {
     rd_engine::runtime::ensure_supported()?;
     let socket = socket.unwrap_or_else(default_socket);
     if UnixStream::connect(&socket).is_ok() {
         bail!("já há alguém atendendo em {}", socket.display());
     }
-    let api = Arc::new(Api { engine: Engine::open()?, execs: Mutex::default() });
+    let api = Arc::new(Api { engine: Engine::open()?, execs: Mutex::default(), open: AtomicUsize::new(0) });
     let _ = std::fs::remove_file(&socket);
     // Quem fala com o motor manda no computador: o socket nasce fechado.
     let before = unsafe { libc::umask(0o177) };
@@ -68,9 +72,25 @@ pub fn serve(socket: Option<PathBuf>, restore: bool) -> Result<i32> {
             }
         });
     }
+    if while_stdin {
+        std::thread::spawn(|| {
+            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+            std::process::exit(0);
+        });
+        let api = api.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(2));
+            // Quem nos abriu abre o motor novo no lugar.
+            let replaced = std::fs::read_link("/proc/self/exe").is_ok_and(|p| p.to_string_lossy().ends_with(" (deleted)"));
+            if replaced && api.open.load(Ordering::SeqCst) == 0 {
+                std::process::exit(0);
+            }
+        });
+    }
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         let api = api.clone();
+        api.open.fetch_add(1, Ordering::SeqCst);
         std::thread::spawn(move || {
             if let Ok(mut conn) = Conn::new(stream) {
                 while let Ok(Some(request)) = conn.next_request() {
@@ -79,6 +99,7 @@ pub fn serve(socket: Option<PathBuf>, restore: bool) -> Result<i32> {
                     }
                 }
             }
+            api.open.fetch_sub(1, Ordering::SeqCst);
         });
     }
     Ok(0)
@@ -88,7 +109,22 @@ pub fn serve(socket: Option<PathBuf>, restore: bool) -> Result<i32> {
 /// abrir um processo, como o aplicativo do Windows.
 pub fn dial(socket: Option<PathBuf>) -> Result<i32> {
     let socket = socket.unwrap_or_else(default_socket);
-    let stream = UnixStream::connect(&socket).with_context(|| format!("falar com o motor em {}", socket.display()))?;
+    // O motor pode estar acabando de ligar.
+    let mut stream = UnixStream::connect(&socket);
+    for _ in 0..100 {
+        if stream.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        stream = UnixStream::connect(&socket);
+    }
+    let stream = stream.with_context(|| format!("falar com o motor em {}", socket.display()))?;
+    // Quem nos abriu foi embora: sem isto, um `events` ficaria para sempre.
+    std::thread::spawn(|| {
+        let mut fd = libc::pollfd { fd: 1, events: 0, revents: 0 };
+        unsafe { libc::poll(&mut fd, 1, -1) };
+        std::process::exit(0);
+    });
     let (mut from, mut to) = (stream.try_clone()?, stream);
     std::thread::spawn(move || {
         let _ = std::io::copy(&mut std::io::stdin().lock(), &mut to);

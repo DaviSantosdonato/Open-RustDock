@@ -2415,6 +2415,7 @@ dependencies = [
  "libc",
  "rd-core",
  "rd-engine",
+ "rd-update",
  "reqwest",
  "rpassword",
  "serde",
@@ -2450,10 +2451,12 @@ dependencies = [
  "eframe",
  "egui-phosphor",
  "image",
+ "rd-update",
  "rfd",
  "serde",
  "serde_json",
  "tar",
+ "windows-sys 0.61.2",
  "winresource",
 ]
 
@@ -2472,6 +2475,19 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "sha2",
+ "tar",
+]
+
+[[package]]
+name = "rd-update"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "flate2",
+ "hex",
+ "reqwest",
+ "serde",
  "sha2",
  "tar",
 ]

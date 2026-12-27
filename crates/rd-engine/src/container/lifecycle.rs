@@ -194,6 +194,7 @@ impl Engine {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             other => other.map_err(|e| Error::io(&home, e))?,
         }
+        runtime::clear(&rec.config.id);
         self.container_event(rec, "destroy", &[]);
         if volumes {
             for m in rec.config.mounts.iter().filter(|m| m.kind == "volume") {

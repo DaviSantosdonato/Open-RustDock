@@ -53,7 +53,18 @@ Campos que ainda não funcionam, como `gpus`, `logging` e `mac_address`, geram u
 
 ## Usar programas do Docker
 
-O `rustdock serve` fala a mesma língua do Docker (a Docker Engine API). No Linux, deixe ligado junto com o computador:
+O motor fala a mesma língua do Docker (a Docker Engine API).
+
+**No Windows**, basta o aplicativo estar aberto. Copie o endereço em **Ajustes** e ponha na variável `DOCKER_HOST`:
+
+```powershell
+$env:DOCKER_HOST = "npipe:////./pipe/rustdock"
+docker ps
+```
+
+Em **Ajustes** também dá para ligar o motor junto com o Windows, sem abrir a janela.
+
+**No Linux**, deixe o serviço ligado junto com o computador:
 
 ```sh
 sudo rustdock service install
@@ -61,9 +72,9 @@ export DOCKER_HOST=unix:///run/rustdock.sock
 docker ps
 ```
 
-O serviço também religa, quando o computador liga, os contêineres com `--restart always`, `unless-stopped` ou `on-failure`. Parar ou tirar o serviço (`rustdock service remove`) não para os contêineres.
+Ao ligar com o computador, o motor religa os contêineres com `--restart always`, `unless-stopped` ou `on-failure`. No Linux, tirar o serviço (`rustdock service remove`) não para os contêineres.
 
-Só o root pode usar esse endereço, e nenhuma porta é aberta na rede. O BuildKit, o construtor novo do Docker, ainda não funciona por aqui: use `DOCKER_BUILDKIT=0 docker build`, ou o `rustdock build`. Swarm, GPU, IP fixo e redes internas também não.
+Só você, no Windows, ou o root, no Linux, pode usar esse endereço, e nenhuma porta é aberta na rede. O BuildKit, o construtor novo do Docker, ainda não funciona por aqui: use `DOCKER_BUILDKIT=0 docker build`, ou o `rustdock build`. Swarm, GPU, IP fixo e redes internas também não.
 
 ## No terminal
 
@@ -99,14 +110,14 @@ Criar um contêiner:
 | **Windows 10 e 11** (64 bits) | [**Baixar**](https://gitlab.com/openworld-lab-group/Open-RustDock/-/releases/permalink/latest/downloads/open-rustdock-windows-x64.exe) |
 | **Linux** (64 bits) | [**Baixar**](https://gitlab.com/openworld-lab-group/Open-RustDock/-/releases/permalink/latest/downloads/open-rustdock-linux-x64.tar.gz) |
 
-- **Windows:** baixe e abra. Se faltar o WSL 2, o aplicativo oferece a instalação. Na primeira vez ele cria o `open-rustdock`, um Linux só do motor, e não altera os seus outros Linux. Os contêineres continuam rodando quando o aplicativo é fechado. O arquivo ainda não tem assinatura digital: se o Windows avisar, clique em **Mais informações** e **Executar assim mesmo**.
-- **Linux:** extraia e abra o `rustdock-desktop`. O `rustdock`, na mesma pasta, é o motor e o comando do terminal. Redes e portas publicadas precisam de root. Se o motor estiver em outro lugar, informe o caminho em **Ajustes**.
+- **Windows:** baixe e abra. Ele se instala sozinho, sem pedir administrador, e aparece no menu Iniciar. Se faltar o WSL 2, o aplicativo oferece a instalação. Na primeira vez ele cria o `open-rustdock`, um Linux só do motor, e não altera os seus outros Linux. Os contêineres continuam rodando quando o aplicativo é fechado. O arquivo ainda não tem assinatura digital: se o Windows avisar, clique em **Mais informações** e **Executar assim mesmo**.
+- **Linux:** extraia e abra o `rustdock-desktop`. Ele se copia para `~/.local/share/open-rustdock` e entra no menu de aplicativos. O `rustdock`, na mesma pasta, é o motor e o comando do terminal. Redes e portas publicadas precisam de root. Se o motor estiver em outro lugar, informe o caminho em **Ajustes**.
 
 Para conferir o arquivo baixado, compare com o [SHA256SUMS.txt](https://gitlab.com/openworld-lab-group/Open-RustDock/-/releases/permalink/latest/downloads/SHA256SUMS.txt).
 
-O aplicativo ainda não se atualiza sozinho: para trocar de versão, baixe de novo. No terminal, `rustdock update` baixa a versão nova do motor e confere o SHA-256.
+O aplicativo procura versões novas ao abrir e a cada hora, confere o SHA-256 e se atualiza sozinho: a versão nova abre da próxima vez. Para usar sem instalar, abra com `--portatil`. No terminal, `rustdock update` baixa a versão nova do motor e confere o SHA-256.
 
-No Windows, os dados ficam em `%USERPROFILE%\.rustdock\motor`. Para apagar tudo, inclusive contêineres, imagens e volumes, use `wsl --unregister open-rustdock`. Quem prefere cuidar do motor em outro Linux do WSL pode apontar para ele em **Ajustes**.
+No Windows, os dados ficam em `%USERPROFILE%\.rustdock\motor`. Para desinstalar, use **Aplicativos instalados** do Windows, que pergunta se você quer guardar os dados. Para apagar tudo à mão, inclusive contêineres, imagens e volumes, use `wsl --unregister open-rustdock`. Quem prefere cuidar do motor em outro Linux do WSL pode apontar para ele em **Ajustes**.
 
 ## Compilar
 
@@ -131,12 +142,13 @@ Para o aplicativo do Windows levar o motor dentro:
 | --- | --- |
 | `rd-core` | armazenamento, camadas e registros de imagens |
 | `rd-engine` | o motor: contêineres, redes, volumes e construção de imagens |
-| `rd-cli` | o comando `rustdock` e o Compose |
+| `rd-cli` | o comando `rustdock`, o Compose e a API do Docker |
+| `rd-update` | achar, conferir e instalar a versão publicada |
 | `rd-desktop` | o aplicativo, feito com [egui](https://github.com/emilk/egui) |
 
-O aplicativo conversa com o motor pela entrada e saída do programa, sem abrir portas. O `rustdock serve`, para programas do Docker, atende em um arquivo do computador (socket), também sem portas.
+O aplicativo conversa com o motor pela entrada e saída do programa, sem abrir portas. Os programas do Docker são atendidos por um socket no Linux e por um pipe no Windows, também sem portas.
 
-`cargo test --workspace --locked` roda os testes de código. Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `construtor.sh`, `compose.sh`, os `docker-*.sh`, `boot.sh`, `motor-dificil.sh`, `seg.sh` e os demais. Os `motor-*`, `net` e `seg*` usam a mesma pasta e rodam um de cada vez; os outros podem ir juntos, e no Windows o `bash testes/varios.sh docker-comandos docker-rede` faz isso. O `docker-api.sh` usa o cliente oficial do Docker, que precisa estar em `/var/tmp/ow-dock/docker-cli` (`docker` e `plugins/docker-compose`). O `compose.sh` cria uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apaga.
+`cargo test --workspace --locked` roda os testes de código. Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `construtor.sh`, `compose.sh`, os `docker-*.sh`, `boot.sh`, `motor-dificil.sh`, `seg.sh` e os demais. Os `motor-*`, `net` e `seg*` usam a mesma pasta e rodam um de cada vez; o `docker-rede` roda sozinho, porque testes juntos podem repetir endereços; os outros podem ir juntos, e no Windows o `bash testes/varios.sh docker-comandos comandos` faz isso. O `windows.sh` roda no Git Bash, com o aplicativo aberto e o `docker.exe` oficial. O `docker-api.sh` usa o cliente oficial do Docker, que precisa estar em `/var/tmp/ow-dock/docker-cli` (`docker` e `plugins/docker-compose`). O `compose.sh` cria uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apaga.
 
 ## Documentação
 

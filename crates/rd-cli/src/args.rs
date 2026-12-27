@@ -132,6 +132,9 @@ pub enum Cmd {
         /// Não religa nada
         #[arg(long = "no-restart")]
         no_restart: bool,
+        /// Sai quando a entrada fechar ou o motor for atualizado
+        #[arg(long = "while-stdin", hide = true)]
+        while_stdin: bool,
     },
     /// Deixa o motor ligado junto com o Linux
     Service {

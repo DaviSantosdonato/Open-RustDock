@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/rd-core", "crates/rd-engine", "crates/rd-cli", "crates/rd-desktop"]
+members = ["crates/rd-core", "crates/rd-engine", "crates/rd-update", "crates/rd-cli", "crates/rd-desktop"]
 
 [workspace.package]
 version = "0.1.0"

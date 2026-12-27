@@ -15,6 +15,15 @@ const MKNOD: u32 = 27;
 
 pub struct Cgroup(PathBuf);
 
+/// Tira o que sobrou de um contêiner cujo cuidador morreu à força, inclusive
+/// programas dele que ainda estejam rodando.
+pub fn clear(id: &str) {
+    let group = Cgroup(Path::new(BASE).join("rustdock").join(id));
+    if group.0.is_dir() {
+        group.empty();
+    }
+}
+
 impl Cgroup {
     /// Cria o grupo e aplica os limites. O que não der vira aviso: o
     /// contêiner roda, mas a pessoa fica sabendo que o limite não vale.

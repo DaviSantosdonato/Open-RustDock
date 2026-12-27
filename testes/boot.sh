@@ -1,6 +1,6 @@
 # Religar quando o computador liga. O desligamento é imitado: matamos quem cuida de cada contêiner e tiramos a marca desta partida (precisa de testes/imagens-registro.sh antes)
 C=casa-boot; export RUSTDOCK_HOME=/var/tmp/ow-dock/$C; R=/var/tmp/ow-dock/src/target/debug/rustdock; cd /var/tmp/ow-dock || exit 1
-rm -rf $C cx-boot; cp -a semente $C; mkdir cx-boot; falhas=0; N="--network none"
+rm -rf $C cx-boot; cp -a semente $C; mkdir cx-boot; falhas=0; ANTES=$(find /sys/fs/cgroup/rustdock -mindepth 1 -type d 2>/dev/null | wc -l); N="--network none"
 MARCA=/run/rustdock-$(printf %s "$RUSTDOCK_HOME" | sha256sum | cut -c1-12).boot; rm -f $MARCA
 quero(){ if [ "$2" = "$3" ]; then echo "ok    $1 (${SECONDS}s)"; else falhas=$((falhas+1)); echo "FALHA $1: veio [$2], queria [$3]"; fi; }
 ligados(){ $R ps --format '{{.Names}}' | sort | xargs; }
@@ -18,4 +18,4 @@ liga; quero "voltaram os certos" "$(ligados)" "falha junto menos sempre sempre-p
 quero "o --rm sumiu" "$($R ps -aq -f name=^some\$ | wc -l)" 0; quero "o servidor contou" "$(grep -c '^religado: ' cx-boot/log)" 5
 $R stop -t 0 sempre >/dev/null; kill $SRV; wait $SRV 2>/dev/null; quero "sem o serviço, continuam" "$(ligados)" "falha junto menos sempre-parado"
 liga 0.7; quero "na mesma partida não religa" "$(ligados)" "falha junto menos sempre-parado"
-kill $SRV; wait $SRV 2>/dev/null; for i in $($R ps -aq); do $R rm -f $i >/dev/null; done; rm -rf $C cx-boot $MARCA; echo "FALHAS: $falhas"
+kill $SRV; wait $SRV 2>/dev/null; for i in $($R ps -aq); do $R rm -f $i >/dev/null; done; quero "nada sobra" "$(find /sys/fs/cgroup/rustdock -mindepth 1 -type d | wc -l)" "$ANTES"; rm -rf $C cx-boot $MARCA; echo "FALHAS: $falhas"

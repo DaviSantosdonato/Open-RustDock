@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 rd-core = { path = "../rd-core" }
 rd-engine = { path = "../rd-engine" }
+rd-update = { path = "../rd-update" }
 anyhow.workspace = true
 clap.workspace = true
 indicatif.workspace = true

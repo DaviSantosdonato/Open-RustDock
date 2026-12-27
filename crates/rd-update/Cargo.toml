@@ -1,0 +1,17 @@
+[package]
+name = "rd-update"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Acha, confere e instala a versão publicada do Open RustDock"
+
+[dependencies]
+anyhow.workspace = true
+flate2.workspace = true
+hex.workspace = true
+reqwest.workspace = true
+serde = { workspace = true }
+sha2.workspace = true
+tar.workspace = true

@@ -55,6 +55,7 @@ pub fn run(command: ServiceCmd) -> Result<i32> {
         ServiceCmd::Remove if !exists => println!("o serviço não está instalado"),
         ServiceCmd::Remove => {
             systemctl(&["disable", "--now", "rustdock.service"])?;
+            let _ = std::fs::remove_file("/run/rustdock.sock");
             std::fs::remove_file(UNIT).with_context(|| format!("apagar {UNIT}"))?;
             systemctl(&["daemon-reload"])?;
             println!("o motor não liga mais sozinho; os contêineres que estão rodando continuam");
