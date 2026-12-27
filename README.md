@@ -97,11 +97,7 @@ O aplicativo é nativo, sem servidor HTTP, e segue o visual do Open World: escur
 
 ## Baixar
 
-Releases são publicadas no GitHub em [`OpenWorld-lab/Open-RustDock/releases`](https://github.com/OpenWorld-lab/Open-RustDock/releases). Cada release anexa:
-
-- `rustdock.exe` / `rustdock-linux-x86_64` — CLI
-- `rustdock-desktop.exe` / `rustdock-desktop-linux-x86_64` — aplicativo desktop
-- `build.json` — SHA-256 de cada binário para conferência antes de instalar
+Ainda não há uma versão pronta para baixar. Por enquanto, compile como explicado acima.
 
 ## Qualidade e licença
 
