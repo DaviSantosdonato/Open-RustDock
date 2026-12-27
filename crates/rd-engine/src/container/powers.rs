@@ -65,6 +65,25 @@ impl Extra {
         Ok(out)
     }
 
+    /// O jeito de guardar os registros. Devolve o que não funciona aqui.
+    pub fn set_logging(&mut self, driver: &str, options: &std::collections::BTreeMap<String, String>) -> Result<Vec<String>> {
+        let mut ignored = Vec::new();
+        if !matches!(driver, "" | "json-file" | "local") {
+            ignored.push(format!("registro em {driver} ainda não funciona; eles ficam em arquivo, como no json-file"));
+            return Ok(ignored);
+        }
+        for (name, value) in options {
+            let wrong = || Error::other(format!("{name}: '{value}' não serve"));
+            match name.as_str() {
+                "max-size" if value == "-1" => {}
+                "max-size" => self.log_size = Some(crate::util::parse_bytes(value).ok().filter(|n| *n > 0).ok_or_else(wrong)?),
+                "max-file" => self.log_files = Some(value.parse().ok().filter(|n| (1..=1000).contains(n)).ok_or_else(wrong)?),
+                _ => ignored.push(format!("a opção de registro {name} ainda não funciona e foi ignorada")),
+            }
+        }
+        Ok(ignored)
+    }
+
     /// Tudo o que dá para conferir antes de criar.
     pub fn check(&self, host_network: bool) -> Result<()> {
         self.caps()?;

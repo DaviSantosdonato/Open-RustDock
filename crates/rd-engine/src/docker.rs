@@ -8,7 +8,7 @@ use rd_core::store::ImageSummary;
 use rd_core::Digest;
 use serde_json::{json, Map, Value};
 
-use crate::container::{ContainerRecord, MountSpec, PortSpec, Status};
+use crate::container::{ContainerRecord, Extra, MountSpec, PortSpec, Status};
 use crate::network::Network;
 use crate::util::uptime_words;
 use crate::volume::VolumeMeta;
@@ -166,7 +166,7 @@ impl Engine {
             "HostConfig": {
                 "Binds": binds,
                 "ContainerIDFile": "",
-                "LogConfig": {"Type": "json-file", "Config": {}},
+                "LogConfig": {"Type": "json-file", "Config": log_options(x)},
                 "NetworkMode": cfg.network,
                 "PortBindings": bindings(&cfg.ports),
                 "RestartPolicy": {"Name": policy, "MaximumRetryCount": max.parse::<u32>().unwrap_or(0)},
@@ -321,4 +321,9 @@ impl Engine {
     pub fn volume_view(&self, v: &VolumeMeta) -> Value {
         json!({"Name": v.name, "Driver": "local", "Mountpoint": self.volume_data_dir(&v.name), "CreatedAt": v.created, "Labels": v.labels, "Scope": "local", "Options": {}})
     }
+}
+
+fn log_options(x: &Extra) -> Map<String, Value> {
+    let options = [("max-size", x.log_size.map(|n| n.to_string())), ("max-file", x.log_files.map(|n| n.to_string()))];
+    options.into_iter().filter_map(|(k, v)| Some((k.to_string(), v?.into()))).collect()
 }

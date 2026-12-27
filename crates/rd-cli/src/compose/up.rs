@@ -11,8 +11,8 @@ use rd_engine::network::NewNetwork;
 use rd_engine::engine::create_options_from_image;
 use rd_engine::{build, Engine, PullPolicy, ResolvedImage, PROJECT, SERVICE};
 
-use super::model::{Condition, Port, Project, Pull, Service};
-use super::{containers, label, number_of, service_of, Say, Tell, DEPENDS, FILES, FOLDER, HASH, NETWORK, NUMBER, ONE_OFF, VOLUME};
+use super::model::{Condition, Port, Project, Pull, Service, POST_START};
+use super::{before_stop, containers, label, run_hooks, number_of, service_of, Say, Tell, DEPENDS, FILES, FOLDER, HASH, HOOKS, NETWORK, NUMBER, ONE_OFF, VOLUME};
 use crate::parse::Source;
 
 #[derive(Default)]
@@ -27,6 +27,8 @@ pub struct UpOptions {
     pub no_recreate: bool,
     pub no_deps: bool,
     pub remove_orphans: bool,
+    /// Só cria, sem ligar.
+    pub no_start: bool,
     /// Espera todos ficarem prontos, e não só os que outros esperam.
     pub wait: bool,
     pub wait_limit: Option<Duration>,
@@ -64,7 +66,9 @@ pub fn up(engine: &Engine, project: &Project, o: &UpOptions, tell: Tell) -> Resu
 
     let mut changed = HashSet::new();
     for service in services {
-        up.wait_dependencies(service, &wanted, o.wait_limit)?;
+        if !o.no_start {
+            up.wait_dependencies(service, &wanted, o.wait_limit)?;
+        }
         let scale = o.scale.get(&service.name).copied().unwrap_or(service.scale);
         if up.service(service, &images[&service.name], scale, &changed, o)? {
             changed.insert(service.name.clone());
@@ -131,7 +135,9 @@ pub fn one_off(engine: &Engine, project: &Project, name: &str, deps: bool, chang
     options.aliases.clear();
     options.labels.insert(ONE_OFF.into(), "True".into());
     change(&mut options);
-    Ok(engine.create_container(options)?)
+    let rec = engine.create_container(options)?;
+    write_files(engine, service, &rec)?;
+    Ok(rec)
 }
 
 impl Up<'_> {
@@ -293,6 +299,7 @@ impl Up<'_> {
         existing.sort_by_key(|c| std::cmp::Reverse(number_of(c)));
         while existing.len() > scale as usize {
             let c = existing.remove(0);
+            before_stop(&c, self.tell);
             self.engine.stop_container(&c.config.id, o.timeout)?;
             self.engine.remove_container(&c.config.id, true, true)?;
             self.done(format!("{} removido", c.config.name));
@@ -307,7 +314,7 @@ impl Up<'_> {
                     self.engine.restart_container(&c.config.id, o.timeout)?;
                     self.done(format!("{name} reiniciado"));
                 } else if !c.state.status.is_active() {
-                    self.start(&c.config.id, name)?;
+                    self.start(c, o)?;
                 } else {
                     self.done(format!("{name} já está no ar"));
                 }
@@ -316,10 +323,11 @@ impl Up<'_> {
             // Conferido e preparado antes de derrubar o que está funcionando.
             let kept = c.config.mounts.iter().filter(|m| m.kind == "volume" && self.engine.get_volume(&m.source).is_ok_and(|v| v.anonymous));
             let mut options = self.options(service, image, number_of(c), kept.cloned().collect())?;
+            before_stop(c, self.tell);
             self.engine.stop_container(&c.config.id, o.timeout)?;
             self.engine.remove_container(&c.config.id, true, false)?;
             self.choose_ports(service, &mut options)?;
-            self.create(options, "recriado")?;
+            self.create(service, options, "recriado", o)?;
             recreated = true;
         }
         let used: HashSet<u32> = existing.iter().map(number_of).collect();
@@ -327,22 +335,29 @@ impl Up<'_> {
         for number in (1..).filter(|n| !used.contains(n)).take(missing) {
             let mut options = self.options(service, image, number, Vec::new())?;
             self.choose_ports(service, &mut options)?;
-            self.create(options, "criado")?;
+            self.create(service, options, "criado", o)?;
             recreated = true;
         }
         Ok(recreated)
     }
 
-    fn create(&mut self, options: CreateOptions, how: &str) -> Result<()> {
+    fn create(&mut self, service: &Service, options: CreateOptions, how: &str, o: &UpOptions) -> Result<()> {
         let rec = self.engine.create_container(options)?;
         rec.state.warnings.iter().for_each(|w| (self.tell)(Say::Warning(w.clone())));
-        self.start(&rec.config.id, &rec.config.name).map(|()| self.done(format!("{} {how}", rec.config.name)))
+        write_files(self.engine, service, &rec)?;
+        self.start(&rec, o)?;
+        self.done(format!("{} {how}", rec.config.name));
+        Ok(())
     }
 
-    fn start(&mut self, id: &str, name: &str) -> Result<()> {
-        self.engine.start_container(id).with_context(|| format!("{name} não iniciou"))?;
+    fn start(&mut self, c: &ContainerRecord, o: &UpOptions) -> Result<()> {
+        if o.no_start {
+            return Ok(());
+        }
+        let name = &c.config.name;
+        self.engine.start_container(&c.config.id).with_context(|| format!("{name} não iniciou"))?;
         self.done(format!("{name} iniciado"));
-        Ok(())
+        run_hooks(c, POST_START, self.tell)
     }
 
     /// `service:x` vira o contêiner que está no ar agora.
@@ -388,6 +403,19 @@ impl Up<'_> {
             };
             mounts.push(MountSpec { kind: kind.into(), source, target: m.target.clone(), read_only: m.read_only });
         }
+        // Quem empresta é o contêiner que está no ar agora.
+        for item in &service.volumes_from {
+            let (key, access) = match item.strip_prefix("container:") {
+                Some(rest) => rest.split_once(':').unwrap_or((rest, "rw")),
+                None => item.split_once(':').unwrap_or((item, "rw")),
+            };
+            let key = if item.starts_with("container:") { key.to_string() } else { self.shared(format!("service:{key}"))?.replacen("container:", "", 1) };
+            for m in crate::commands::create::borrow_volumes(self.engine, &[format!("{key}:{access}")], &service.mounts)? {
+                if !mounts.iter().any(|x| x.target == m.target) {
+                    mounts.push(m);
+                }
+            }
+        }
         let forgotten: Vec<_> = kept.into_iter().filter(|k| !mounts.iter().any(|m| m.target == k.target)).collect();
         mounts.extend(forgotten);
 
@@ -420,6 +448,9 @@ impl Up<'_> {
             ]
             .map(|(k, v)| (k.to_string(), v)),
         );
+        if !service.hooks.is_empty() {
+            labels.insert(HOOKS.into(), serde_json::to_string(&service.hooks)?);
+        }
         let mut extra = service.extra.clone();
         for mode in [&mut extra.pid_mode, &mut extra.ipc_mode] {
             *mode = mode.take().map(|m| self.shared(m)).transpose()?;
@@ -465,6 +496,18 @@ impl Up<'_> {
         }
         Ok(())
     }
+}
+
+/// Põe no contêiner, antes de ligar, os segredos que não são arquivos daqui.
+fn write_files(engine: &Engine, service: &Service, c: &ContainerRecord) -> Result<()> {
+    if service.inner_files.is_empty() {
+        return Ok(());
+    }
+    let mut tar = rd_engine::container::tar_to(Vec::new());
+    for file in &service.inner_files {
+        rd_engine::container::add_text(&mut tar, file.target.trim_start_matches('/'), &file.text, file.owner, file.mode)?;
+    }
+    engine.copy_in(&c.config.id, "/", &tar.into_inner()?[..]).with_context(|| format!("os segredos de {}", service.name))
 }
 
 pub(crate) fn free_port(port: &Port, taken: &HashSet<(u16, String)>) -> Option<u16> {

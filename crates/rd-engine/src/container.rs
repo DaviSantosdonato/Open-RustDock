@@ -23,7 +23,7 @@ mod records;
 pub mod stats;
 
 pub use control::Changes;
-pub use files::{pack, tar_to, unpack, CommitOptions, FileStat};
+pub use files::{add_text, pack, tar_to, unpack, CommitOptions, FileStat};
 pub use health::{Health, Healthcheck, HealthOptions};
 pub use lifecycle::ExecOptions;
 pub use logs::{LogOptions, LogPiece};
@@ -203,6 +203,9 @@ pub struct Extra {
     /// Memória mais swap; -1 é sem limite de swap.
     pub memory_swap: Option<i64>,
     pub memory_reservation: Option<u64>,
+    /// De que tamanho o registro começa outro arquivo, e quantos ficam.
+    pub log_size: Option<u64>,
+    pub log_files: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

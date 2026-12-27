@@ -40,17 +40,19 @@ No terminal, o `rustdock compose` lê o mesmo `compose.yaml` (ou `docker-compose
 | `rustdock compose up -d` | cria e inicia tudo; rodar de novo recria só o que mudou |
 | `rustdock compose ps` | mostra o que está no ar |
 | `rustdock compose logs -f` | acompanha o que eles escrevem |
+| `rustdock compose watch` | leva para os contêineres o que você mudar no código |
 | `rustdock compose down` | remove contêineres e redes; os volumes ficam |
 
-Também há `build`, `pull`, `start`, `stop`, `restart`, `exec`, `run`, `config` e `ls`. O que o arquivo pode ter:
+Também há `build`, `create`, `pull`, `push`, `start`, `stop`, `restart`, `kill`, `rm`, `pause`, `unpause`, `scale`, `wait`, `exec`, `run`, `attach`, `cp`, `port`, `top`, `stats`, `images`, `volumes`, `config`, `ls` e `version`. O que o arquivo pode ter:
 
 - `depends_on` com espera pela saúde ou pelo fim do outro serviço, `healthcheck`, `profiles`, `scale` e `restart`;
-- `build`, `env_file`, `.env` com `${VARIAVEL:-padrão}`, `extends` e vários arquivos com `-f`;
-- volumes, pastas, `tmpfs`, `secrets` e `configs` de arquivo, várias redes com apelidos e faixas de portas.
-
+- `build`, `env_file`, `.env` com `${VARIAVEL:-padrão}`, `extends`, `include` e vários arquivos com `-f`;
+- `develop: watch:` com `sync`, `restart`, `rebuild`, `sync+restart` e `sync+exec`;
+- `post_start` e `pre_stop`, `links`, `volumes_from` e `logging` com `max-size` e `max-file`;
+- volumes, pastas, `tmpfs`, `secrets` e `configs` (de arquivo, de variável ou escritos ali mesmo), várias redes com apelidos e faixas de portas;
 - `privileged`, `cap_add`, `cap_drop`, `devices`, `dns`, `ulimits`, `sysctls`, `read_only`, `init` e `network_mode: service:<nome>`.
 
-Campos que ainda não funcionam, como `gpus`, `logging` e `mac_address`, geram um aviso. `include` é recusado com o motivo.
+Campos que ainda não funcionam, como `gpus`, `domainname` e `blkio_config`, geram um aviso. O `include` só aceita arquivos do seu computador.
 
 ## Usar programas do Docker
 
@@ -161,7 +163,7 @@ Para o aplicativo do Windows levar o motor dentro:
 
 O aplicativo conversa com o motor pela entrada e saída do programa, sem abrir portas. Os programas do Docker são atendidos por um socket no Linux e por um pipe no Windows, também sem portas.
 
-`cargo test --workspace --locked` roda os testes de código. Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `tela.sh` (o que o aplicativo pede ao motor), `construtor.sh`, `compose.sh`, os `docker-*.sh`, `boot.sh`, `motor-dificil.sh`, `seg.sh` e os demais. Os `motor-*`, `net` e `seg*` usam a mesma pasta e rodam um de cada vez; o `docker-rede` roda sozinho, porque testes juntos podem repetir endereços; os outros podem ir juntos, e no Windows o `bash testes/varios.sh docker-comandos comandos` faz isso. O `windows.sh` roda no Git Bash, com o aplicativo aberto e o `docker.exe` oficial. O `docker-api.sh` usa o cliente oficial do Docker, que precisa estar em `/var/tmp/ow-dock/docker-cli` (`docker` e `plugins/docker-compose`). O `compose.sh` cria uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apaga.
+`cargo test --workspace --locked` roda os testes de código. Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `tela.sh` (o que o aplicativo pede ao motor), `construtor.sh`, `compose.sh`, `compose-mais.sh` (`include`, `watch` e os outros comandos), os `docker-*.sh`, `boot.sh`, `motor-dificil.sh`, `seg.sh` e os demais. Os `motor-*`, `net` e `seg*` usam a mesma pasta e rodam um de cada vez; o `docker-rede` roda sozinho, porque testes juntos podem repetir endereços; os outros podem ir juntos, e no Windows o `bash testes/varios.sh docker-comandos comandos` faz isso. O `windows.sh` roda no Git Bash, com o aplicativo aberto e o `docker.exe` oficial. O `docker-api.sh` usa o cliente oficial do Docker, que precisa estar em `/var/tmp/ow-dock/docker-cli` (`docker` e `plugins/docker-compose`). O `compose.sh` e o `compose-mais.sh` criam uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apagam.
 
 ## Documentação
 

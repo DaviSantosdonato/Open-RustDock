@@ -79,6 +79,8 @@ pub fn is_address(text: &str) -> bool {
 pub enum Secret {
     File(PathBuf),
     Env(String),
+    /// O valor já veio junto.
+    Text(String),
 }
 
 /// Quem pede está neste computador.
@@ -155,6 +157,7 @@ impl Client for Local {
         match self.secrets.get(id) {
             Some(Secret::File(path)) => fs::read(path).map(Some).map_err(|e| Error::io(path, e)),
             Some(Secret::Env(name)) => Ok(std::env::var(name).ok().map(String::into_bytes)),
+            Some(Secret::Text(text)) => Ok(Some(text.clone().into_bytes())),
             None => Ok(None),
         }
     }

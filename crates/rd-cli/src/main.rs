@@ -140,7 +140,7 @@ fn only_prints(command: &Cmd) -> bool {
             | Cmd::Events(_)
             | Cmd::Info
             | Cmd::Version
-            | Cmd::Compose(ComposeArgs { command: ComposeCmd::Ps { .. } | ComposeCmd::Logs { .. } | ComposeCmd::Config { .. } | ComposeCmd::Ls { .. }, .. })
+            | Cmd::Compose(ComposeArgs { command: ComposeCmd::Ps { .. } | ComposeCmd::Logs { .. } | ComposeCmd::Config { .. } | ComposeCmd::Ls { .. } | ComposeCmd::Images { .. } | ComposeCmd::Volumes { .. } | ComposeCmd::Port { .. } | ComposeCmd::Top { .. } | ComposeCmd::Stats { .. } | ComposeCmd::Version { .. }, .. })
             | Cmd::Volume(VolumeCmd::Ls { .. } | VolumeCmd::Inspect { .. })
             | Cmd::Network(NetworkCmd::Ls { .. } | NetworkCmd::Inspect { .. })
             | Cmd::Builder(BuilderCmd::Du)

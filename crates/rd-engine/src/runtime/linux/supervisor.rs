@@ -249,7 +249,7 @@ impl<'a> Supervisor<'a> {
         let master = run.begin(&spec)?;
 
         sys::forward_signals(run.pid(), [libc::SIGTERM].into_iter().chain(self.attach.then_some(libc::SIGHUP)));
-        let log = Arc::new(Mutex::new(Log::open(self.engine.container_log_path(&cfg.id))));
+        let log = Arc::new(Mutex::new(Log::open(self.engine.container_log_path(&cfg.id), &cfg.extra)));
         let mut terminal = None;
         if let Some(master) = master {
             if self.attach {
@@ -478,21 +478,30 @@ struct Log {
     path: PathBuf,
     file: Option<File>,
     size: u64,
+    max: u64,
+    /// Quantos cheios ficam guardados, além do atual.
+    old: u32,
 }
 
 impl Log {
-    const MAX: u64 = 32 * 1024 * 1024;
+    fn open(path: PathBuf, extra: &Extra) -> Log {
+        Log::reopen(path, extra.log_size.unwrap_or(32 << 20), extra.log_files.unwrap_or(2) - 1)
+    }
 
-    fn open(path: PathBuf) -> Log {
+    fn reopen(path: PathBuf, max: u64, old: u32) -> Log {
         let file = OpenOptions::new().create(true).append(true).open(&path).ok();
         let size = file.as_ref().and_then(|f| f.metadata().ok()).map_or(0, |m| m.len());
-        Log { path, file, size }
+        Log { path, file, size, max, old }
     }
 
     fn write(&mut self, stream: u8, bytes: &[u8]) {
-        if self.size > Self::MAX {
-            let _ = fs::rename(&self.path, self.path.with_extension("log.1"));
-            *self = Log::open(std::mem::take(&mut self.path));
+        if self.size > self.max {
+            // O mais velho cai fora quando o de antes toma o lugar dele.
+            for n in (1..self.old).rev() {
+                let _ = fs::rename(self.path.with_extension(format!("log.{n}")), self.path.with_extension(format!("log.{}", n + 1)));
+            }
+            let _ = if self.old == 0 { fs::remove_file(&self.path) } else { fs::rename(&self.path, self.path.with_extension("log.1")) };
+            *self = Log::reopen(std::mem::take(&mut self.path), self.max, self.old);
         }
         if let Some(file) = &mut self.file {
             if write_piece(file, stream, bytes).is_ok() {

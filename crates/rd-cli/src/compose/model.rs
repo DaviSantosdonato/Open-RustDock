@@ -15,6 +15,7 @@ use rd_engine::network::{Fixed, NewNetwork, Pool};
 use rd_engine::container::{valid_restart, Extra, HealthOptions, PortSpec};
 use rd_engine::util::{clean_container_path, parse_bytes, parse_duration, parse_signal, valid_name};
 use rd_engine::PullPolicy;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -109,8 +110,64 @@ pub struct Service {
     pub platform: Option<String>,
     /// Aqui `pid_mode` e `ipc_mode` também podem ser `service:<nome>`.
     pub extra: Extra,
+    /// `serviço[:ro]` ou `container:nome[:ro]` de quem usar os volumes.
+    pub volumes_from: Vec<String>,
+    /// Segredos e configurações escritos no projeto, que entram no contêiner.
+    pub inner_files: Vec<InnerFile>,
+    /// O que rodar depois de iniciar e antes de parar.
+    pub hooks: BTreeMap<String, Vec<Hook>>,
+    pub watch: Vec<Rule>,
+    /// Mostra o que ele escreve no `up`.
+    pub attach: bool,
     /// Resumo de tudo que influi no contêiner: mudou, precisa recriar.
     pub hash: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct InnerFile {
+    pub target: String,
+    pub text: String,
+    pub owner: (u64, u64),
+    pub mode: u32,
+}
+
+/// Um comando que roda em um contêiner ligado.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Hook {
+    pub command: Vec<String>,
+    pub user: Option<String>,
+    pub workdir: Option<String>,
+    pub privileged: bool,
+    pub env: BTreeMap<String, String>,
+}
+
+/// O que fazer quando um arquivo do projeto muda, com o `watch`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rule {
+    pub path: PathBuf,
+    /// Onde os arquivos vão no contêiner. Sem ele, nada é copiado.
+    pub target: Option<String>,
+    pub ignore: Vec<String>,
+    pub include: Vec<String>,
+    pub after: After,
+    /// Copia tudo logo no começo.
+    pub initial: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum After {
+    Nothing,
+    Restart,
+    Rebuild,
+    Run(Hook),
+}
+
+/// De onde vem um `secrets:` ou um `configs:`.
+enum Given {
+    File(PathBuf),
+    Text(String),
+    /// Não dá para usar, e o motivo.
+    Bad(String),
 }
 
 /// Um valor e o lugar dele no arquivo, para o erro dizer onde é.
@@ -213,7 +270,7 @@ impl<'a> At<'a> {
                 return Err(self.wrong(format!("o campo '{name}' não existe; confira a escrita")));
             }
             // Desligado é como não estar escrito.
-            let off = matches!(at.value, Value::Bool(false)) || at.value.as_array().is_some_and(Vec::is_empty);
+            let off = matches!(at.value, Value::Bool(false)) || SAME.iter().any(|(n, v)| *n == name && at.value == *v) || at.value.as_array().is_some_and(Vec::is_empty);
             if !off {
                 warnings.push(format!("{} ainda não funciona no Open RustDock e foi ignorado", at.path));
             }
@@ -225,17 +282,22 @@ impl<'a> At<'a> {
 const TOP: &[&str] = &["name", "version", "services", "networks", "volumes", "secrets", "configs"];
 const SERVICE: &[&str] = &[
     "annotations", "attach", "build", "cap_add", "cap_drop", "command", "configs", "container_name", "cpu_shares", "cpus", "cpuset",
-    "depends_on", "deploy", "develop", "devices", "dns", "dns_opt", "dns_search", "entrypoint", "group_add", "ipc", "label_file",
+    "cpu_period", "cpu_quota", "depends_on", "deploy", "develop", "devices", "dns", "dns_opt", "dns_search", "entrypoint", "group_add", "ipc", "label_file",
     "mem_reservation", "memswap_limit", "oom_score_adj", "pid", "privileged", "read_only", "security_opt", "shm_size", "sysctls", "ulimits",
-    "env_file", "environment", "expose", "extra_hosts", "healthcheck", "hostname", "image", "init", "labels", "links", "mac_address", "mem_limit",
-    "network_mode", "networks", "pids_limit", "platform", "ports", "profiles", "pull_policy", "restart", "scale", "secrets",
-    "stdin_open", "stop_grace_period", "stop_signal", "tmpfs", "tty", "user", "volumes", "working_dir",
+    "env_file", "environment", "expose", "extra_hosts", "healthcheck", "hostname", "image", "init", "labels", "links", "logging", "mac_address", "mem_limit",
+    "network_mode", "networks", "pids_limit", "platform", "ports", "post_start", "pre_stop", "profiles", "pull_policy", "restart", "scale", "secrets",
+    "stdin_open", "stop_grace_period", "stop_signal", "tmpfs", "tty", "user", "volumes", "volumes_from", "working_dir",
 ];
 const SERVICE_LATER: &[&str] = &[
-    "blkio_config", "cgroup", "cgroup_parent", "cpu_count", "cpu_percent", "cpu_period", "cpu_quota", "cpu_rt_period", "cpu_rt_runtime",
-    "credential_spec", "device_cgroup_rules", "domainname", "external_links", "gpus", "isolation", "logging",
-    "mem_swappiness", "models", "oom_kill_disable", "post_start", "pre_stop", "provider", "runtime", "storage_opt", "use_api_socket", "userns_mode", "uts", "volumes_from",
+    "blkio_config", "cgroup", "cgroup_parent", "cpu_count", "cpu_percent", "cpu_rt_period", "cpu_rt_runtime",
+    "credential_spec", "device_cgroup_rules", "domainname", "external_links", "gpus", "isolation",
+    "mem_swappiness", "models", "oom_kill_disable", "provider", "runtime", "storage_opt", "use_api_socket", "userns_mode", "uts",
 ];
+/// O jeito que já é aqui: pedir isso não muda nada.
+const SAME: &[(&str, &str)] = &[("userns_mode", "host"), ("cgroup", "private"), ("runtime", "runc"), ("isolation", "default")];
+
+pub const POST_START: &str = "post_start";
+pub const PRE_STOP: &str = "pre_stop";
 
 /// Transforma o nome da pasta em um nome de projeto.
 pub fn project_name(text: &str) -> String {
@@ -247,9 +309,6 @@ impl Project {
     pub fn read(file: &Value, name: Option<String>, dir: &Path, files: &[PathBuf], vars: &Vars) -> Result<Project> {
         let mut warnings = Vec::new();
         let top = At { path: "arquivo".into(), value: file };
-        if file.get("include").is_some() {
-            bail!("include ainda não funciona no Open RustDock; use -f para juntar os arquivos");
-        }
         top.only(TOP, &["models"], &mut warnings)?;
         let folder = || dir.file_name().map(|n| project_name(&n.to_string_lossy()));
         let name = name.or(top.one("name", At::text)?).or_else(folder).unwrap_or_default();
@@ -260,20 +319,38 @@ impl Project {
         let root = |name: &str| file.get(name).filter(|v| !v.is_null()).map(|value| At { path: name.into(), value });
         let mut networks = shared(root("networks"), &name, &["ipam", "enable_ipv4", "enable_ipv6", "internal", "attachable"], &[], &mut warnings)?;
         let volumes = shared(root("volumes"), &name, &[], &[], &mut warnings)?;
-        let files_of = |kind: &str| -> Result<BTreeMap<String, PathBuf>> {
+        let files_of = |kind: &str| -> Result<BTreeMap<String, Given>> {
             let Some(at) = root(kind) else { return Ok(BTreeMap::new()) };
             at.map()?
-                .map(|(k, v)| match v.one("file", At::text)? {
-                    Some(path) => Ok((k.clone(), local(&path, dir))),
-                    None => Err(v.wrong("por enquanto só funciona com file:")),
+                .map(|(k, v)| {
+                    let part = |name: &str| v.one(name, At::text);
+                    let given = match (part("file")?, part("environment")?, part("content")?) {
+                        (Some(path), None, None) => Given::File(local(&path, dir)),
+                        (None, Some(name), None) => vars.get(&name).map_or_else(|| Given::Bad(format!("a variável {name} não tem valor")), Given::Text),
+                        (None, None, Some(text)) => Given::Text(text),
+                        (None, None, None) if v.get("external").is_some() => Given::Bad("external só existe no Docker Swarm; use file:, environment: ou content:".into()),
+                        _ => return Err(v.wrong("use um destes: file:, environment: ou content:")),
+                    };
+                    Ok((k.clone(), given))
                 })
                 .collect()
         };
         let (secrets, configs) = (files_of("secrets")?, files_of("configs")?);
 
         let services = root("services").ok_or_else(|| anyhow!("o arquivo não tem services: com os contêineres do projeto"))?;
-        let mut reader = Reader { project: &name, dir, vars, secrets, configs, warnings };
-        let services = services.map()?.map(|(name, at)| Ok((name.clone(), reader.service(name, &at)?))).collect::<Result<BTreeMap<_, _>>>()?;
+        let mut reader = Reader { project: &name, dir, vars, secrets, configs, links: BTreeSet::new(), warnings };
+        let mut read = BTreeMap::new();
+        for (name, at) in services.map()? {
+            read.insert(name.clone(), reader.service(name, &at)?);
+        }
+        let mut services = read;
+        // O apelido de um link vira um nome a mais de quem ele aponta.
+        for (to, alias) in std::mem::take(&mut reader.links) {
+            if let Some(service) = services.get_mut(&to) {
+                service.networks.values_mut().filter(|n| !n.aliases.contains(&alias)).for_each(|n| n.aliases.push(alias.clone()));
+                service.hash = hex::encode(Sha256::digest(format!("{} {alias}", service.hash)));
+            }
+        }
         let mut warnings = reader.warnings;
         if services.is_empty() {
             bail!("o arquivo não tem nenhum serviço");
@@ -394,7 +471,7 @@ fn shared(root: Option<At>, project: &str, works: &[&str], later: &[&str], warni
 }
 
 /// Um caminho do arquivo, a partir da pasta do projeto.
-fn local(path: &str, dir: &Path) -> PathBuf {
+pub(super) fn local(path: &str, dir: &Path) -> PathBuf {
     if let Some(rest) = path.strip_prefix('~').filter(|r| r.is_empty() || r.starts_with(['/', '\\'])) {
         if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
             return Path::new(&home).join(rest.trim_start_matches(['/', '\\']));
@@ -415,8 +492,10 @@ struct Reader<'a> {
     project: &'a str,
     dir: &'a Path,
     vars: &'a Vars,
-    secrets: BTreeMap<String, PathBuf>,
-    configs: BTreeMap<String, PathBuf>,
+    secrets: BTreeMap<String, Given>,
+    configs: BTreeMap<String, Given>,
+    /// Serviço e apelido.
+    links: BTreeSet<(String, String)>,
     warnings: Vec<String>,
 }
 
@@ -438,6 +517,16 @@ impl Reader<'_> {
         let limits = at.get("deploy").and_then(|d| d.get("resources")).and_then(|r| r.get("limits"));
         let limit = |name: &str| limits.as_ref().and_then(|l| l.get(name));
         let (networks, network_mode) = self.networks(name, at)?;
+        let (mounts, inner_files) = self.mounts(at)?;
+        let mut hooks = BTreeMap::new();
+        for when in [POST_START, PRE_STOP] {
+            let list = at.get(when).iter().map(At::list).collect::<Result<Vec<_>>>()?.into_iter().flatten().map(|h| self.hook(&h)).collect::<Result<Vec<_>>>()?;
+            if !list.is_empty() {
+                hooks.insert(when.to_string(), list);
+            }
+        }
+        let quota = at.one("cpu_quota", At::number::<f64>)?.filter(|q| *q > 0.0);
+        let period = at.one("cpu_period", At::number::<f64>)?.filter(|p| *p > 0.0).unwrap_or(100_000.0);
         let mut service = Service {
             name: name.into(),
             image,
@@ -449,7 +538,12 @@ impl Reader<'_> {
             network_mode,
             networks,
             ports: at.one("ports", ports)?.unwrap_or_default(),
-            mounts: self.mounts(at)?,
+            mounts,
+            inner_files,
+            hooks,
+            volumes_from: at.one("volumes_from", At::texts)?.unwrap_or_default(),
+            watch: self.watch(at)?,
+            attach: at.one("attach", At::yes)?.unwrap_or(true),
             command: at.one("command", At::words)?.filter(|c| !c.is_empty()),
             entrypoint: at.one("entrypoint", At::words)?,
             env: self.env(at)?,
@@ -462,7 +556,7 @@ impl Reader<'_> {
             tty: at.one("tty", At::yes)?.unwrap_or(false),
             open_stdin: at.one("stdin_open", At::yes)?.unwrap_or(false),
             memory: at.get("mem_limit").or_else(|| limit("memory")).map(|m| m.size()).transpose()?,
-            cpus: at.get("cpus").or_else(|| limit("cpus")).map(|c| c.number()).transpose()?,
+            cpus: at.get("cpus").or_else(|| limit("cpus")).map(|c| c.number()).transpose()?.or(quota.map(|q| q / period)),
             pids_limit: at.get("pids_limit").or_else(|| limit("pids")).map(|p| p.number::<i64>()).transpose()?.and_then(|n| u64::try_from(n).ok()).filter(|n| *n > 0),
             restart: restart(at)?,
             stop_signal: at.one("stop_signal", At::text)?,
@@ -475,7 +569,7 @@ impl Reader<'_> {
         for link in at.one("links", At::texts)?.into_iter().flatten() {
             let (to, alias) = link.split_once(':').unwrap_or((&link, &link));
             if alias != to {
-                self.warnings.push(format!("{}.links: o apelido {alias} foi ignorado; use {to} ou aliases em networks", at.path));
+                self.links.insert((to.into(), alias.into()));
             }
             service.depends_on.entry(to.into()).or_insert(Dependency { condition: Condition::Started, restart: false, required: true });
         }
@@ -483,6 +577,10 @@ impl Reader<'_> {
             if let Some(other) = mode.as_ref().and_then(|m| m.strip_prefix("service:")) {
                 service.depends_on.entry(other.into()).or_insert(Dependency { condition: Condition::Started, restart: true, required: true });
             }
+        }
+        for from in service.volumes_from.iter().filter(|f| !f.starts_with("container:")) {
+            let to = from.split(':').next().unwrap_or(from);
+            service.depends_on.entry(to.into()).or_insert(Dependency { condition: Condition::Started, restart: false, required: true });
         }
         if service.scale > 1 && service.container_name.is_some() {
             bail!("{}: com container_name só dá para ter um contêiner; tire o nome ou o scale", at.path);
@@ -555,12 +653,65 @@ impl Reader<'_> {
             };
             extra.ulimits.push(format!("{name}={value}").parse().map_err(|e| limit.wrong(e))?);
         }
+        if let Some(logging) = at.get("logging") {
+            logging.only(&["driver", "options"], &[], &mut self.warnings)?;
+            let driver = logging.one("driver", At::text)?.unwrap_or_default();
+            let ignored = extra.set_logging(&driver, &logging.labels("options")?).map_err(|e| logging.wrong(e))?;
+            self.warnings.extend(ignored.into_iter().map(|w| format!("{}: {w}", logging.path)));
+        }
         let warnings = parse::security(&texts("security_opt")?, self.dir, &mut extra).with_context(|| format!("{}.security_opt", at.path))?;
         self.warnings.extend(warnings);
         // `service:` só vira um contêiner na hora de subir.
         let shape = |m: &Option<String>| m.clone().filter(|m| !m.starts_with("service:"));
         Extra { pid_mode: shape(&extra.pid_mode), ipc_mode: shape(&extra.ipc_mode), ..extra.clone() }.check(false).map_err(|e| at.wrong(e))?;
         Ok(extra)
+    }
+
+    fn hook(&mut self, at: &At) -> Result<Hook> {
+        at.only(&["command", "user", "privileged", "working_dir", "environment"], &[], &mut self.warnings)?;
+        let command = at.one("command", At::words)?.filter(|c| !c.is_empty()).ok_or_else(|| at.wrong("falta command:"))?;
+        Ok(Hook {
+            command,
+            user: at.one("user", At::text)?,
+            workdir: at.one("working_dir", At::text)?,
+            privileged: at.one("privileged", At::yes)?.unwrap_or(false),
+            env: at.labels("environment")?,
+        })
+    }
+
+    fn watch(&mut self, at: &At) -> Result<Vec<Rule>> {
+        let Some(develop) = at.get("develop") else { return Ok(Vec::new()) };
+        develop.only(&["watch"], &[], &mut self.warnings)?;
+        let mut rules = Vec::new();
+        for item in develop.get("watch").iter().map(At::list).collect::<Result<Vec<_>>>()?.into_iter().flatten() {
+            item.only(&["action", "path", "target", "ignore", "include", "exec", "initial_sync"], &[], &mut self.warnings)?;
+            let action = item.one("action", At::text)?.ok_or_else(|| item.wrong("falta action:"))?;
+            let (sync, after) = match action.as_str() {
+                "sync" => (true, After::Nothing),
+                "sync+restart" => (true, After::Restart),
+                "sync+exec" => (true, After::Run(self.hook(&item.get("exec").ok_or_else(|| item.wrong("falta exec:"))?)?)),
+                "restart" => (false, After::Restart),
+                "rebuild" => (false, After::Rebuild),
+                other => return Err(item.wrong(format!("a ação {other} não existe; use sync, sync+restart, sync+exec, restart ou rebuild"))),
+            };
+            if after == After::Rebuild && at.get("build").is_none() {
+                return Err(item.wrong("rebuild precisa de um build: no serviço"));
+            }
+            let target = match (item.one("target", At::text)?, sync) {
+                (Some(text), true) => Some(clean_container_path(&text).ok_or_else(|| item.wrong("o target: precisa começar com /"))?),
+                (None, true) => return Err(item.wrong("falta target:")),
+                _ => None,
+            };
+            rules.push(Rule {
+                path: local(&item.one("path", At::text)?.ok_or_else(|| item.wrong("falta path:"))?, self.dir),
+                target,
+                ignore: item.one("ignore", At::some_texts)?.unwrap_or_default(),
+                include: item.one("include", At::some_texts)?.unwrap_or_default(),
+                after,
+                initial: item.one("initial_sync", At::yes)?.unwrap_or(false),
+            });
+        }
+        Ok(rules)
     }
 
     fn build(&mut self, at: &At) -> Result<BuildOptions> {
@@ -588,8 +739,12 @@ impl Reader<'_> {
         for item in at.get("secrets").iter().map(At::list).collect::<Result<Vec<_>>>()?.into_iter().flatten() {
             let name = if item.value.is_object() { item.one("source", At::text)? } else { Some(item.text()?) };
             let name = name.ok_or_else(|| item.wrong("falta source:"))?;
-            let path = self.secrets.get(&name).ok_or_else(|| item.wrong(format!("{name} não está em secrets: no fim do arquivo")))?;
-            client.secrets.insert(name, Secret::File(path.clone()));
+            let secret = match self.secrets.get(&name).ok_or_else(|| item.wrong(format!("{name} não está em secrets: no fim do arquivo")))? {
+                Given::File(path) => Secret::File(path.clone()),
+                Given::Text(text) => Secret::Text(text.clone()),
+                Given::Bad(why) => return Err(item.wrong(format!("{name}: {why}"))),
+            };
+            client.secrets.insert(name, secret);
         }
         for agent in at.one("ssh", At::some_texts)?.into_iter().flatten() {
             client.add_agent(&agent).with_context(|| format!("{}.ssh", at.path))?;
@@ -682,8 +837,8 @@ impl Reader<'_> {
         Ok(out)
     }
 
-    fn mounts(&mut self, at: &At) -> Result<Vec<Mount>> {
-        let mut out: Vec<Mount> = Vec::new();
+    fn mounts(&mut self, at: &At) -> Result<(Vec<Mount>, Vec<InnerFile>)> {
+        let (mut out, mut inner): (Vec<Mount>, Vec<InnerFile>) = Default::default();
         for item in at.get("volumes").iter().map(At::list).collect::<Result<Vec<_>>>()?.into_iter().flatten() {
             out.push(if item.value.is_object() { self.long_mount(&item)? } else { self.short_mount(&item)? });
         }
@@ -694,14 +849,25 @@ impl Reader<'_> {
             for item in at.get(kind).iter().map(At::list).collect::<Result<Vec<_>>>()?.into_iter().flatten() {
                 let name = if item.value.is_object() { item.one("source", At::text)? } else { Some(item.text()?) };
                 let name = name.ok_or_else(|| item.wrong("falta source:"))?;
-                let path = known.get(&name).ok_or_else(|| item.wrong(format!("{name} não está em {kind}: no fim do arquivo")))?;
+                let given = known.get(&name).ok_or_else(|| item.wrong(format!("{name} não está em {kind}: no fim do arquivo")))?;
                 let target = item.one("target", At::text)?.unwrap_or_else(|| name.clone());
                 let target = if target.starts_with('/') { target } else { format!("{base}{target}") };
                 let target = clean_container_path(&target).ok_or_else(|| item.wrong("destino inválido"))?;
-                if !path.is_file() {
-                    return Err(item.wrong(format!("o arquivo {} não existe", path.display())));
+                match given {
+                    Given::File(path) if !path.is_file() => return Err(item.wrong(format!("o arquivo {} não existe", path.display()))),
+                    Given::File(path) => out.push(Mount { source: Source::Path(path.to_string_lossy().into()), target, read_only: true }),
+                    Given::Text(text) => {
+                        let number = |name: &str| item.one(name, At::number::<u64>).map(Option::unwrap_or_default);
+                        // `0440` chega aqui como 440, mas é escrito em base 8.
+                        let mode = item.one("mode", |m| {
+                            let text = m.text()?;
+                            let octal = text.chars().all(|c| ('0'..='7').contains(&c));
+                            u32::from_str_radix(&text, if octal { 8 } else { 10 }).map_err(|_| m.wrong(format!("'{text}' não é uma permissão")))
+                        });
+                        inner.push(InnerFile { target, text: text.clone(), owner: (number("uid")?, number("gid")?), mode: mode?.unwrap_or(0o444) });
+                    }
+                    Given::Bad(why) => return Err(item.wrong(format!("{name}: {why}"))),
                 }
-                out.push(Mount { source: Source::Path(path.to_string_lossy().into()), target, read_only: true });
             }
         }
         for (i, mount) in out.iter().enumerate() {
@@ -709,7 +875,7 @@ impl Reader<'_> {
                 bail!("{}.volumes: o destino {} está montado mais de uma vez", at.path, mount.target);
             }
         }
-        Ok(out)
+        Ok((out, inner))
     }
 
     fn short_mount(&self, at: &At) -> Result<Mount> {
@@ -897,18 +1063,20 @@ pub(crate) fn port(text: &str) -> Result<Vec<Port>> {
 /// O que não muda o contêiner fica de fora.
 fn hash(at: &At, service: &Service) -> String {
     let mut fields: Map<String, Value> = at.value.as_object().cloned().unwrap_or_default();
-    for name in ["build", "depends_on", "scale", "profiles", "pull_policy", "deploy", "env_file", "environment", "develop", "links", "attach"] {
+    for name in ["build", "depends_on", "scale", "profiles", "pull_policy", "deploy", "env_file", "environment", "develop", "links", "attach", "include"] {
         fields.remove(name);
     }
     let whole = format!(
-        "{} {:?} {:?} {:?} {:?} {:?} {:?}",
+        "{} {:?} {:?} {:?} {:?} {:?} {:?}{}",
         Value::Object(fields),
         service.env,
         service.mounts,
         service.memory,
         service.cpus,
         service.pids_limit,
-        service.restart
+        service.restart,
+        // Só aparece quando há: os projetos de antes não mudam de resumo.
+        if service.inner_files.is_empty() { String::new() } else { format!(" {:?}", service.inner_files) },
     );
     hex::encode(Sha256::digest(whole))
 }
@@ -1008,6 +1176,27 @@ mod tests {
         assert_eq!(s.mounts[0], Mount { source: Source::Volume(Some("dados".into())), target: "/d".into(), read_only: true });
         assert_eq!(s.mounts[1].source, Source::Memory("mode=1777,size=1048576".into()));
         assert_eq!(s.restart.as_deref(), Some("no"));
+    }
+
+    #[test]
+    fn what_came_later() {
+        let p = read("services:\n  a:\n    image: x\n    links: ['b:bd']\n    volumes_from: ['b:ro']\n    cpu_quota: 50000\n    userns_mode: host\n    logging: {driver: json-file, options: {max-size: 1m, max-file: '3'}}\n    post_start: [{command: echo oi, user: root}]\n    secrets: [{source: s, mode: 0400}]\n    configs: [{source: c, target: /etc/c}]\n    develop: {watch: [{action: sync, path: ., target: /app, ignore: [n/]}]}\n  b: {image: x, attach: false}\nsecrets: {s: {environment: PATH}}\nconfigs: {c: {content: 'a: 1'}}\n").unwrap();
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+        let (a, b) = (&p.services["a"], &p.services["b"]);
+        assert_eq!(b.networks["default"].aliases, ["b", "bd"]);
+        assert!(a.depends_on.contains_key("b") && a.attach && !b.attach);
+        assert_eq!((a.cpus, a.extra.log_size, a.extra.log_files), (Some(0.5), Some(1 << 20), Some(3)));
+        assert_eq!(a.hooks[POST_START][0].command, ["echo", "oi"]);
+        assert_eq!((a.inner_files[0].mode, a.inner_files[1].target.as_str(), a.inner_files[1].text.as_str()), (0o400, "/etc/c", "a: 1"));
+        assert_eq!((a.watch[0].target.as_deref(), &a.watch[0].after), (Some("/app"), &After::Nothing));
+        for (text, want) in [
+            ("services: {a: {image: x, develop: {watch: [{action: rebuild, path: .}]}}}", "precisa de um build"),
+            ("services: {a: {image: x, secrets: [s]}}\nsecrets: {s: {external: true}}", "Swarm"),
+            ("services: {a: {image: x, secrets: [s]}}\nsecrets: {s: {environment: NAO_EXISTE_9}}", "não tem valor"),
+        ] {
+            let error = format!("{:#}", read(text).err().unwrap_or_else(|| panic!("passou: {text}")));
+            assert!(error.contains(want), "{text}: {error}");
+        }
     }
 
     #[test]

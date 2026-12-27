@@ -5,8 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
+use rd_engine::build::is_address;
 use serde_json::{json, Map, Value};
 
+use super::model::local;
 use super::vars::Vars;
 use super::yaml;
 
@@ -23,13 +25,100 @@ pub fn find(from: &Path) -> Option<Vec<PathBuf>> {
 
 /// Tudo junto. Caminhos relativos partem de `dir`.
 pub fn load(files: &[PathBuf], dir: &Path, vars: &Vars) -> Result<Value> {
+    load_inside(files, dir, vars, &mut Vec::new())
+}
+
+/// `open` são os arquivos que estão sendo lidos agora, um incluindo o outro.
+fn load_inside(files: &[PathBuf], dir: &Path, vars: &Vars, open: &mut Vec<PathBuf>) -> Result<Value> {
     let mut all = json!({});
     for path in files {
-        for document in read(path, vars)? {
-            merge(&mut all, extend_all(document, path, dir, vars)?, "");
+        if open.contains(path) {
+            bail!("{} inclui a si mesmo", path.display());
         }
+        open.push(path.clone());
+        for document in read(path, vars)? {
+            let mut document = extend_all(document, path, dir, vars)?;
+            let list = document.as_object_mut().and_then(|d| d.remove("include")).unwrap_or_default();
+            include(&mut document, list, dir, vars, open).with_context(|| format!("{}: include", path.display()))?;
+            merge(&mut all, document, "");
+        }
+        open.pop();
     }
     Ok(all)
+}
+
+/// Junta ao documento os projetos do `include`. Cada um é lido como se
+/// estivesse sozinho, na pasta dele e com o `.env` dele; o que este projeto já
+/// definiu nas variáveis vale mais.
+fn include(document: &mut Value, mut list: Value, dir: &Path, vars: &Vars, open: &mut Vec<PathBuf>) -> Result<()> {
+    if list.is_null() {
+        return Ok(());
+    }
+    one_or_many(&mut list);
+    for mut item in list.as_array_mut().ok_or_else(|| anyhow!("aqui vai uma lista de arquivos"))?.drain(..) {
+        if item.is_string() {
+            item = json!({"path": item});
+        }
+        if let Some(other) = item.as_object().ok_or_else(|| anyhow!("cada item é um arquivo ou um bloco com path:"))?.keys().find(|k| !matches!(k.as_str(), "path" | "project_directory" | "env_file")) {
+            bail!("o campo '{other}' não existe; confira a escrita");
+        }
+        let mut paths = |name: &str| -> Result<Vec<PathBuf>> {
+            let Some(value) = item.get_mut(name).filter(|v| !v.is_null()) else { return Ok(Vec::new()) };
+            one_or_many(value);
+            let text = |v: &Value| match v.as_str() {
+                Some(p) if is_address(p) => bail!("só dá para incluir arquivos deste computador: {p}"),
+                Some(p) => Ok(local(p, dir)),
+                None => bail!("{name}: aqui vai um caminho"),
+            };
+            value.as_array().into_iter().flatten().map(text).collect()
+        };
+        let (files, folder, mut env_files) = (paths("path")?, paths("project_directory")?, paths("env_file")?);
+        let first = files.first().ok_or_else(|| anyhow!("falta path:"))?;
+        let there = folder.into_iter().next().or_else(|| first.parent().map(Path::to_path_buf)).unwrap_or_default();
+        if env_files.is_empty() {
+            env_files.extend(Some(there.join(".env")).filter(|p| p.is_file()));
+        }
+        let mut inner = vars.child();
+        for file in env_files {
+            let text = fs::read_to_string(&file).with_context(|| format!("não deu para ler {}", file.display()))?;
+            inner.read_defaults(&text).with_context(|| file.display().to_string())?;
+        }
+        let mut other = load_inside(&files, &there, &inner, open)?;
+        vars.take_missing(&inner);
+        for service in other.get_mut("services").and_then(Value::as_object_mut).into_iter().flat_map(Map::values_mut) {
+            anchor(service, &there);
+        }
+        for kind in ["secrets", "configs"] {
+            for one in other.get_mut(kind).and_then(Value::as_object_mut).into_iter().flat_map(Map::values_mut) {
+                one.get_mut("file").into_iter().for_each(|f| fix(f, &there));
+            }
+        }
+        join(document, other)?;
+    }
+    Ok(())
+}
+
+/// Dois arquivos não podem dizer coisas diferentes da mesma parte.
+fn join(document: &mut Value, other: Value) -> Result<()> {
+    let (Some(document), Value::Object(other)) = (document.as_object_mut(), other) else { return Ok(()) };
+    for (kind, items) in other {
+        if matches!(kind.as_str(), "name" | "version") || kind.starts_with("x-") || items.is_null() {
+            continue;
+        }
+        let here = document.entry(kind.clone()).or_insert(Value::Null);
+        if here.is_null() {
+            *here = items;
+            continue;
+        }
+        let (Some(here), Value::Object(items)) = (here.as_object_mut(), items) else { bail!("{kind}: aqui vai um bloco com nomes") };
+        for (name, item) in items {
+            if here.get(&name).is_some_and(|known| *known != item) {
+                bail!("{kind}.{name} já existe neste projeto com outro conteúdo");
+            }
+            here.insert(name, item);
+        }
+    }
+    Ok(())
 }
 
 fn read(path: &Path, vars: &Vars) -> Result<Vec<Value>> {
@@ -64,7 +153,7 @@ fn tidy(service: &mut Value) {
         if build.is_string() {
             *build = json!({"context": build});
         }
-        for name in ["args", "labels"] {
+        for name in ["args", "labels", "additional_contexts"] {
             if let Some(list) = build.get_mut(name) {
                 pairs(list, "=");
             }
@@ -176,15 +265,17 @@ fn extend(name: &str, services: &Value, path: &Path, dir: &Path, vars: &Vars, se
 
 /// Um serviço que veio de outra pasta continua apontando para os arquivos de lá.
 fn anchor(service: &mut Value, dir: &Path) {
-    let fix = |value: &mut Value| {
-        if let Value::String(text) = value {
-            if !text.contains("://") && !text.starts_with('~') {
-                *text = dir.join(&*text).to_string_lossy().into_owned();
-            }
-        }
-    };
-    if let Some(context) = service.get_mut("build").and_then(|b| b.get_mut("context")) {
-        fix(context);
+    let fix = |value: &mut Value| fix(value, dir);
+    if let Some(build) = service.get_mut("build").and_then(Value::as_object_mut) {
+        fix(build.entry("context").or_insert_with(|| ".".into()));
+        build.get_mut("additional_contexts").and_then(Value::as_object_mut).into_iter().flat_map(Map::values_mut).for_each(fix);
+    }
+    if let Some(files) = service.get_mut("label_file") {
+        one_or_many(files);
+        files.as_array_mut().into_iter().flatten().for_each(fix);
+    }
+    for rule in service.get_mut("develop").and_then(|d| d.get_mut("watch")).and_then(Value::as_array_mut).into_iter().flatten() {
+        rule.get_mut("path").into_iter().for_each(fix);
     }
     for file in service.get_mut("env_file").and_then(Value::as_array_mut).into_iter().flatten() {
         match file.get_mut("path") {
@@ -195,10 +286,19 @@ fn anchor(service: &mut Value, dir: &Path) {
     for volume in service.get_mut("volumes").and_then(Value::as_array_mut).into_iter().flatten() {
         if let Value::String(text) = volume {
             if text.starts_with('.') {
-                *text = dir.join(&*text).to_string_lossy().into_owned();
+                let (here, rest) = text.split_once(':').unwrap_or((text, ""));
+                *text = format!("{}:{rest}", local(here, dir).display()).trim_end_matches(':').into();
             }
         } else if volume["type"] == "bind" {
             fix(&mut volume["source"]);
+        }
+    }
+}
+
+fn fix(value: &mut Value, dir: &Path) {
+    if let Value::String(text) = value {
+        if !is_address(text) && !text.starts_with("service:") {
+            *text = local(text, dir).to_string_lossy().into_owned();
         }
     }
 }
@@ -237,6 +337,31 @@ mod tests {
             json!({"command": ["c"], "environment": {"A": "1", "B": 3, "C": null}, "ports": ["80:80", "81:81"],
                 "volumes": ["/y", "z:/d:ro"], "depends_on": {"db": {"condition": "service_started"}}})
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn includes_other_projects() {
+        let dir = folder(&[
+            ("c.yaml", "include: [banco/c.yaml, {path: [b.yaml], env_file: b.env}]\nservices:\n  web: {image: w, depends_on: [db]}\n"),
+            ("banco/c.yaml", "name: outro\nservices:\n  db: {image: 'db:${V}', build: {dockerfile_inline: FROM x}, volumes: ['./d:/d:ro', 'n:/n'], environment: {SENHA: '${SENHA}'}}\nvolumes: {n: }\nsecrets: {s: {file: s.txt}}\n"),
+            ("banco/.env", "V=9\nSENHA=abc\n"),
+            ("b.yaml", "services: {b: {image: 'b:${W}'}}\nvolumes: {n: }\n"),
+            ("b.env", "W=1\n"),
+            ("volta.yaml", "include: volta.yaml\n"),
+            ("briga.yaml", "include: [b.yaml]\nservices: {b: {image: outra}}\n"),
+        ]);
+        let all = load(&[dir.join("c.yaml")], &dir, &Vars::default()).unwrap();
+        let db = &all["services"]["db"];
+        assert_eq!((db["image"].as_str(), db["environment"]["SENHA"].as_str()), (Some("db:9"), Some("abc")));
+        let there = dir.join("banco");
+        assert_eq!(db["build"]["context"], there.to_str().unwrap());
+        assert_eq!(db["volumes"], json!([format!("{}:/d:ro", there.join("d").display()), "n:/n"]));
+        assert_eq!(all["secrets"]["s"]["file"], there.join("s.txt").to_str().unwrap());
+        assert_eq!((all["services"]["b"]["image"].as_str(), all.get("name")), (Some("b:1"), None));
+        for (file, why) in [("volta.yaml", "a si mesmo"), ("briga.yaml", "services.b já existe")] {
+            assert!(format!("{:#}", load(&[dir.join(file)], &dir, &Vars::default()).unwrap_err()).contains(why), "{file}");
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 

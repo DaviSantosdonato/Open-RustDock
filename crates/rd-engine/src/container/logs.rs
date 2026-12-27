@@ -134,7 +134,9 @@ impl Engine {
         let mut file = Tail::new(path.clone());
         let mut lines = Lines::default();
         let mut past = Vec::new();
-        for part in [old.with_extension("log.1"), old, path.with_extension("log.1")].into_iter().map(|p| fs::read(p).unwrap_or_default()).chain([file.more()]) {
+        let mut full: Vec<PathBuf> = (1..).map(|n| path.with_extension(format!("log.{n}"))).take_while(|p| p.is_file()).collect();
+        full.reverse();
+        for part in [old.with_extension("log.1"), old].into_iter().chain(full).map(|p| fs::read(p).unwrap_or_default()).chain([file.more()]) {
             lines.push(&part, &mut |l| past.push(read_piece(l)));
         }
         past.retain(|p| wanted(p, options));

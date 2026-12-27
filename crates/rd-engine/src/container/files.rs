@@ -61,6 +61,16 @@ pub fn tar_to<W: Write>(out: W) -> Builder<W> {
     Builder::new(out)
 }
 
+/// Um arquivo que só existe na memória.
+pub fn add_text(tar: &mut Builder<impl Write>, name: &str, text: &str, (uid, gid): (u64, u64), mode: u32) -> io::Result<()> {
+    let mut header = Header::new_gnu();
+    header.set_size(text.len() as u64);
+    header.set_mode(mode);
+    header.set_uid(uid);
+    header.set_gid(gid);
+    tar.append_data(&mut header, name, text.as_bytes())
+}
+
 /// Põe `path` no tar com o nome `name`, com tudo o que houver dentro. Os links
 /// vão como links. `owner` troca o dono; `skip` deixa caminhos de fora.
 pub fn pack(tar: &mut Builder<impl Write>, path: &Path, name: &Path, owner: Option<(u64, u64)>, skip: &dyn Fn(&Path) -> bool) -> io::Result<()> {

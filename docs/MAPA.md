@@ -21,7 +21,8 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 
 - [x] Compose: `up`, `down`, `ps`, `logs`, `build` e outros, com o mesmo `docker-compose.yml`, no terminal e no aplicativo.
 - [x] Compose: `network_mode: service:`, `cap_add`, `devices`, `dns`, `ulimits`, `privileged` e outros campos de ajuste fino.
-- [ ] Compose: `include`, `watch` e os campos que hoje só geram aviso.
+- [x] Compose: `include`, `watch`, `secrets` e `configs` escritos no projeto, `post_start`, `pre_stop`, `logging` e os outros comandos do dia a dia.
+- [ ] Compose: `gpus`, `domainname`, `blkio_config` e os campos mais raros, que hoje geram aviso.
 - [x] Comandos `stats`, `top`, `pause`, `unpause`, `rename`, `cp`, `diff`, `commit`, `save`, `load`, `export`, `import`, `port`, `attach`, `events`, `network connect` e `disconnect`, `container` e `image prune`.
 - [x] Teste de saúde (`HEALTHCHECK`), da imagem ou do Compose.
 - [x] Dispositivos (`--device`).

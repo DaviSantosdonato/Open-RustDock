@@ -7,6 +7,7 @@ mod file;
 pub(crate) mod model;
 pub(crate) mod up;
 mod vars;
+pub mod watch;
 pub mod yaml;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,6 +19,7 @@ use rd_engine::build::BuildEvent;
 use rd_engine::{ContainerRecord, Engine, PROJECT, SERVICE};
 use serde_json::Value;
 
+use model::{Hook, POST_START, PRE_STOP};
 pub use model::Project;
 pub use up::{one_off, pull_all, build_all, up, UpOptions};
 
@@ -30,6 +32,10 @@ pub const FOLDER: &str = "com.docker.compose.project.working_dir";
 /// O nome da rede ou do volume no arquivo.
 pub const NETWORK: &str = "com.docker.compose.network";
 pub const VOLUME: &str = "com.docker.compose.volume";
+
+/// Os comandos de `post_start` e `pre_stop`, para quem ligar ou parar sem ter o
+/// arquivo por perto.
+pub const HOOKS: &str = "openworld.rustdock.hooks";
 
 /// O que está acontecendo, para o terminal ou o aplicativo mostrarem.
 pub enum Say {
@@ -142,6 +148,40 @@ fn by_dependency(list: Vec<ContainerRecord>) -> Vec<Vec<ContainerRecord>> {
     levels.into_iter().map(|names| list.iter().filter(|c| names.iter().any(|n| n == service_of(c))).cloned().collect()).collect()
 }
 
+/// Roda em outro processo, para a saída não se misturar com a deste.
+pub(crate) fn run_hook(c: &ContainerRecord, hook: &Hook, tell: Tell) -> Result<()> {
+    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    cmd.arg("exec").args(hook.privileged.then_some("--privileged"));
+    for (flag, value) in [("--workdir", &hook.workdir), ("--user", &hook.user)] {
+        cmd.args(value.iter().flat_map(|v| [flag, v]));
+    }
+    for (name, value) in &hook.env {
+        cmd.arg("--env").arg(format!("{name}={value}"));
+    }
+    let out = cmd.arg(&c.config.id).args(&hook.command).stdin(std::process::Stdio::null()).output()?;
+    for line in [&out.stdout, &out.stderr].iter().flat_map(|o| String::from_utf8_lossy(o).lines().map(str::to_string).collect::<Vec<_>>()) {
+        tell(Say::Doing(format!("{}: {line}", c.config.name)));
+    }
+    if !out.status.success() {
+        bail!("{}: o comando {} terminou com erro {}", c.config.name, hook.command.join(" "), out.status.code().unwrap_or(1));
+    }
+    Ok(())
+}
+
+pub(crate) fn run_hooks(c: &ContainerRecord, when: &str, tell: Tell) -> Result<()> {
+    let all: BTreeMap<String, Vec<Hook>> = serde_json::from_str(label(c, HOOKS)).unwrap_or_default();
+    all.get(when).into_iter().flatten().try_for_each(|h| run_hook(c, h, tell))
+}
+
+/// Antes de parar. Se falhar, o contêiner para do mesmo jeito.
+pub(crate) fn before_stop(c: &ContainerRecord, tell: Tell) {
+    if c.state.status == rd_engine::container::Status::Running {
+        if let Err(e) = run_hooks(c, PRE_STOP, tell) {
+            tell(Say::Warning(format!("{e:#}")));
+        }
+    }
+}
+
 /// Faz `act` com vários ao mesmo tempo e conta cada um que termina. Devolve o
 /// primeiro erro, depois de tentar todos.
 fn together(list: &[ContainerRecord], done: &str, tell: Tell, act: impl Fn(&ContainerRecord) -> Result<()> + Sync) -> Result<()> {
@@ -162,18 +202,28 @@ fn together(list: &[ContainerRecord], done: &str, tell: Tell, act: impl Fn(&Cont
 }
 
 pub fn start(engine: &Engine, list: Vec<ContainerRecord>, tell: Tell) -> Result<()> {
-    by_dependency(list).iter().try_for_each(|g| together(g, "iniciado", tell, |c| Ok(engine.start_container(&c.config.id).map(drop)?)))
+    by_dependency(list).iter().try_for_each(|g| {
+        together(g, "iniciado", tell, |c| Ok(engine.start_container(&c.config.id).map(drop)?))?;
+        g.iter().filter(|c| !c.state.status.is_active()).try_for_each(|c| run_hooks(c, POST_START, tell))
+    })
 }
 
 pub fn stop(engine: &Engine, mut list: Vec<ContainerRecord>, timeout: Option<u64>, tell: Tell) -> Result<()> {
     list.retain(|c| c.state.status.is_active());
-    by_dependency(list).iter().rev().try_for_each(|g| together(g, "parado", tell, |c| Ok(engine.stop_container(&c.config.id, timeout)?)))
+    by_dependency(list).iter().rev().try_for_each(|g| {
+        g.iter().for_each(|c| before_stop(c, tell));
+        together(g, "parado", tell, |c| Ok(engine.stop_container(&c.config.id, timeout)?))
+    })
 }
 
 pub fn restart(engine: &Engine, list: Vec<ContainerRecord>, timeout: Option<u64>, tell: Tell) -> Result<()> {
     by_dependency(list)
         .iter()
-        .try_for_each(|g| together(g, "reiniciado", tell, |c| Ok(engine.restart_container(&c.config.id, timeout).map(drop)?)))
+        .try_for_each(|g| {
+            g.iter().for_each(|c| before_stop(c, tell));
+            together(g, "reiniciado", tell, |c| Ok(engine.restart_container(&c.config.id, timeout).map(drop)?))?;
+            g.iter().try_for_each(|c| run_hooks(c, POST_START, tell))
+        })
 }
 
 #[derive(Default)]
@@ -186,17 +236,21 @@ pub struct DownOptions {
     pub timeout: Option<u64>,
 }
 
+pub fn remove(engine: &Engine, list: Vec<ContainerRecord>, volumes: bool, tell: Tell) -> Result<()> {
+    by_dependency(list).iter().rev().try_for_each(|group| {
+        together(group, "removido", tell, |c| match engine.remove_container(&c.config.id, true, volumes) {
+            // Com `--rm` ele já saiu ao parar.
+            Err(_) if engine.read_record(&c.config.id).is_err() => Ok(()),
+            other => Ok(other.map(drop)?),
+        })
+    })
+}
+
 /// Para e remove tudo que é do projeto.
 pub fn down(engine: &Engine, project: &str, o: &DownOptions, tell: Tell) -> Result<()> {
     let list = containers(engine, project, &[])?;
     stop(engine, list.clone(), o.timeout, tell)?;
-    for group in by_dependency(list.clone()).iter().rev() {
-        together(group, "removido", tell, |c| match engine.remove_container(&c.config.id, true, o.volumes) {
-            // Com `--rm` ele já saiu ao parar.
-            Err(_) if engine.read_record(&c.config.id).is_err() => Ok(()),
-            other => Ok(other.map(drop)?),
-        })?;
-    }
+    remove(engine, list.clone(), o.volumes, tell)?;
     let ours = |labels: &BTreeMap<String, String>| labels.get(PROJECT).is_some_and(|p| p == project);
     let mut found = !list.is_empty();
     for network in engine.list_networks()?.iter().filter(|n| ours(&n.labels)) {

@@ -46,7 +46,8 @@ S=$($D up -d 2>&1); quero "up" "$?" 0; tem "conta o que fez" "$S" "loja-site-1 c
 quero "nomes" "$($D ps | awk 'NR>1{print $1}' | xargs)" "loja-banco-1 loja-site-1"
 tem "saúde no ps" "$($D ps banco)" "saudável"
 quero "migração rodou" "$($D exec -T banco cat /dados/migra)" migrado
-quero "porta" "$(timeout 3 nc 127.0.0.1 18080 </dev/null | head -1)" pagina
+# O servidor atende uma conexão por vez e leva um instante para voltar.
+for i in 1 2 3; do S=$(timeout 3 nc 127.0.0.1 18080 </dev/null | head -1); [ -n "$S" ] && break; sleep 0.3; done; quero "porta" "$S" pagina
 quero "variáveis, segredo e hosts" "$($D exec -T site sh -c 'echo "$SAUDACAO|$NUMERO"; cat /run/secrets/senha; grep -c "1.2.3.4.*fora" /etc/hosts' | tr '\n' ' ')" 'oi ${x}|1 segredo 1 '
 quero "acha pelo serviço, contêiner e apelido" "$($D exec -T banco sh -c 'for n in site loja-site-1 vitrine; do ping -c1 -W2 $n >/dev/null && printf "$n "; done')" "site loja-site-1 vitrine "
 quero "duas redes" "$($D exec -T site ls /sys/class/net | xargs)" "eth0 eth1 lo"

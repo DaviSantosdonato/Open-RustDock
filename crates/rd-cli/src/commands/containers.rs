@@ -298,6 +298,31 @@ fn row(engine: &Engine, c: &ContainerRecord, whole: bool, size: Option<u64>) -> 
     })
 }
 
+fn titles() -> Value {
+    json!({
+        "ID": "CONTAINER ID", "Names": "NAMES", "Image": "IMAGE", "Command": "COMMAND", "CreatedAt": "CREATED AT", "RunningFor": "CREATED", "Ports": "PORTS",
+        "State": "STATE", "Status": "STATUS", "Size": "SIZE", "Labels": "LABELS", "Mounts": "MOUNTS", "Networks": "NETWORKS", "LocalVolumes": "LOCAL VOLUMES",
+        "Name": "NAME", "Service": "SERVICE", "Project": "PROJECT", "Health": "HEALTH", "ExitCode": "EXIT CODE",
+    })
+}
+
+/// Para o `compose ps`, com os campos a mais que ele tem.
+pub fn print(engine: &Engine, list: &[ContainerRecord], format: &str) -> Result<()> {
+    let rows: Vec<Value> = list
+        .iter()
+        .map(|c| {
+            let mut row = row(engine, c, true, None);
+            row["Name"] = c.config.name.clone().into();
+            row["Service"] = crate::compose::service_of(c).into();
+            row["Project"] = c.config.labels.get(rd_engine::PROJECT).cloned().unwrap_or_default().into();
+            row["Health"] = c.state.health.map_or("".into(), |h| json!(h));
+            row["ExitCode"] = c.state.exit_code.unwrap_or(0).into();
+            row
+        })
+        .collect();
+    Template::new(format)?.print(&rows, &titles())
+}
+
 pub fn list(engine: &Engine, a: &PsArgs) -> Result<i32> {
     let last = if a.latest { Some(1) } else { a.last };
     let mut containers = engine.filter_containers(a.all || last.is_some(), &Filters::from_words(&a.list.filter)?)?;
@@ -310,11 +335,7 @@ pub fn list(engine: &Engine, a: &PsArgs) -> Result<i32> {
     let size = |c: &ContainerRecord| sizes.iter().find(|s| s.name == c.config.name).map(|s| s.size);
     if let Some(format) = &a.list.format {
         let rows: Vec<Value> = containers.iter().map(|c| row(engine, c, a.no_trunc, size(c))).collect();
-        let titles = json!({
-            "ID": "CONTAINER ID", "Names": "NAMES", "Image": "IMAGE", "Command": "COMMAND", "CreatedAt": "CREATED AT", "RunningFor": "CREATED", "Ports": "PORTS",
-            "State": "STATE", "Status": "STATUS", "Size": "SIZE", "Labels": "LABELS", "Mounts": "MOUNTS", "Networks": "NETWORKS", "LocalVolumes": "LOCAL VOLUMES",
-        });
-        return Template::new(format)?.print(&rows, &titles).map(|()| 0);
+        return Template::new(format)?.print(&rows, &titles()).map(|()| 0);
     }
     let short = |text: &str, max: usize| short_line(text, if a.no_trunc { usize::MAX } else { max });
     let mut table = Table::new(["CONTAINER ID", "IMAGEM", "COMANDO", "CRIADO", "STATUS", "PORTAS", "NOMES", if a.size { "TAMANHO" } else { "" }], &[]);

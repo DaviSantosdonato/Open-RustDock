@@ -257,6 +257,12 @@ pub struct CommonRunArgs {
     /// Pasta na memória: destino[:opções]
     #[arg(long, value_name = "DESTINO[:OPÇÕES]")]
     pub tmpfs: Vec<String>,
+    /// Como guardar os registros: json-file ou local
+    #[arg(long = "log-driver", value_name = "TIPO")]
+    pub log_driver: Option<String>,
+    /// Tamanho e quantidade dos arquivos de registro (max-size=10m, max-file=3); pode repetir
+    #[arg(long = "log-opt", value_name = "NOME=VALOR")]
+    pub log_opt: Vec<String>,
     /// Usa os volumes de outro contêiner
     #[arg(long = "volumes-from", value_name = "CONTÊINER[:ro]")]
     pub volumes_from: Vec<String>,
@@ -1109,6 +1115,18 @@ pub struct ComposeUp {
     /// Segundos de espera antes do SIGKILL ao parar
     #[arg(short = 't', long, value_name = "SEGUNDOS")]
     pub timeout: Option<u64>,
+    /// Cria tudo sem iniciar
+    #[arg(long = "no-start")]
+    pub no_start: bool,
+    /// Leva para os contêineres o que mudar nos arquivos (develop: watch:)
+    #[arg(short = 'w', long, conflicts_with = "detach")]
+    pub watch: bool,
+    /// Para tudo quando um dos contêineres parar
+    #[arg(long = "abort-on-container-exit", conflicts_with = "detach")]
+    pub abort_on_container_exit: bool,
+    /// Sai com o código deste serviço, e para tudo quando ele parar
+    #[arg(long = "exit-code-from", value_name = "SERVIÇO", conflicts_with = "detach")]
+    pub exit_code_from: Option<String>,
     /// Só estes serviços (e aqueles de que dependem)
     #[arg(value_name = "SERVIÇO")]
     pub services: Vec<String>,
@@ -1118,6 +1136,131 @@ pub struct ComposeUp {
 pub enum ComposeCmd {
     /// Cria e inicia os contêineres do projeto
     Up(ComposeUp),
+    /// Cria os contêineres sem iniciar
+    Create(ComposeUp),
+    /// Leva para os contêineres o que mudar nos arquivos (develop: watch:)
+    Watch {
+        /// Não sobe o projeto antes
+        #[arg(long = "no-up")]
+        no_up: bool,
+        #[arg(value_name = "SERVIÇO")]
+        services: Vec<String>,
+    },
+    /// Remove os contêineres parados do projeto
+    Rm {
+        /// Remove sem perguntar
+        #[arg(short = 'f', long)]
+        force: bool,
+        /// Para antes os que estiverem rodando
+        #[arg(short = 's', long)]
+        stop: bool,
+        /// Remove também os volumes sem nome deles
+        #[arg(short = 'v', long)]
+        volumes: bool,
+        #[arg(value_name = "SERVIÇO")]
+        services: Vec<String>,
+    },
+    /// Para os contêineres na hora
+    Kill {
+        /// Sinal a enviar
+        #[arg(short = 's', long, value_name = "SINAL")]
+        signal: Option<String>,
+        #[arg(value_name = "SERVIÇO")]
+        services: Vec<String>,
+    },
+    /// Congela os contêineres
+    Pause {
+        #[arg(value_name = "SERVIÇO")]
+        services: Vec<String>,
+    },
+    /// Solta os contêineres congelados
+    Unpause {
+        #[arg(value_name = "SERVIÇO")]
+        services: Vec<String>,
+    },
+    /// Espera os contêineres pararem e mostra o código de cada um
+    Wait {
+        #[arg(required = true, value_name = "SERVIÇO")]
+        services: Vec<String>,
+    },
+    /// Muda quantos contêineres cada serviço tem
+    Scale {
+        /// Não sobe os serviços de que estes dependem
+        #[arg(long = "no-deps")]
+        no_deps: bool,
+        #[arg(required = true, value_name = "SERVIÇO=NÚMERO")]
+        items: Vec<String>,
+    },
+    /// Mostra os processos dos contêineres
+    Top {
+        #[arg(value_name = "SERVIÇO")]
+        services: Vec<String>,
+    },
+    /// Mostra quanto os contêineres gastam
+    Stats {
+        /// Mostra uma vez e sai
+        #[arg(long = "no-stream")]
+        no_stream: bool,
+        #[arg(value_name = "SERVIÇO")]
+        services: Vec<String>,
+    },
+    /// Mostra em que porta do computador está uma porta do serviço
+    Port {
+        /// tcp ou udp
+        #[arg(long, default_value = "tcp", value_name = "PROTOCOLO")]
+        protocol: String,
+        /// Qual deles, quando o serviço tem vários
+        #[arg(long, default_value_t = 1, value_name = "N")]
+        index: u32,
+        #[arg(value_name = "SERVIÇO")]
+        service: String,
+        #[arg(value_name = "PORTA")]
+        port: u16,
+    },
+    /// Lista as imagens usadas pelos contêineres do projeto
+    Images {
+        /// Mostra só os IDs
+        #[arg(short = 'q', long)]
+        quiet: bool,
+        #[arg(value_name = "SERVIÇO")]
+        services: Vec<String>,
+    },
+    /// Copia arquivos entre um serviço e o computador
+    Cp {
+        /// Qual deles, quando o serviço tem vários
+        #[arg(long, default_value_t = 1, value_name = "N")]
+        index: u32,
+        #[command(flatten)]
+        copy: CpArgs,
+    },
+    /// Liga este terminal a um contêiner do serviço
+    Attach {
+        /// Sem mandar o que for digitado
+        #[arg(long = "no-stdin")]
+        no_stdin: bool,
+        /// Qual deles, quando o serviço tem vários
+        #[arg(long, default_value_t = 1, value_name = "N")]
+        index: u32,
+        #[arg(value_name = "SERVIÇO")]
+        service: String,
+    },
+    /// Envia as imagens dos serviços que têm build:
+    Push {
+        #[arg(value_name = "SERVIÇO")]
+        services: Vec<String>,
+    },
+    /// Lista os volumes do projeto
+    Volumes {
+        /// Mostra só os nomes
+        #[arg(short = 'q', long)]
+        quiet: bool,
+    },
+    /// Mostra a versão
+    Version {
+        /// Só o número
+        #[arg(long)]
+        short: bool,
+    },
     /// Para e remove os contêineres e as redes do projeto
     Down {
         /// Apaga também os volumes do projeto, com os dados
@@ -1141,6 +1284,12 @@ pub enum ComposeCmd {
         /// Mostra só os IDs
         #[arg(short = 'q', long)]
         quiet: bool,
+        /// Mostra só os nomes dos serviços
+        #[arg(long = "services")]
+        only_services: bool,
+        /// table, json ou um modelo, como no ps
+        #[arg(long, value_name = "MODELO")]
+        format: Option<String>,
         #[arg(value_name = "SERVIÇO")]
         services: Vec<String>,
     },
@@ -1235,11 +1384,36 @@ pub enum ComposeCmd {
         /// Nome do contêiner
         #[arg(long, value_name = "NOME")]
         name: Option<String>,
+        /// Diretório de trabalho
+        #[arg(short = 'w', long, value_name = "DIRETÓRIO")]
+        workdir: Option<String>,
+        /// Usuário (nome ou uid[:gid])
+        #[arg(short = 'u', long, value_name = "USUÁRIO")]
+        user: Option<String>,
+        /// Troca o programa inicial da imagem
+        #[arg(long, value_name = "PROGRAMA")]
+        entrypoint: Option<String>,
+        /// Publica uma porta; pode repetir
+        #[arg(short = 'p', long, value_name = "PORTA")]
+        publish: Vec<String>,
+        /// Publica as portas que o serviço tem no arquivo
+        #[arg(short = 'P', long = "service-ports", conflicts_with = "publish")]
+        service_ports: bool,
+        /// Monta uma pasta ou um volume; pode repetir
+        #[arg(short = 'v', long = "volume", value_name = "ORIGEM:DESTINO")]
+        volumes: Vec<String>,
         #[arg(required = true, trailing_var_arg = true, value_name = "SERVIÇO [COMANDO]")]
         words: Vec<String>,
     },
     /// Confere o arquivo e mostra como ficou
+    #[command(alias = "convert")]
     Config {
+        /// yaml ou json
+        #[arg(long, default_value = "yaml", value_parser = ["yaml", "json"])]
+        format: String,
+        /// Mostra só os perfis
+        #[arg(long)]
+        profiles: bool,
         /// Só confere
         #[arg(short = 'q', long)]
         quiet: bool,

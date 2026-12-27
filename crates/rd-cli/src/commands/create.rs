@@ -199,6 +199,9 @@ fn extra(a: &CommonRunArgs, memory: Option<u64>) -> Result<Extra> {
     for warning in parse::security(&a.security_opt, Path::new("."), &mut extra)? {
         eprintln!("aviso: {warning}");
     }
+    for warning in extra.set_logging(a.log_driver.as_deref().unwrap_or_default(), &parse::labels(&a.log_opt)?)? {
+        eprintln!("aviso: {warning}");
+    }
     Ok(extra)
 }
 

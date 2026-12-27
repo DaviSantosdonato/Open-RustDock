@@ -132,6 +132,7 @@ fn extra(body: &Value, host: &Value, warnings: &mut Vec<String>) -> Result<Extra
         ..Default::default()
     };
     warnings.extend(parse::security(&texts(host, "SecurityOpt"), Path::new("/"), &mut extra)?);
+    warnings.extend(extra.set_logging(&text(&host["LogConfig"], "Type").unwrap_or_default(), &map(&host["LogConfig"], "Config"))?);
     if host["DeviceRequests"].as_array().is_some_and(|d| !d.is_empty()) {
         return Err(wrong(400, "GPU ainda não funciona no Open RustDock"));
     }

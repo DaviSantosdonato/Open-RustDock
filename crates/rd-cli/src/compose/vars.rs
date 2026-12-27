@@ -28,6 +28,25 @@ impl Vars {
         std::env::var(name).ok().or_else(|| self.file.get(name).cloned())
     }
 
+    /// Para um arquivo incluído: começa com as mesmas.
+    pub fn child(&self) -> Vars {
+        Vars { file: self.file.clone(), ..Vars::default() }
+    }
+
+    /// Só o que ainda não tem valor.
+    pub fn read_defaults(&mut self, text: &str) -> Result<()> {
+        for (name, value) in dotenv(text, self)? {
+            if let Some(value) = value {
+                self.file.entry(name).or_insert(value);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn take_missing(&self, other: &Vars) {
+        self.missing.borrow_mut().append(&mut other.missing.borrow_mut());
+    }
+
     pub fn missing(&self) -> Vec<String> {
         self.missing.take().into_iter().collect()
     }

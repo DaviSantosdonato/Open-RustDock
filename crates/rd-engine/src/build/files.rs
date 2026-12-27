@@ -86,13 +86,13 @@ impl Filter {
         Ok(Filter(rules))
     }
 
-    fn ignores(&self, path: &str) -> bool {
+    pub fn ignores(&self, path: &str) -> bool {
         let parents = path.match_indices('/').map(|(i, _)| &path[..i]);
         let all: Vec<&str> = parents.chain([path]).collect();
         self.0.iter().rev().find(|(re, _)| all.iter().any(|p| re.is_match(p))).is_some_and(|(_, ignore)| *ignore)
     }
 
-    fn has_exceptions(&self) -> bool {
+    pub fn has_exceptions(&self) -> bool {
         self.0.iter().any(|(_, ignore)| !ignore)
     }
 }
