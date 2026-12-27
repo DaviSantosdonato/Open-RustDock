@@ -2,6 +2,7 @@
 
 mod args;
 mod commands;
+mod motor;
 mod parse;
 mod table;
 mod desktop_api;
@@ -24,6 +25,10 @@ fn main() {
 }
 
 fn real_main() -> Result<i32> {
+    #[cfg(target_os = "linux")]
+    if let Some(code) = motor::as_mount() {
+        return Ok(code);
+    }
     let cli = Cli::parse();
     match cli.command {
         // Subcomandos internos: nada de abrir motor nem imprimir nada antes.
@@ -65,5 +70,6 @@ fn real_main() -> Result<i32> {
         Cmd::SelfTest => commands::cmd_self_test(),
         Cmd::Update(a) => update::run(a.check),
         Cmd::DesktopApi => desktop_api::run(),
+        Cmd::EngineReplace => motor::replace(),
     }
 }

@@ -27,7 +27,7 @@ O workflow [`quality.yml`](.github/workflows/quality.yml) roda o mesmo portão e
 
 ### Bonito em qualquer tamanho
 
-- [ ] A logo segue a identidade visual do Open World (`brand/BRAND.md`): fundo creme `#f9f8f4`, símbolo escuro `#1b1f27`, detalhe ciano `#00e5ff`, sem carinha, símbolo de ferramenta.
+- [ ] A logo segue a identidade visual do Open World: fundo creme `#f9f8f4`, símbolo escuro `#1b1f27`, detalhe ciano `#00e5ff`.
 - [ ] A tipografia do app desktop e dos prints é Segoe UI.
 - [ ] Ficou igual ou mais bonito que a versão anterior, nunca pior.
 

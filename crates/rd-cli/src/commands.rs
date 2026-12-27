@@ -214,7 +214,7 @@ fn mount_arg_to_spec(engine: &Engine, arg: MountArg) -> Result<MountSpec> {
     }
 }
 
-fn prepare_create(engine: &Engine, a: &CommonRunArgs) -> Result<CreateOptions> {
+pub(crate) fn prepare_create(engine: &Engine, a: &CommonRunArgs) -> Result<CreateOptions> {
     // 0) sem runtime Linux não há como rodar contêiner; avisa antes de baixar nada.
     if let Err(e) = rd_engine::runtime::ensure_supported() {
         bail!("{e}");

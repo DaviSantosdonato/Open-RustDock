@@ -1,12 +1,14 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Connection {
+    pub light: bool,
+    /// Windows: usar um motor instalado pela pessoa em outro Linux do WSL.
     pub wsl: bool,
     pub distro: String,
     pub executable: String,
@@ -28,6 +30,7 @@ impl Default for Connection {
             })
             .unwrap_or_else(|| "rustdock".into());
         Self {
+            light: false,
             wsl: false,
             distro: String::new(),
             executable,
@@ -61,33 +64,70 @@ pub fn save(c: &Connection) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
-fn command(c: &Connection) -> Result<Command, String> {
-    if c.executable.trim().is_empty() {
-        return Err("Executável não configurado".into());
-    }
-    let mut cmd = if c.wsl {
-        if !cfg!(windows) {
-            return Err("A conexão WSL está disponível apenas no Windows".into());
-        }
-        let mut cmd = Command::new("wsl.exe");
-        if !c.distro.trim().is_empty() {
-            cmd.args(["--distribution", c.distro.trim()]);
-        }
-        cmd.args(["--exec", c.executable.trim()]);
-        cmd
-    } else {
-        Command::new(c.executable.trim())
-    };
-    cmd.arg("__desktop-api")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+/// Não deixa piscar uma janela preta a cada pedido.
+pub fn hidden(cmd: &mut Command) -> &mut Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
+        cmd.creation_flags(0x0800_0000);
     }
-    Ok(cmd)
+    cmd
+}
+
+/// O motor, pronto para receber argumentos.
+fn engine(c: &Connection) -> Command {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("wsl.exe");
+        if !c.wsl {
+            cmd.args(["-d", crate::engine::DISTRO, "--cd", "/", "--exec", crate::engine::PROGRAM]);
+        } else {
+            if !c.distro.trim().is_empty() {
+                cmd.args(["-d", c.distro.trim()]);
+            }
+            cmd.args(["--exec", c.executable.trim()]);
+        }
+        cmd
+    }
+    #[cfg(not(windows))]
+    Command::new(c.executable.trim())
+}
+
+/// Abre um terminal do sistema já dentro do contêiner.
+#[cfg(windows)]
+pub fn terminal(c: &Connection, id: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    engine(c)
+        .args(["exec", "-it", id, "/bin/sh"])
+        .creation_flags(0x10) // CREATE_NEW_CONSOLE
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Não deu para abrir o terminal: {e}"))
+}
+
+/// O caminho de uma pasta do Windows visto pelo Linux: `C:\x` vira `/mnt/c/x`.
+pub fn linux_path(path: &str) -> String {
+    let path = path.trim();
+    let mut chars = path.chars();
+    match (chars.next(), chars.next()) {
+        (Some(drive), Some(':')) if drive.is_ascii_alphabetic() => {
+            format!("/mnt/{}{}", drive.to_ascii_lowercase(), path[2..].replace('\\', "/"))
+        }
+        _ => path.to_string(),
+    }
+}
+
+fn spawn(c: &Connection, payload: &Value) -> Result<(Child, ChildStdin), String> {
+    let mut child = hidden(engine(c).arg("__desktop-api"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Não foi possível abrir o motor: {e}"))?;
+    let mut stdin = child.stdin.take().ok_or("Motor sem entrada")?;
+    // Se o motor morreu antes de ler, o motivo sai na resposta.
+    let _ = stdin.write_all(format!("{payload}\n").as_bytes()).and_then(|()| stdin.flush());
+    Ok((child, stdin))
 }
 
 fn diagnostic(bytes: &[u8]) -> String {
@@ -116,7 +156,7 @@ fn decode(bytes: &[u8], stderr: &[u8]) -> Result<Value, String> {
     let response: Value = serde_json::from_slice(bytes).map_err(|_| {
         let detail = diagnostic(stderr);
         if detail.is_empty() {
-            "O motor não respondeu. Confira o caminho do executável em Conexão.".into()
+            "O motor não respondeu".into()
         } else {
             format!("Não foi possível conectar ao motor: {detail}")
         }
@@ -133,25 +173,62 @@ fn decode(bytes: &[u8], stderr: &[u8]) -> Result<Value, String> {
     Ok(response["data"].clone())
 }
 
-pub fn request(c: &Connection, payload: &Value) -> Result<Value, String> {
-    let mut child = command(c)?.spawn().map_err(|e| {
-        format!("Não foi possível abrir o motor: {e}. Confira Conexão e a instalação do RustDock.")
-    })?;
-    let bytes = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
-    if let Some(mut stdin) = child.stdin.take() {
-        if let Err(e) = stdin.write_all(&bytes) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("Falha ao enviar a solicitação: {e}"));
+/// Faz um pedido e espera. `progress` recebe os avisos de andamento.
+pub fn request(c: &Connection, payload: &Value, mut progress: impl FnMut(&Value)) -> Result<Value, String> {
+    let (mut child, stdin) = spawn(c, payload)?;
+    drop(stdin);
+    let mut answer = String::new();
+    for line in BufReader::new(child.stdout.take().ok_or("Motor sem saída")?).lines() {
+        let line = line.map_err(|e| e.to_string())?;
+        match serde_json::from_str::<Value>(&line) {
+            Ok(v) if v["progress"].is_object() => progress(&v["progress"]),
+            _ => answer = line,
         }
     }
     let output = child.wait_with_output().map_err(|e| e.to_string())?;
-    decode(&output.stdout, &output.stderr)
+    decode(answer.as_bytes(), &output.stderr)
+}
+
+/// O aviso contínuo de mudanças. Enquanto existir, também segura o Linux do
+/// motor ligado; ao sumir, o processo do outro lado termina sozinho.
+pub struct Watch {
+    child: Child,
+    _stdin: ChildStdin,
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Chama `changed` a cada estado novo e, no fim, com o motivo de ter parado.
+pub fn watch(c: &Connection, mut changed: impl FnMut(Result<Value, String>) + Send + 'static) -> Result<Watch, String> {
+    let (mut child, stdin) = spawn(c, &serde_json::json!({"action": "watch"}))?;
+    let stdout = child.stdout.take().ok_or("Motor sem saída")?;
+    let mut stderr = child.stderr.take().ok_or("Motor sem saída")?;
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            changed(decode(line.as_bytes(), b""));
+        }
+        let mut detail = Vec::new();
+        let _ = stderr.read_to_end(&mut detail);
+        let detail = diagnostic(&detail);
+        changed(Err(if detail.is_empty() { "O motor parou".into() } else { detail }));
+    });
+    Ok(Watch { child, _stdin: stdin })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn windows_folders_become_linux_paths() {
+        assert_eq!(linux_path(r"C:\Users\Ana\site"), "/mnt/c/Users/Ana/site");
+        assert_eq!(linux_path("dados"), "dados");
+        assert_eq!(linux_path("/srv/site"), "/srv/site");
+    }
     #[test]
     fn validates_protocol_and_errors() {
         assert_eq!(

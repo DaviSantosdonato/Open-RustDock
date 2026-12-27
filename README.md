@@ -10,12 +10,12 @@ Motor de contêineres Linux escrito em Rust, com linha de comando e aplicativo d
 
 ## O que está disponível
 
-- Contêineres — criar, iniciar, parar, reiniciar, remover, consultar detalhes e ver logs.
+- Contêineres — criar com porta, variáveis, pastas, volumes e rede; iniciar, parar, reiniciar, remover, abrir no navegador e ver os registros ao vivo.
 - Imagens OCI/Docker — baixar, listar, remover, construir com Dockerfile e enviar ao registro pela CLI.
 - Volumes e redes — listar, criar e remover.
 - Armazenamento local e comandos de diagnóstico pela CLI.
 
-O motor executa contêineres no Linux. No Windows, o aplicativo desktop pode conectar-se a um motor instalado no WSL 2. A CLI nativa do Windows também permite trabalhar com imagens e registros, mas não executa contêineres Linux diretamente.
+O motor executa contêineres no Linux. No Windows, o aplicativo já traz o motor e cria sozinho um Linux mínimo para ele no WSL 2. A CLI nativa do Windows também permite trabalhar com imagens e registros, mas não executa contêineres Linux diretamente.
 
 ## Compilar
 
@@ -29,7 +29,7 @@ Os executáveis ficam em `target/debug`. Para compilar em modo otimizado, acresc
 
 ## Usar no Linux
 
-Compile os dois programas e abra `target/debug/rustdock-desktop`. O aplicativo procura `rustdock` na mesma pasta. Se estiver em outro lugar, configure o caminho em **Conexão**.
+Compile os dois programas e abra `target/debug/rustdock-desktop`. O aplicativo procura `rustdock` na mesma pasta. Se estiver em outro lugar, informe o caminho em **Ajustes**.
 
 ```sh
 ./target/debug/rustdock-desktop
@@ -43,17 +43,18 @@ Os contêineres acessam a internet sem `iptables` instalado (o motor fala direto
 
 O que já funciona e o que ainda falta para chegar no Docker está no [mapa do projeto](docs/MAPA.md).
 
-## Usar no Windows com WSL 2
+## Usar no Windows
 
-1. Tenha uma distribuição Linux no WSL 2, como Ubuntu, com Rust e Cargo instalados.
-2. Dentro dessa distribuição, abra a pasta do projeto e compile a CLI com `cargo build --locked --release -p rd-cli`.
-3. Copie `target/release/rustdock` para uma pasta de executáveis da distribuição, ou use o caminho absoluto desse arquivo na configuração do aplicativo.
-4. Compile o aplicativo no Windows com `cargo build --locked --release -p rd-cli -p rd-desktop` e abra `target/release/rustdock-desktop.exe`.
-5. Em **Conexão**, ative WSL, informe a distribuição se necessário e indique o caminho Linux do executável. Salve para conectar.
+Abra o aplicativo. Na primeira vez ele cria o `open-rustdock`, um Linux só do motor no WSL 2, com nada além do próprio motor. Os outros Linux da pessoa não são alterados. Se o Windows ainda não tiver o WSL 2, o aplicativo oferece a instalação.
 
-Sem WSL, o aplicativo pode usar a CLI do Windows para imagens e armazenamento. Para executar contêineres Linux, configure a conexão WSL.
+Os contêineres continuam rodando quando o aplicativo é fechado. Os dados ficam em `%USERPROFILE%\.rustdock\motor`. Para apagar tudo, inclusive contêineres, imagens e volumes, use `wsl --unregister open-rustdock`.
 
-O aplicativo e a CLI usados na conexão precisam ser da mesma versão do protocolo. A distribuição interna `docker-desktop` não deve ser usada como ambiente de desenvolvimento. O armazenamento do motor fica na distribuição escolhida, normalmente em `~/.rustdock`. É possível alterar a pasta com `RUSTDOCK_HOME` ao executar a CLI.
+Quem prefere cuidar do motor em outro Linux do WSL pode apontar para ele em **Ajustes**.
+
+Para compilar o aplicativo com o motor dentro:
+
+1. No Linux, compile o motor em um arquivo só: `RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --release --target x86_64-unknown-linux-gnu -p rd-cli`.
+2. No Windows, aponte `RUSTDOCK_LINUX_ENGINE` para esse arquivo e rode `cargo build --locked --release -p rd-desktop`.
 
 ## Desenvolvimento
 
@@ -68,17 +69,9 @@ Testes de execução real de contêineres exigem Linux com os recursos e permiss
 
 ## Telas
 
-O aplicativo desktop é nativo (sem servidor HTTP) e usa a identidade visual do Open World: fundo creme, tons escuros `#1b1f27` e destaque ciano `#00e5ff`.
+O aplicativo é nativo, sem servidor HTTP, e segue o visual do Open World: escuro por padrão, com tema claro em **Ajustes**.
 
-| Tela | O que faz |
-| --- | --- |
-| Visão geral | Contadores de contêineres, imagens, volumes e disco; estado do motor e armazenamento. |
-| Contêineres | Iniciar, parar, reiniciar, remover, ver logs e detalhes de cada contêiner. |
-| Imagens | Baixar (`pull`), listar, remover imagens locais. |
-| Volumes | Criar e remover volumes persistentes. |
-| Redes | Criar e remover redes personalizadas. |
-
-*Prints serão adicionados em `docs/img/` após os primeiros testes de execução real.*
+<p align="center"><img src="docs/img/conteineres.png" alt="Lista de contêineres" width="100%"></p>
 
 ## Baixar
 

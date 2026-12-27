@@ -1,10 +1,12 @@
 //! Protocolo JSON local usado pelo aplicativo desktop. Não abre portas de rede.
 use anyhow::{anyhow, bail, Result};
-use rd_engine::container::PortSpec;
-use rd_engine::{create_options_from_image, state_view, Engine, PullPolicy};
+use clap::Parser;
+use rd_core::registry::ProgressEvent;
+use rd_engine::{state_view, Engine, PullPolicy};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
+use std::time::{Duration, Instant};
 
 const VERSION: u32 = 1;
 const MAX_REQUEST: u64 = 64 * 1024;
@@ -13,14 +15,28 @@ const MAX_REQUEST: u64 = 64 * 1024;
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     Snapshot {},
+    /// Manda o estado agora e a cada mudança, até o aplicativo fechar a entrada.
+    Watch {},
     Pull {
         image: String,
     },
     Run {
         image: String,
-        name: Option<String>,
-        host_port: Option<u16>,
-        container_port: Option<u16>,
+        #[serde(default)]
+        name: String,
+        /// Como no terminal: `8080:80`, `CHAVE=valor`, `origem:destino`.
+        #[serde(default)]
+        ports: Vec<String>,
+        #[serde(default)]
+        env: Vec<String>,
+        #[serde(default)]
+        volumes: Vec<String>,
+        #[serde(default)]
+        network: String,
+        #[serde(default)]
+        always_on: bool,
+        #[serde(default)]
+        command: String,
     },
     Start {
         id: String,
@@ -64,58 +80,118 @@ fn required(value: &str, field: &str) -> Result<()> {
     Ok(())
 }
 
+fn line(value: &Value) -> std::io::Result<()> {
+    let mut out = std::io::stdout().lock();
+    serde_json::to_writer(&mut out, value)?;
+    writeln!(out)?;
+    out.flush()
+}
+
+/// Avisa o andamento do download, sem inundar o aplicativo de mensagens.
+#[derive(Default)]
+struct Progress {
+    last: Option<Instant>,
+}
+
+impl Progress {
+    fn sink(mut self) -> impl FnMut(ProgressEvent) {
+        move |event| {
+            let (text, done) = match event {
+                ProgressEvent::Resolving { .. } => ("Procurando a imagem".to_string(), 0.0),
+                ProgressEvent::LayerProgress { index, total, downloaded, size } => {
+                    if self.last.is_some_and(|t| t.elapsed() < Duration::from_millis(120)) {
+                        return;
+                    }
+                    let part = downloaded as f64 / size.max(1) as f64;
+                    (format!("Baixando parte {} de {total}", index + 1), (index as f64 + part.min(1.0)) / total.max(1) as f64)
+                }
+                ProgressEvent::Extracting { .. } => ("Preparando os arquivos".to_string(), 1.0),
+                _ => return,
+            };
+            self.last = Some(Instant::now());
+            let _ = line(&json!({"version": VERSION, "progress": {"text": text, "done": done}}));
+        }
+    }
+}
+
+fn snapshot(engine: &Engine) -> Result<Value> {
+    let err = |e: rd_core::Error| anyhow!(e.to_string());
+    let containers = engine.list_containers(true).map_err(err)?;
+    Ok(json!({
+        "info": engine.info().map_err(err)?,
+        "runtime_supported": rd_engine::runtime::is_supported(),
+        "containers": containers.iter().map(state_view).collect::<Vec<_>>(),
+        "images": engine.list_images().map_err(err)?,
+        "volumes": engine.list_volumes().map_err(err)?,
+        "networks": engine.list_networks().map_err(err)?,
+    }))
+}
+
+fn watch(engine: &Engine) -> Result<Value> {
+    std::thread::spawn(|| {
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        std::process::exit(0);
+    });
+    let mut last = Value::Null;
+    loop {
+        let start = Instant::now();
+        // Um arquivo pode estar no meio de uma troca: a próxima volta pega.
+        if let Ok(now) = snapshot(engine) {
+            if now != last {
+                line(&json!({"version": VERSION, "ok": true, "data": now}))?;
+                last = now;
+            }
+        }
+        // Medir volumes grandes custa: descansa sempre bem mais do que trabalha.
+        std::thread::sleep((start.elapsed() * 20).max(Duration::from_secs(1)));
+    }
+}
+
 fn execute(request: Request) -> Result<Value> {
     let engine = Engine::open().map_err(|e| anyhow!(e.to_string()))?;
     let err = |e: rd_core::Error| anyhow!(e.to_string());
     Ok(match request {
-        Request::Snapshot {} => {
-            let containers = engine.list_containers(true).map_err(err)?;
-            json!({
-                "info": engine.info().map_err(err)?,
-                "runtime_supported": rd_engine::runtime::is_supported(),
-                "containers": containers.iter().map(state_view).collect::<Vec<_>>(),
-                "images": engine.list_images().map_err(err)?,
-                "volumes": engine.list_volumes().map_err(err)?,
-                "networks": engine.list_networks().map_err(err)?,
-            })
-        }
+        Request::Snapshot {} => snapshot(&engine)?,
+        Request::Watch {} => return watch(&engine),
         Request::Pull { image } => {
             required(&image, "imagem")?;
-            engine.pull(&image, None, &mut |_| {}).map_err(err)?;
+            engine.pull(&image, None, &mut Progress::default().sink()).map_err(err)?;
             json!({"message": format!("Imagem {image} baixada")})
         }
-        Request::Run {
-            image,
-            name,
-            host_port,
-            container_port,
-        } => {
+        Request::Run { image, name, ports, env, volumes, network, always_on, command } => {
             rd_engine::runtime::ensure_supported().map_err(err)?;
             required(&image, "imagem")?;
-            if host_port.is_some() != container_port.is_some()
-                || host_port == Some(0)
-                || container_port == Some(0)
-            {
-                bail!("informe as duas portas, de 1 a 65535, ou deixe ambas vazias");
+            // Valida tudo pelo mesmo caminho do terminal antes de baixar.
+            let mut args = vec!["rustdock".to_string(), "create".into(), "--pull=missing".into()];
+            for (flag, value) in [("name", &name), ("network", &network)] {
+                if !value.trim().is_empty() {
+                    args.push(format!("--{flag}={}", value.trim()));
+                }
             }
-            let resolved = engine
-                .ensure_image(&image, None, PullPolicy::Missing, None)
-                .map_err(err)?;
-            let mut opts = create_options_from_image(&image, &resolved);
-            opts.name = name.filter(|n| !n.trim().is_empty());
-            if let (Some(host_port), Some(container_port)) = (host_port, container_port) {
-                opts.ports.push(PortSpec {
-                    host_ip: "127.0.0.1".into(),
-                    host_port,
-                    container_port,
-                    protocol: "tcp".into(),
-                });
+            for (flag, values) in [("publish", &ports), ("env", &env), ("volume", &volumes)] {
+                args.extend(values.iter().filter(|v| !v.trim().is_empty()).map(|v| format!("--{flag}={}", v.trim())));
             }
-            let record = engine.create_container(opts).map_err(err)?;
-            let id = record.config.id;
+            if always_on {
+                args.push("--restart=always".into());
+            }
+            args.push("--".into());
+            args.push(image.trim().to_string());
+            args.extend(crate::parse::split_words(&command).map_err(|e| anyhow!(e))?);
+            let cli = crate::args::Cli::try_parse_from(args).map_err(|e| anyhow!(e.to_string()))?;
+            let crate::args::Cmd::Create(create) = cli.command else { bail!("pedido inválido") };
+            if !name.trim().is_empty() && engine.get_container(name.trim()).is_ok() {
+                bail!("já existe um contêiner chamado {}", name.trim());
+            }
             engine
-                .start_container(&id)
-                .map_err(|e| anyhow!("contêiner criado ({id}), mas não iniciou: {e}"))?;
+                .ensure_image(image.trim(), None, PullPolicy::Missing, Some(&mut Progress::default().sink()))
+                .map_err(err)?;
+            let opts = crate::commands::prepare_create(&engine, &create.common)?;
+            let id = engine.create_container(opts).map_err(err)?.config.id;
+            if let Err(e) = engine.start_container(&id) {
+                // Quem clicou em criar não quer um contêiner quebrado na lista.
+                let _ = engine.remove_container(&id, true, false);
+                bail!("o contêiner não iniciou: {e}");
+            }
             json!({"message": "Contêiner iniciado", "id": id})
         }
         Request::Start { id } => {
@@ -135,7 +211,7 @@ fn execute(request: Request) -> Result<Value> {
         }
         Request::Remove { id } => {
             required(&id, "contêiner")?;
-            engine.remove_container(&id, false, false).map_err(err)?;
+            engine.remove_container(&id, true, false).map_err(err)?;
             json!({"message": "Contêiner removido"})
         }
         Request::Logs { id } => {
@@ -182,9 +258,7 @@ fn execute(request: Request) -> Result<Value> {
 
 fn read_request() -> Result<Request> {
     let mut bytes = Vec::new();
-    std::io::stdin()
-        .take(MAX_REQUEST + 1)
-        .read_to_end(&mut bytes)?;
+    std::io::stdin().lock().take(MAX_REQUEST + 1).read_until(b'\n', &mut bytes)?;
     if bytes.len() as u64 > MAX_REQUEST {
         bail!("requisição grande demais");
     }
@@ -200,10 +274,7 @@ pub fn run() -> Result<i32> {
             1,
         ),
     };
-    let stdout = std::io::stdout();
-    let mut out = stdout.lock();
-    serde_json::to_writer(&mut out, &response)?;
-    writeln!(out)?;
+    line(&response)?;
     Ok(code)
 }
 
@@ -215,7 +286,7 @@ mod tests {
         assert!(serde_json::from_str::<Request>(r#"{"action":"snapshot","extra":1}"#).is_err());
         assert!(serde_json::from_str::<Request>(r#"{"action":"unknown"}"#).is_err());
         assert!(serde_json::from_str::<Request>(
-            r#"{"action":"run","image":"alpine","host_port":70000}"#
+            r#"{"action":"run","image":"alpine","ports":8080}"#
         )
         .is_err());
     }

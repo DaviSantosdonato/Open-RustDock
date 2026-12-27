@@ -90,6 +90,9 @@ pub enum Cmd {
     /// Protocolo local do aplicativo desktop
     #[command(name = "__desktop-api", hide = true)]
     DesktopApi,
+    /// Troca o motor instalado pelo que chegar na entrada padrão
+    #[command(name = "__engine-replace", hide = true)]
+    EngineReplace,
 
     // ---- subcomandos internos (chamados pelo próprio motor) ----
     #[command(name = "__supervise", hide = true)]
