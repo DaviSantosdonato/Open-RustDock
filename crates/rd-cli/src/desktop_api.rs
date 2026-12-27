@@ -3,16 +3,19 @@ use anyhow::{bail, Result};
 use clap::Parser;
 use rd_core::registry::ProgressEvent;
 use rd_engine::build::BuildEvent;
+use rd_engine::container::stats::{total_memory, Sample};
 use rd_engine::{state_view, Engine};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::{BufRead, Read, Write};
 use std::time::{Duration, Instant};
 
 use crate::compose::{self, Say};
 
 const VERSION: u32 = 1;
-const MAX_REQUEST: u64 = 64 * 1024;
+/// Cabe o maior texto que a tela deixa editar.
+const MAX_REQUEST: u64 = 8 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -53,8 +56,51 @@ enum Request {
     Remove {
         id: String,
     },
-    Logs {
+    /// As últimas linhas e, enquanto o contêiner roda, cada linha nova.
+    Follow {
         id: String,
+    },
+    Pause {
+        id: String,
+    },
+    Unpause {
+        id: String,
+    },
+    /// Um programa com terminal. Depois do pedido, cada linha da entrada é
+    /// `{"keys": "..."}` ou `{"rows": 30, "cols": 100}`; a saída vem crua.
+    Terminal {
+        id: String,
+        rows: u16,
+        cols: u16,
+    },
+    ListFiles {
+        id: String,
+        path: String,
+    },
+    ReadFile {
+        id: String,
+        path: String,
+    },
+    WriteFile {
+        id: String,
+        path: String,
+        text: String,
+    },
+    RemoveFile {
+        id: String,
+        path: String,
+    },
+    /// Do contêiner para uma pasta do computador.
+    CopyOut {
+        id: String,
+        path: String,
+        to: String,
+    },
+    /// Do computador para uma pasta do contêiner.
+    CopyIn {
+        id: String,
+        from: String,
+        to: String,
     },
     Inspect {
         id: String,
@@ -62,6 +108,8 @@ enum Request {
     RemoveImage {
         image: String,
     },
+    /// Apaga as imagens que nenhum contêiner usa.
+    PruneImages {},
     CreateVolume {
         name: String,
     },
@@ -183,11 +231,102 @@ fn snapshot(engine: &Engine) -> Result<Value> {
     }))
 }
 
-fn watch(engine: &Engine) -> Result<Value> {
+/// Conta de tempos em tempos quanto cada contêiner gasta.
+fn usage(engine: &Engine) {
+    let mut before: HashMap<String, Sample> = HashMap::new();
+    let mut last = Value::Null;
+    loop {
+        let mut now = HashMap::new();
+        let mut list = serde_json::Map::new();
+        for c in engine.list_containers(false).unwrap_or_default() {
+            let Ok(sample) = engine.container_stats(&c.config.id) else { continue };
+            let cpu = before.get(&c.config.id).map_or(0.0, |b| sample.cpu_percent(b));
+            let (rx, tx) = sample.traffic();
+            list.insert(
+                c.config.id.clone(),
+                json!({
+                    "cpu": (cpu * 100.0).round() / 100.0, "memory": sample.memory, "limit": sample.memory_limit, "programs": sample.pids,
+                    "received": rx, "sent": tx, "read": sample.read_bytes, "written": sample.write_bytes,
+                }),
+            );
+            now.insert(c.config.id, sample);
+        }
+        before = now;
+        let usage = json!({"containers": list, "cpus": std::thread::available_parallelism().map_or(1, usize::from), "memory": total_memory()});
+        if usage != last {
+            if line(&json!({"version": VERSION, "ok": true, "usage": usage})).is_err() {
+                return;
+            }
+            last = usage;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+/// Termina junto com quem nos abriu.
+fn while_open() {
     std::thread::spawn(|| {
         let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
         std::process::exit(0);
     });
+}
+
+fn follow(engine: &Engine, id: &str) -> Result<Value> {
+    while_open();
+    engine.container_logs(id, Some(1000), true, &mut |text| {
+        if line(&json!({"line": text})).is_err() {
+            std::process::exit(0);
+        }
+    })?;
+    Ok(Value::Null)
+}
+
+#[cfg(target_os = "linux")]
+fn terminal(engine: &Engine, id: &str, rows: u16, cols: u16) -> Result<Value> {
+    use crate::serve::exec::{open_terminal, own_session, set_size};
+    // O bash, se a imagem tiver.
+    const SHELL: &str = "command -v bash >/dev/null 2>&1 && exec bash; exec sh";
+    let (mut ours, theirs) = open_terminal()?;
+    set_size(&ours, rows.max(2), cols.max(2));
+    let mut cmd = std::process::Command::new("/proc/self/exe");
+    cmd.args(["exec", "-it", "-e", "TERM=xterm-256color", id, "/bin/sh", "-c", SHELL]).env("RUSTDOCK_HOME", engine.store.root());
+    own_session(&mut cmd, true);
+    let mut child = cmd.stdin(theirs.try_clone()?).stdout(theirs.try_clone()?).stderr(theirs).spawn()?;
+    drop(cmd);
+    let mut keys = ours.try_clone()?;
+    std::thread::spawn(move || {
+        for order in std::io::stdin().lines().map_while(|l| l.ok()) {
+            let Ok(order) = serde_json::from_str::<Value>(&order) else { continue };
+            if let Some(text) = order["keys"].as_str() {
+                let _ = keys.write_all(text.as_bytes());
+            }
+            if let (Some(rows), Some(cols)) = (order["rows"].as_u64(), order["cols"].as_u64()) {
+                set_size(&keys, rows as u16, cols as u16);
+            }
+        }
+        std::process::exit(0);
+    });
+    let (mut buffer, mut out) = ([0; 16 * 1024], std::io::stdout().lock());
+    while let Ok(n @ 1..) = ours.read(&mut buffer) {
+        out.write_all(&buffer[..n]).and_then(|()| out.flush())?;
+    }
+    std::process::exit(child.wait()?.code().unwrap_or(1))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn terminal(_: &Engine, _: &str, _: u16, _: u16) -> Result<Value> {
+    bail!("o terminal do contêiner precisa do Linux")
+}
+
+fn copy(engine: &Engine, source: String, target: String) -> Result<()> {
+    let cli = crate::args::Cli::try_parse_from(["rustdock", "cp", "--", &source, &target])?;
+    let crate::args::Cmd::Cp(args) = cli.command else { bail!("pedido inválido") };
+    crate::commands::files::copy(engine, &args).map(drop)
+}
+
+fn watch(engine: &Engine) -> Result<Value> {
+    std::thread::spawn(|| Engine::open().map(|e| usage(&e)));
+    while_open();
     let mut last = Value::Null;
     loop {
         let start = Instant::now();
@@ -262,14 +401,40 @@ fn execute(request: Request) -> Result<Value> {
             engine.remove_container(&id, true, false)?;
             json!({"message": "Contêiner removido"})
         }
-        Request::Logs { id } => {
-            required(&id, "contêiner")?;
-            let mut lines = Vec::new();
-            engine
-                .container_logs(&id, Some(300), false, &mut |line| {
-                    lines.push(line.to_string())
-                })?;
-            json!({"text": lines.join("\n")})
+        Request::Follow { id } => return follow(&engine, &id),
+        Request::Terminal { id, rows, cols } => return terminal(&engine, &id, rows, cols),
+        Request::Pause { id } => {
+            engine.pause_container(&id)?;
+            json!({"message": "Contêiner pausado"})
+        }
+        Request::Unpause { id } => {
+            engine.unpause_container(&id)?;
+            json!({"message": "Contêiner continua de onde parou"})
+        }
+        Request::ListFiles { id, path } => {
+            let list = engine.list_files(&id, &path)?;
+            json!(list.iter().map(|f| json!({"name": f.name, "size": f.size, "mode": f.mode, "mtime": f.mtime, "link": f.link, "folder": f.is_dir()})).collect::<Vec<_>>())
+        }
+        Request::ReadFile { id, path } => json!({"text": engine.read_text(&id, &path)?}),
+        Request::WriteFile { id, path, text } => {
+            engine.write_text(&id, &path, &text)?;
+            json!({"message": "Arquivo salvo"})
+        }
+        Request::RemoveFile { id, path } => {
+            engine.remove_file(&id, &path)?;
+            json!({"message": format!("{path} apagado")})
+        }
+        Request::CopyOut { id, path, to } => {
+            copy(&engine, format!("{id}:{path}"), to)?;
+            json!({"message": "Copiado para o computador"})
+        }
+        Request::CopyIn { id, from, to } => {
+            copy(&engine, from, format!("{id}:{to}"))?;
+            json!({"message": "Copiado para o contêiner"})
+        }
+        Request::PruneImages {} => {
+            let (gone, bytes) = engine.prune_images(true)?;
+            json!({"message": if gone.is_empty() { "Nenhuma imagem sobrando".into() } else { format!("{} liberados", rd_engine::util::human_size(bytes)) }})
         }
         Request::Inspect { id } => {
             required(&id, "contêiner")?;

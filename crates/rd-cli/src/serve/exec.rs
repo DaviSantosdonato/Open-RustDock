@@ -87,13 +87,13 @@ impl Exec {
     }
 }
 
-fn set_size(terminal: &File, rows: u16, cols: u16) {
+pub fn set_size(terminal: &File, rows: u16, cols: u16) {
     let size = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
     unsafe { libc::ioctl(terminal.as_raw_fd(), libc::TIOCSWINSZ as _, &size) };
 }
 
 /// Um terminal: o nosso lado e o do programa.
-fn open_terminal() -> std::io::Result<(File, OwnedFd)> {
+pub fn open_terminal() -> std::io::Result<(File, OwnedFd)> {
     let (mut ours, mut theirs) = (0, 0);
     if unsafe { libc::openpty(&mut ours, &mut theirs, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) } < 0 {
         return Err(std::io::Error::last_os_error());
@@ -102,6 +102,19 @@ fn open_terminal() -> std::io::Result<(File, OwnedFd)> {
         unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
     }
     Ok(unsafe { (File::from_raw_fd(ours), OwnedFd::from_raw_fd(theirs)) })
+}
+
+/// Sem sessão própria, um Ctrl+C em quem nos abriu chegaria no programa.
+pub fn own_session(cmd: &mut Command, tty: bool) {
+    unsafe {
+        cmd.pre_exec(move || {
+            libc::setsid();
+            if tty {
+                libc::ioctl(0, libc::TIOCSCTTY as _, 0);
+            }
+            Ok(())
+        });
+    }
 }
 
 pub fn start(api: &Api, id: &str, r: &Request, c: &mut Conn) -> Result<()> {
@@ -116,16 +129,6 @@ pub fn start(api: &Api, id: &str, r: &Request, c: &mut Conn) -> Result<()> {
     let begin = |child: &Child, terminal: Option<File>| {
         let mut now = exec.now.lock().unwrap();
         (now.running, now.pid, now.terminal) = (true, child.id(), terminal);
-    };
-    // Sem sessão própria, um Ctrl+C no servidor chegaria aqui.
-    let own_session = |cmd: &mut Command, tty: bool| unsafe {
-        cmd.pre_exec(move || {
-            libc::setsid();
-            if tty {
-                libc::ioctl(0, libc::TIOCSCTTY as _, 0);
-            }
-            Ok(())
-        });
     };
     if detached {
         own_session(&mut cmd, false);

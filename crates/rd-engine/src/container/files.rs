@@ -44,6 +44,9 @@ impl FileStat {
     }
 }
 
+/// O maior texto que abre na tela.
+const MAX_TEXT: u64 = 1024 * 1024;
+
 fn header_of(meta: &fs::Metadata, owner: Option<(u64, u64)>) -> Header {
     let mut header = Header::new_gnu();
     header.set_metadata(meta);
@@ -233,6 +236,71 @@ impl Engine {
                 return Err(Error::other(format!("não é uma pasta do contêiner {}: {dir}", rec.config.name)));
             }
             unpack(from, &to, None, true)
+        })
+    }
+
+    /// O que há em uma pasta do contêiner, as pastas primeiro.
+    pub fn list_files(&self, key: &str, path: &str) -> Result<Vec<FileStat>> {
+        let rec = self.get_container(key)?;
+        with_files(self, &rec, View::Inside, |root| {
+            let failed = |e: io::Error| Error::other(format!("abrir {path}: {e}"));
+            let mut list = Vec::new();
+            for entry in fs::read_dir(locate(root, path, true)?).map_err(failed)? {
+                let entry = entry.map_err(failed)?;
+                // Um arquivo pode sumir no meio da leitura.
+                list.extend(FileStat::of(&entry.path(), &entry.file_name().to_string_lossy()));
+            }
+            list.sort_by(|a, b| b.is_dir().cmp(&a.is_dir()).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+            Ok(list)
+        })
+    }
+
+    /// O texto de um arquivo pequeno do contêiner.
+    pub fn read_text(&self, key: &str, path: &str) -> Result<String> {
+        let rec = self.get_container(key)?;
+        with_files(self, &rec, View::Inside, |root| {
+            let failed = |e: io::Error| Error::other(format!("ler {path}: {e}"));
+            let found = locate(root, path, true)?;
+            let meta = fs::metadata(&found).map_err(failed)?;
+            // Ler um cano ou um aparelho pode não acabar nunca.
+            if !meta.is_file() {
+                return Err(Error::other(format!("{path} não é um arquivo comum")));
+            }
+            let mut bytes = Vec::new();
+            File::open(&found).and_then(|f| f.take(MAX_TEXT + 1).read_to_end(&mut bytes)).map_err(failed)?;
+            if bytes.len() as u64 > MAX_TEXT {
+                return Err(Error::other(format!("{path} é grande demais para abrir aqui; copie para o computador")));
+            }
+            let text = String::from_utf8(bytes).ok().filter(|t| !t.contains('\0'));
+            text.ok_or_else(|| Error::other(format!("{path} não é um texto; copie para o computador")))
+        })
+    }
+
+    /// Troca o texto de um arquivo que já existe. Dono e permissões ficam.
+    pub fn write_text(&self, key: &str, path: &str, text: &str) -> Result<()> {
+        let rec = self.get_container(key)?;
+        with_files(self, &rec, View::Inside, |root| {
+            let found = locate(root, path, true)?;
+            if !found.is_file() {
+                return Err(Error::other(format!("{path} não é um arquivo comum")));
+            }
+            // Sem pedir para criar: em pastas como /tmp o Linux recusaria o
+            // arquivo de outro dono, até para o root.
+            let open = File::options().write(true).truncate(true).open(&found);
+            open.and_then(|mut f| f.write_all(text.as_bytes())).map_err(|e| Error::other(format!("gravar {path}: {e}")))
+        })
+    }
+
+    /// Apaga um arquivo ou uma pasta do contêiner.
+    pub fn remove_file(&self, key: &str, path: &str) -> Result<()> {
+        let rec = self.get_container(key)?;
+        with_files(self, &rec, View::Inside, |root| {
+            let found = locate(root, path.trim_end_matches('/'), false)?;
+            if found == root {
+                return Err(Error::other("a pasta principal do contêiner não pode ser apagada"));
+            }
+            let meta = fs::symlink_metadata(&found).map_err(|_| Error::other(format!("não existe no contêiner {}: {path}", rec.config.name)))?;
+            if meta.is_dir() { fs::remove_dir_all(&found) } else { fs::remove_file(&found) }.map_err(|e| Error::other(format!("apagar {path}: {e}")))
         })
     }
 

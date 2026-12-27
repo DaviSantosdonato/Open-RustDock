@@ -20,6 +20,7 @@ impl Script {
 
     pub fn play(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         // O mouse de verdade não atrapalha o roteiro.
+        input.focused = true;
         input.events.retain(|e| !matches!(e, Event::PointerGone | Event::PointerMoved(_)));
         for event in &input.events {
             let Event::Screenshot { image, .. } = event else { continue };
@@ -51,7 +52,16 @@ impl Script {
                 input.events.extend([Event::PointerMoved(pos), button(pos, true)]);
                 self.release = Some(pos);
             }
+            "janela" => {
+                let mut n = rest.split(' ').map(|v| v.parse().unwrap_or(800.0));
+                let size = egui::vec2(n.next().unwrap_or(800.0), n.next().unwrap_or(600.0));
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+            }
             "texto" => input.events.push(Event::Text(rest.into())),
+            "enter" => {
+                let key = |pressed| Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+                input.events.extend([key(true), key(false)]);
+            }
             "foto" => {
                 self.photo = Some(rest.into());
                 ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));

@@ -19,7 +19,8 @@ roteiro = []
 rd-update = { path = "../rd-update" }
 eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
-egui-phosphor = "0.11"
+egui-phosphor = { version = "0.11", features = ["fill"] }
+vt100 = "0.18"
 serde.workspace = true
 serde_json.workspace = true
 

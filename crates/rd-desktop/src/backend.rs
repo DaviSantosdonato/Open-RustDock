@@ -93,7 +93,7 @@ fn engine(c: &Connection) -> Command {
     Command::new(c.executable.trim())
 }
 
-/// Abre um terminal do sistema já dentro do contêiner.
+/// Abre um terminal do Windows já dentro do contêiner.
 #[cfg(windows)]
 pub fn terminal(c: &Connection, id: &str) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
@@ -115,6 +115,16 @@ pub fn linux_path(path: &str) -> String {
         }
         _ => path.to_string(),
     }
+}
+
+/// O contrário: `/mnt/c/x` vira `C:\x`.
+pub fn windows_path(path: &str) -> String {
+    let inside = path.strip_prefix("/mnt/").and_then(|rest| {
+        let (drive, rest) = rest.split_once('/').unwrap_or((rest, ""));
+        let letter = drive.chars().next().filter(|c| drive.len() == 1 && c.is_ascii_alphabetic())?;
+        Some(format!("{}:\\{}", letter.to_ascii_uppercase(), rest.replace('/', "\\")))
+    });
+    inside.unwrap_or_else(|| path.into())
 }
 
 fn spawn(c: &Connection, payload: &Value) -> Result<(Child, ChildStdin), String> {
@@ -189,6 +199,49 @@ pub fn request(c: &Connection, payload: &Value, mut progress: impl FnMut(&Value)
     decode(answer.as_bytes(), &output.stderr)
 }
 
+/// Um pedido que continua: os registros ao vivo e o terminal.
+pub struct Stream {
+    child: Child,
+    stdin: ChildStdin,
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Stream {
+    /// `got` recebe cada pedaço que chega e, no fim, nada.
+    pub fn open(c: &Connection, payload: &Value, mut got: impl FnMut(Option<&[u8]>) + Send + 'static) -> Result<Stream, String> {
+        let (mut child, stdin) = spawn(c, payload)?;
+        let mut stdout = child.stdout.take().ok_or("Motor sem saída")?;
+        // Ninguém lê os erros daqui, e um cano cheio pararia o outro lado.
+        let mut stderr = child.stderr.take().ok_or("Motor sem saída")?;
+        std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()));
+        std::thread::spawn(move || {
+            let mut buffer = [0; 16 * 1024];
+            while let Ok(n @ 1..) = stdout.read(&mut buffer) {
+                got(Some(&buffer[..n]));
+            }
+            got(None);
+        });
+        Ok(Stream { child, stdin })
+    }
+
+    pub fn send(&mut self, order: &Value) {
+        // Se o outro lado acabou, o fim chega pela saída.
+        let _ = self.stdin.write_all(format!("{order}\n").as_bytes()).and_then(|()| self.stdin.flush());
+    }
+}
+
+pub enum News {
+    State(Result<Value, String>),
+    /// Quanto cada contêiner gasta.
+    Usage(Value),
+}
+
 /// O aviso contínuo de mudanças. Enquanto existir, também segura o Linux do
 /// motor ligado; ao sumir, o processo do outro lado termina sozinho.
 pub struct Watch {
@@ -204,18 +257,21 @@ impl Drop for Watch {
 }
 
 /// Chama `changed` a cada estado novo e, no fim, com o motivo de ter parado.
-pub fn watch(c: &Connection, mut changed: impl FnMut(Result<Value, String>) + Send + 'static) -> Result<Watch, String> {
+pub fn watch(c: &Connection, mut changed: impl FnMut(News) + Send + 'static) -> Result<Watch, String> {
     let (mut child, stdin) = spawn(c, &serde_json::json!({"action": "watch"}))?;
     let stdout = child.stdout.take().ok_or("Motor sem saída")?;
     let mut stderr = child.stderr.take().ok_or("Motor sem saída")?;
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            changed(decode(line.as_bytes(), b""));
+            match serde_json::from_str::<Value>(&line) {
+                Ok(mut v) if v["usage"].is_object() => changed(News::Usage(v["usage"].take())),
+                _ => changed(News::State(decode(line.as_bytes(), b""))),
+            }
         }
         let mut detail = Vec::new();
         let _ = stderr.read_to_end(&mut detail);
         let detail = diagnostic(&detail);
-        changed(Err(if detail.is_empty() { "O motor parou".into() } else { detail }));
+        changed(News::State(Err(if detail.is_empty() { "O motor parou".into() } else { detail })));
     });
     Ok(Watch { child, _stdin: stdin })
 }
@@ -227,6 +283,7 @@ mod tests {
     fn windows_folders_become_linux_paths() {
         assert_eq!(linux_path(r"C:\Users\Ana\site"), "/mnt/c/Users/Ana/site");
         assert_eq!(linux_path("dados"), "dados");
+        assert_eq!((windows_path("/mnt/c/Users/Ana"), windows_path("/mnt/dados/x"), windows_path("/srv")), (r"C:\Users\Ana".into(), "/mnt/dados/x".into(), "/srv".into()));
         assert_eq!(linux_path("/srv/site"), "/srv/site");
     }
     #[test]

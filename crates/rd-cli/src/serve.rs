@@ -4,7 +4,7 @@
 
 mod containers;
 mod create;
-mod exec;
+pub mod exec;
 mod http;
 mod images;
 mod system;

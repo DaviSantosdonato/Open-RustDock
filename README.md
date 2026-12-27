@@ -18,7 +18,8 @@
 
 ## O que já funciona
 
-- **Aplicativo nativo:** crie, inicie, pare e remova contêineres, abra a porta no navegador e veja os registros ao vivo. Tema escuro ou claro.
+- **Aplicativo nativo:** crie, inicie, pare e remova contêineres, um a um ou vários de uma vez, e veja quanto cada um gasta de CPU e memória. Tema escuro ou claro.
+- **Por dentro do contêiner:** registros ao vivo, terminal, arquivos que dá para abrir, mudar e copiar, e gráficos de uso, sem sair do aplicativo.
 - **No Windows, liga sozinho:** o motor já vem dentro do aplicativo, que cria um Linux só para ele no WSL 2.
 - **Vários contêineres juntos:** abra um `compose.yaml` e o projeto inteiro sobe na ordem certa. [Como usar](#subir-vários-contêineres-juntos).
 - **Imagens OCI e do Docker:** baixar, construir com Dockerfile e enviar a um registro.
@@ -99,6 +100,14 @@ Os registros de um contêiner, ao vivo:
 
 <div align="center"><img src="docs/img/registros.png" width="820" alt="Registros de um contêiner"></div>
 
+O terminal dentro dele:
+
+<div align="center"><img src="docs/img/terminal.png" width="820" alt="Terminal de um contêiner aberto no aplicativo"></div>
+
+Quanto ele gasta:
+
+<div align="center"><img src="docs/img/uso.png" width="820" alt="Gráficos de CPU, memória, rede e disco de um contêiner"></div>
+
 Criar um contêiner:
 
 <div align="center"><img src="docs/img/novo.png" width="820" alt="Janela para criar um contêiner"></div>
@@ -148,7 +157,7 @@ Para o aplicativo do Windows levar o motor dentro:
 
 O aplicativo conversa com o motor pela entrada e saída do programa, sem abrir portas. Os programas do Docker são atendidos por um socket no Linux e por um pipe no Windows, também sem portas.
 
-`cargo test --workspace --locked` roda os testes de código. Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `construtor.sh`, `compose.sh`, os `docker-*.sh`, `boot.sh`, `motor-dificil.sh`, `seg.sh` e os demais. Os `motor-*`, `net` e `seg*` usam a mesma pasta e rodam um de cada vez; o `docker-rede` roda sozinho, porque testes juntos podem repetir endereços; os outros podem ir juntos, e no Windows o `bash testes/varios.sh docker-comandos comandos` faz isso. O `windows.sh` roda no Git Bash, com o aplicativo aberto e o `docker.exe` oficial. O `docker-api.sh` usa o cliente oficial do Docker, que precisa estar em `/var/tmp/ow-dock/docker-cli` (`docker` e `plugins/docker-compose`). O `compose.sh` cria uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apaga.
+`cargo test --workspace --locked` roda os testes de código. Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `tela.sh` (o que o aplicativo pede ao motor), `construtor.sh`, `compose.sh`, os `docker-*.sh`, `boot.sh`, `motor-dificil.sh`, `seg.sh` e os demais. Os `motor-*`, `net` e `seg*` usam a mesma pasta e rodam um de cada vez; o `docker-rede` roda sozinho, porque testes juntos podem repetir endereços; os outros podem ir juntos, e no Windows o `bash testes/varios.sh docker-comandos comandos` faz isso. O `windows.sh` roda no Git Bash, com o aplicativo aberto e o `docker.exe` oficial. O `docker-api.sh` usa o cliente oficial do Docker, que precisa estar em `/var/tmp/ow-dock/docker-cli` (`docker` e `plugins/docker-compose`). O `compose.sh` cria uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apaga.
 
 ## Documentação
 

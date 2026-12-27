@@ -9,6 +9,8 @@ use std::sync::Arc;
 pub struct Palette {
     pub light: bool,
     pub bg: Color32,
+    /// Fundo secundário: topo de tabela e blocos internos.
+    pub bg2: Color32,
     pub sidebar: Color32,
     pub surface: Color32,
     pub hover: Color32,
@@ -21,7 +23,10 @@ pub struct Palette {
     pub text3: Color32,
     pub primary: Color32,
     pub primary_ink: Color32,
+    pub primary_subtle: Color32,
     pub success: Color32,
+    pub success_subtle: Color32,
+    pub success_ink: Color32,
     pub warning: Color32,
     pub danger: Color32,
     pub danger_subtle: Color32,
@@ -38,6 +43,7 @@ const fn rgb(v: u32) -> Color32 {
 pub const DARK: Palette = Palette {
     light: false,
     bg: rgb(0x101214),
+    bg2: rgb(0x16181d),
     sidebar: rgb(0x191b1f),
     surface: rgb(0x22252a),
     hover: rgb(0x282c33),
@@ -50,7 +56,10 @@ pub const DARK: Palette = Palette {
     text3: rgb(0x868c98),
     primary: rgb(0x4287f5),
     primary_ink: rgb(0x6ea2f7),
+    primary_subtle: rgb(0x1d3658),
     success: rgb(0x36c976),
+    success_subtle: rgb(0x173b2a),
+    success_ink: rgb(0x36c976),
     warning: rgb(0xf2b74a),
     danger: rgb(0xf05c66),
     danger_subtle: rgb(0x46252b),
@@ -60,6 +69,7 @@ pub const DARK: Palette = Palette {
 pub const LIGHT: Palette = Palette {
     light: true,
     bg: rgb(0xf5f7fa),
+    bg2: rgb(0xeceff3),
     sidebar: rgb(0xffffff),
     surface: rgb(0xffffff),
     hover: rgb(0xf8f9fc),
@@ -72,7 +82,10 @@ pub const LIGHT: Palette = Palette {
     text3: rgb(0x7b8493),
     primary: rgb(0x4287f5),
     primary_ink: rgb(0x0c61e9),
+    primary_subtle: rgb(0xe6efff),
     success: rgb(0x36c976),
+    success_subtle: rgb(0xe7f9ed),
+    success_ink: rgb(0x207947),
     warning: rgb(0xf2b74a),
     danger: rgb(0xf05c66),
     danger_subtle: rgb(0xfde8ea),
@@ -99,6 +112,8 @@ pub fn install_fonts(ctx: &egui::Context) {
         }
     }
     fonts.families.insert(FontFamily::Name("bold".into()), bold);
+    fonts.font_data.insert("fill".into(), Arc::new(egui_phosphor::Variant::Fill.font_data()));
+    fonts.families.insert(FontFamily::Name("fill".into()), vec!["fill".into()]);
     ctx.set_fonts(fonts);
 }
 
@@ -190,34 +205,253 @@ pub fn danger(ui: &mut Ui, p: &Palette, icon: &str, text: &str) -> Response {
     paint_button(ui, icon, text, [p.danger_subtle, p.danger_subtle.gamma_multiply(1.25)], p.danger_ink, Color32::TRANSPARENT)
 }
 
-/// Só o ícone. O nome aparece com o mouse em cima.
-pub fn icon(ui: &mut Ui, p: &Palette, icon: &str, name: &str) -> Response {
-    paint_button(ui, icon, "", [Color32::TRANSPARENT, p.active], p.text2, Color32::TRANSPARENT).on_hover_text(name)
+/// Ícone cheio, para o que liga, para e apaga.
+pub fn filled(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("fill".into()))
 }
 
-pub fn nav(ui: &mut Ui, p: &Palette, icon: &str, text: &str, count: usize, selected: bool) -> Response {
+fn paint_icon(ui: &mut Ui, p: &Palette, glyph: &str, font: FontId, name: &str, side: f32, ink: Color32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
+    let t = ui.ctx().animate_bool(response.id, response.hovered() && ui.is_enabled());
+    ui.painter().rect_filled(rect, 8.0, p.active.gamma_multiply(t));
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, 8.0, Stroke::new(1.5_f32, p.primary), egui::StrokeKind::Inside);
+    }
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, font, if ui.is_enabled() { ink } else { p.text3.gamma_multiply(0.5) });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+    response.on_hover_text(name).on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Só o ícone. O nome aparece com o mouse em cima.
+pub fn icon(ui: &mut Ui, p: &Palette, icon: &str, name: &str) -> Response {
+    paint_icon(ui, p, icon, FontId::proportional(17.0), name, 30.0, p.text2)
+}
+
+/// Os botões das linhas: iniciar, parar e apagar.
+pub fn solid(ui: &mut Ui, p: &Palette, icon: &str, name: &str, ink: Color32) -> Response {
+    paint_icon(ui, p, icon, filled(16.0), name, 30.0, ink)
+}
+
+pub fn mini(ui: &mut Ui, p: &Palette, icon: &str, name: &str) -> Response {
+    paint_icon(ui, p, icon, FontId::proportional(13.5), name, 22.0, p.text3)
+}
+
+pub fn nav(ui: &mut Ui, p: &Palette, icon: &str, text: &str, selected: bool, narrow: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.0), Sense::click());
     let t = ui.ctx().animate_bool(response.id, selected || response.hovered());
-    let fill = if selected { p.active } else { p.hover };
-    ui.painter().rect_filled(rect, 10.0, fill.gamma_multiply(t));
-    let (ink, glyph) = if selected { (p.text, p.primary_ink) } else { (p.text2, p.text3) };
-    ui.painter().text(rect.left_center() + Vec2::new(20.0, 0.0), Align2::CENTER_CENTER, icon, FontId::proportional(18.0), glyph);
-    let font = if selected { bold(14.0) } else { FontId::proportional(14.0) };
-    ui.painter().text(rect.left_center() + Vec2::new(38.0, 0.0), Align2::LEFT_CENTER, text, font, ink);
-    if count > 0 {
-        ui.painter().text(rect.right_center() - Vec2::new(12.0, 0.0), Align2::RIGHT_CENTER, count, FontId::proportional(12.0), p.text3);
+    ui.painter().rect_filled(rect, 8.0, if selected { p.primary_subtle } else { p.hover }.gamma_multiply(t));
+    let ink = if selected { p.primary_ink } else { p.text2 };
+    let at = if narrow { rect.center() } else { rect.left_center() + Vec2::new(22.0, 0.0) };
+    ui.painter().text(at, Align2::CENTER_CENTER, icon, if selected { filled(19.0) } else { FontId::proportional(19.0) }, ink);
+    if !narrow {
+        let font = if selected { bold(14.0) } else { FontId::proportional(14.0) };
+        ui.painter().text(rect.left_center() + Vec2::new(42.0, 0.0), Align2::LEFT_CENTER, text, font, if selected { p.text } else { p.text2 });
     }
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, text));
+    let response = if narrow { response.on_hover_text(text) } else { response };
     response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Texto azul que leva a algum lugar.
+pub fn link(ui: &mut Ui, p: &Palette, text: &str, font: FontId, ink: Color32) -> Response {
+    let label = egui::Label::new(RichText::new(text).font(font).color(ink)).truncate().sense(Sense::click());
+    let response = ui.add(label).on_hover_cursor(CursorIcon::PointingHand);
+    if response.hovered() {
+        let line = response.rect;
+        ui.painter().hline(line.x_range(), line.bottom() - 1.0, Stroke::new(1.0_f32, p.primary_ink));
+    }
+    response
+}
+
+/// Abas com o risco azul embaixo da escolhida.
+pub fn tabs<T: Copy + PartialEq>(ui: &mut Ui, p: &Palette, all: &[(T, &str)], now: &mut T) {
+    let row = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 22.0;
+        for (tab, name) in all {
+            let on = now == tab;
+            let galley = ui.painter().layout_no_wrap((*name).into(), if on { bold(14.0) } else { FontId::proportional(14.0) }, Color32::PLACEHOLDER);
+            let (rect, response) = ui.allocate_exact_size(Vec2::new(galley.size().x, 34.0), Sense::click());
+            let ink = if on { p.primary_ink } else if response.hovered() { p.text } else { p.text2 };
+            ui.painter().galley(egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0), galley, ink);
+            if on {
+                let line = Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - 2.5), rect.right_bottom());
+                ui.painter().rect_filled(line, 1.5, p.primary);
+            }
+            response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, *name));
+            if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                *now = *tab;
+            }
+        }
+    });
+    let y = row.response.rect.bottom();
+    ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0_f32, p.border));
+}
+
+/// Chave de liga e desliga.
+pub fn toggle(ui: &mut Ui, p: &Palette, on: &mut bool, text: &str) -> Response {
+    let galley = ui.painter().layout_no_wrap(text.into(), FontId::proportional(13.5), p.text2);
+    let (rect, mut response) = ui.allocate_exact_size(Vec2::new(42.0 + galley.size().x, 32.0), Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    let t = ui.ctx().animate_bool(response.id, *on);
+    let track = Rect::from_min_size(egui::pos2(rect.left(), rect.center().y - 9.0), Vec2::new(34.0, 18.0));
+    ui.painter().rect_filled(track, 9.0, egui::lerp(egui::Rgba::from(p.border_strong)..=egui::Rgba::from(ACTION), t));
+    ui.painter().circle_filled(egui::pos2(egui::lerp(track.left() + 9.0..=track.right() - 9.0, t), track.center().y), 6.5, Color32::WHITE);
+    ui.painter().galley(egui::pos2(rect.left() + 42.0, rect.center().y - galley.size().y / 2.0), galley, p.text2);
+    let state = *on;
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, state, text));
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Quadradinho de marcar, sozinho ou com um texto do lado.
+pub fn check(ui: &mut Ui, p: &Palette, on: &mut bool, text: &str) -> Response {
+    let galley = ui.painter().layout_no_wrap(text.into(), FontId::proportional(14.0), p.text);
+    let gap = if text.is_empty() { 0.0 } else { 9.0 };
+    let (rect, mut response) = ui.allocate_exact_size(Vec2::new(17.0 + gap + galley.size().x, 26.0), Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    let square = Rect::from_center_size(egui::pos2(rect.left() + 8.5, rect.center().y), Vec2::splat(16.0));
+    let line = if response.has_focus() || response.hovered() { p.primary } else { p.border_strong };
+    ui.painter().rect(square, 4.0, if *on { ACTION } else { p.input }, Stroke::new(1.5_f32, if *on { ACTION } else { line }), egui::StrokeKind::Inside);
+    if *on {
+        ui.painter().text(square.center(), Align2::CENTER_CENTER, egui_phosphor::regular::CHECK, bold(12.0), Color32::WHITE);
+    }
+    ui.painter().galley(egui::pos2(rect.left() + 17.0 + gap, rect.center().y - galley.size().y / 2.0), galley, p.text);
+    let state = *on;
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, state, text));
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+pub fn search(ui: &mut Ui, p: &Palette, text: &mut String, hint: &str, width: f32) -> Response {
+    let edit = egui::TextEdit::singleline(text).hint_text(RichText::new(hint).color(p.text3)).margin(Margin { left: 32, right: 10, top: 7, bottom: 7 }).desired_width(width - 42.0);
+    let response = ui.add(edit);
+    ui.painter().text(response.rect.left_center() + Vec2::new(17.0, 0.0), Align2::CENTER_CENTER, egui_phosphor::regular::MAGNIFYING_GLASS, FontId::proportional(15.0), p.text3);
+    response
+}
+
+/// Uma coluna: título, largura mínima, quanto cresce e o quanto importa. Em
+/// janela estreita somem primeiro as que importam menos.
+pub struct Column(pub &'static str, pub f32, pub f32, pub u8);
+
+/// Uma tabela com o topo fixo e linhas que acendem com o mouse em cima.
+pub struct Table {
+    cells: Vec<Option<egui::Rangef>>,
+    /// A última coluna é de botões, encostados na direita.
+    buttons: bool,
+}
+
+const EDGE: f32 = 14.0;
+const GAP: f32 = 12.0;
+
+impl Table {
+    pub fn show(ui: &mut Ui, p: &Palette, columns: &[Column], rows: impl FnOnce(&mut Ui, &Table)) {
+        let mut shown: Vec<bool> = vec![true; columns.len()];
+        let room = ui.available_width() - EDGE * 2.0;
+        let need = |shown: &[bool]| columns.iter().zip(shown).filter(|(_, on)| **on).map(|(c, _)| c.1 + GAP).sum::<f32>() - GAP;
+        while need(&shown) > room {
+            let Some(worst) = (0..columns.len()).filter(|i| shown[*i] && columns[*i].3 < 9).min_by_key(|i| columns[*i].3) else { break };
+            shown[worst] = false;
+        }
+        let grow: f32 = columns.iter().zip(&shown).filter(|(_, on)| **on).map(|(c, _)| c.2).sum();
+        let spare = (room - need(&shown)).max(0.0);
+        let mut x = EDGE;
+        let cells = columns.iter().zip(&shown).map(|(c, on)| {
+            on.then(|| {
+                let width = c.1 + if grow > 0.0 { spare * c.2 / grow } else { 0.0 };
+                let cell = egui::Rangef::new(x, x + width);
+                x += width + GAP;
+                cell
+            })
+        });
+        let table = Table { cells: cells.collect(), buttons: columns.last().is_some_and(|c| c.0 == "Ações") };
+        Frame::new().fill(p.surface.gamma_multiply(0.55)).stroke(Stroke::new(1.0_f32, p.border)).corner_radius(12).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::hover());
+            ui.painter().rect_filled(rect, CornerRadius { nw: 12, ne: 12, sw: 0, se: 0 }, p.bg2);
+            for (cell, column) in table.cells.iter().zip(columns) {
+                let Some(cell) = cell else { continue };
+                let (x, align) = if column.0 == "Ações" { (cell.max - 7.0, Align2::RIGHT_CENTER) } else { (cell.min, Align2::LEFT_CENTER) };
+                ui.painter().text(egui::pos2(rect.left() + x, rect.center().y), align, column.0, bold(12.0), p.text3);
+            }
+            rows(ui, &table);
+        });
+    }
+
+    /// Chama `fill` com o número de cada coluna que coube.
+    pub fn row(&self, ui: &mut Ui, p: &Palette, name: &str, chosen: bool, mut fill: impl FnMut(&mut Ui, usize)) {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), Sense::hover());
+        ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0_f32, p.border));
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
+        let hovered = ui.rect_contains_pointer(rect);
+        if chosen || hovered {
+            let color = if chosen { p.primary_subtle.gamma_multiply(0.6) } else { p.hover };
+            ui.painter().rect_filled(rect.shrink2(Vec2::new(1.0, 1.0)), 0.0, color);
+        }
+        let last = self.cells.len() - 1;
+        for (i, cell) in self.cells.iter().enumerate() {
+            let Some(cell) = cell else { continue };
+            let at = Rect::from_x_y_ranges((rect.left() + cell.min)..=(rect.left() + cell.max), rect.y_range());
+            let layout = if i == last && self.buttons { egui::Layout::right_to_left(egui::Align::Center) } else { egui::Layout::left_to_right(egui::Align::Center) };
+            let mut child = ui.new_child(egui::UiBuilder::new().id_salt((name, i)).max_rect(at).layout(layout));
+            child.spacing_mut().item_spacing.x = 4.0;
+            fill(&mut child, i);
+        }
+    }
+}
+
+pub fn cell(ui: &mut Ui, p: &Palette, text: impl Into<String>) {
+    ui.add(egui::Label::new(muted(p, text)).truncate());
+}
+
+/// Uma linha no tempo, com a sombra azul embaixo. Cada ponto vai de 0 a 1.
+pub fn chart(ui: &mut Ui, p: &Palette, height: f32, lines: &[(&[(f32, f32)], Color32)]) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+    for i in 0..=2 {
+        let y = egui::lerp(rect.top()..=rect.bottom(), i as f32 / 2.0);
+        ui.painter().hline(rect.x_range(), y, Stroke::new(1.0_f32, p.border.gamma_multiply(0.7)));
+    }
+    for (points, color) in lines {
+        let points: Vec<egui::Pos2> =
+            points.iter().map(|(x, y)| egui::pos2(egui::lerp(rect.x_range(), *x), egui::lerp(rect.bottom()..=rect.top() + 2.0, y.clamp(0.0, 1.0)))).collect();
+        let mut shade = egui::Mesh::default();
+        for (i, at) in points.iter().enumerate() {
+            shade.colored_vertex(*at, color.gamma_multiply(0.28));
+            shade.colored_vertex(egui::pos2(at.x, rect.bottom()), color.gamma_multiply(0.02));
+            if i > 0 {
+                let n = i as u32 * 2;
+                shade.add_triangle(n - 2, n - 1, n);
+                shade.add_triangle(n - 1, n, n + 1);
+            }
+        }
+        ui.painter().add(shade);
+        ui.painter().add(egui::Shape::line(points, Stroke::new(2.0_f32, *color)));
+    }
+}
+
+/// O fundo dos registros, do terminal e dos arquivos abertos.
+pub fn well(p: &Palette) -> Frame {
+    Frame::new().fill(p.input).stroke(Stroke::new(1.0_f32, p.border)).corner_radius(12).inner_margin(12)
 }
 
 pub fn card(p: &Palette) -> Frame {
     Frame::new().fill(p.surface).stroke(Stroke::new(1.0_f32, p.border)).corner_radius(12).inner_margin(Margin::symmetric(16, 12))
 }
 
-pub fn dot(ui: &mut Ui, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-    ui.painter().circle_filled(rect.center(), 4.0, color);
+/// O estado: cheio quando está ligado, só o contorno quando está parado.
+pub fn dot(ui: &mut Ui, color: Color32, on: bool, about: &str) {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+    if on {
+        ui.painter().circle_filled(rect.center(), 5.0, color);
+    } else {
+        ui.painter().circle_stroke(rect.center(), 4.5, Stroke::new(1.5_f32, color));
+    }
+    response.on_hover_text(about);
 }
 
 pub fn muted(p: &Palette, text: impl Into<String>) -> RichText {
