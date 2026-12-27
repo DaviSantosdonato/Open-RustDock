@@ -92,6 +92,9 @@ pub enum Cmd {
     Images(ImagesArgs),
     /// Remove imagens (ou tags) locais
     Rmi(RmiArgs),
+    /// Cache guardado pelos builds: ver e limpar
+    #[command(subcommand)]
+    Builder(BuilderCmd),
     /// Dá uma nova tag a uma imagem local
     Tag(TagArgs),
     /// Mostra os detalhes de contêineres, imagens, redes e volumes (JSON)
@@ -582,9 +585,30 @@ pub struct BuildArgs {
     /// Grava o ID da imagem neste arquivo
     #[arg(long, value_name = "ARQUIVO")]
     pub iidfile: Option<PathBuf>,
-    /// Diretório de contexto do build
+    /// Segredo para RUN --mount=type=secret (id=nome,src=arquivo ou id=nome,env=VARIÁVEL); pode repetir
+    #[arg(long = "secret", value_name = "SEGREDO")]
+    pub secrets: Vec<String>,
+    /// Agente SSH para RUN --mount=type=ssh (default ou nome=socket); pode repetir
+    #[arg(long = "ssh", value_name = "AGENTE")]
+    pub ssh: Vec<String>,
+    /// Entrega os arquivos em vez de criar uma imagem (pasta ou type=tar,dest=arquivo)
+    #[arg(short = 'o', long = "output", value_name = "DESTINO")]
+    pub output: Option<String>,
+    /// Outra origem com nome, para FROM e --from (nome=pasta, endereço ou docker-image://imagem); pode repetir
+    #[arg(long = "build-context", value_name = "NOME=ORIGEM")]
+    pub build_contexts: Vec<String>,
+    /// Nome fixo para os comandos RUN (nome:ip); pode repetir
+    #[arg(long = "add-host", value_name = "NOME:IP")]
+    pub add_hosts: Vec<String>,
+    /// Rede dos comandos RUN: none, host ou default
+    #[arg(long, value_name = "REDE")]
+    pub network: Option<String>,
+    /// Etapas que não usam o cache; pode repetir
+    #[arg(long = "no-cache-filter", value_name = "ETAPA", value_delimiter = ',')]
+    pub no_cache_filter: Vec<String>,
+    /// Pasta do build, repositório git (https://...git#versão:pasta) ou endereço de um .tar
     #[arg(default_value = ".", value_name = "CONTEXTO")]
-    pub context: PathBuf,
+    pub context: String,
 }
 
 #[derive(Args, Debug)]
@@ -1328,6 +1352,24 @@ pub enum NetworkCmd {
     },
     /// Remove as redes que nenhum contêiner usa
     Prune(PruneArgs),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum BuilderCmd {
+    /// Mostra o que o cache de build guarda
+    Du,
+    /// Apaga o cache de build; as imagens prontas ficam
+    Prune {
+        /// Só o que não foi usado nesse tempo (ex.: 24h)
+        #[arg(long = "older-than", value_name = "TEMPO")]
+        older_than: Option<String>,
+        /// Aceito por compatibilidade: aqui já sai tudo
+        #[arg(short = 'a', long)]
+        all: bool,
+        /// Não pergunta confirmação
+        #[arg(short = 'f', long)]
+        force: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]

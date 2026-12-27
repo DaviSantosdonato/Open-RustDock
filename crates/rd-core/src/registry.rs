@@ -87,10 +87,15 @@ impl RegistryClient {
         Ok(RegistryClient { store, http, creds, grants: Mutex::default(), plain })
     }
 
+    /// Traz um repositório git para `to`, que não existe. Devolve o commit.
+    pub fn clone_repo(&self, repo: &crate::git::Repo, token: Option<&str>, to: &std::path::Path) -> Result<String> {
+        repo.download(&self.http, token, to)
+    }
+
     /// Baixa um endereço qualquer da internet (o `ADD` de um link).
     pub fn fetch(&self, url: &str, to: &std::path::Path) -> Result<Digest> {
         let failed = |e: reqwest::Error| Error::other(format!("não deu para baixar {url}: {e}"));
-        let response = self.http.get(url).send().and_then(Response::error_for_status).map_err(failed)?;
+        let response = self.http.get(url).timeout(Duration::from_secs(3600)).send().and_then(Response::error_for_status).map_err(failed)?;
         let mut body = Hashing::new(response);
         let mut file = File::create(to).map_err(|e| Error::io(to, e))?;
         io::copy(&mut body, &mut file).map_err(|e| Error::other(format!("o download de {url} parou no meio: {e}")))?;

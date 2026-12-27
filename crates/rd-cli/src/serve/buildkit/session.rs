@@ -211,6 +211,19 @@ impl Session {
         to.finish()
     }
 
+    /// Traz o que a pessoa mandou pela entrada.
+    pub async fn upload(&self, path: &str, to: &Path) -> Result<()> {
+        let head = headers(&[("urlpath", &[path.to_string()]), ("urlhost", &["buildkit-session".to_string()])])?;
+        let (mut output, mut input) = call(&self.0, "moby.upload.v1.Upload/Pull", head).await?;
+        let mut file = File::create(to).map_err(|e| broken(to, e))?;
+        while let Some(piece) = input.next::<wire::Bytes>().await? {
+            file.write_all(&piece.data).map_err(|e| broken(to, e))?;
+        }
+        // Quem mandou já pode ter fechado o lado dele.
+        let _ = output.finish();
+        Ok(())
+    }
+
     pub async fn secret(&self, id: &str) -> Result<Option<Vec<u8>>> {
         match ask::<wire::Bytes>(&self.0, "moby.buildkit.secrets.v1.Secrets/GetSecret", HeaderMap::new(), &Name { name: id.into() }).await {
             Ok(secret) => Ok(Some(secret.data)),

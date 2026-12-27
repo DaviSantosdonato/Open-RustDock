@@ -244,7 +244,7 @@ impl Builder<'_> {
                     let owner = (number("uid")?, number("gid")?);
                     let new = self.new_folder()?;
                     if from.is_some() {
-                        for source in &self.find(ins, from, path)? {
+                        for source in &self.find(ins, from, path)?.1 {
                             Put { keep_owner: true, ..Put::default() }.place(source, &new, "/")?;
                         }
                     }
@@ -259,7 +259,7 @@ impl Builder<'_> {
                 Content::Cache(dir, all.join(format!("{name}.lock")))
             }
             "bind" => {
-                let mut found = self.find(ins, from, path)?;
+                let (_, mut found) = self.find(ins, from, path)?;
                 let (Some(source), true) = (found.pop(), found.is_empty()) else {
                     return Err(ins.fail(format!("'{path}' precisa ser um arquivo ou uma pasta só")));
                 };

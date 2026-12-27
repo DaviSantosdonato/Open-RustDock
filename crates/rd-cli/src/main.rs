@@ -93,6 +93,7 @@ fn run() -> Result<i32> {
         Cmd::Container(_) | Cmd::Image(_) => unreachable!("trocados acima pelo comando de verdade"),
 
         Cmd::Build(a) => build::build(&engine()?, a),
+        Cmd::Builder(c) => build::cache(&engine()?, c),
         Cmd::Images(a) => images::list(&engine()?, &a),
         Cmd::Rmi(a) => images::remove(&engine()?, &a),
         Cmd::Tag(a) => images::tag(&engine()?, &a),
@@ -123,7 +124,7 @@ fn run() -> Result<i32> {
 
 /// Não deixam nada pela metade se forem interrompidos no meio da escrita.
 fn only_prints(command: &Cmd) -> bool {
-    use args::{ComposeArgs, ComposeCmd, NetworkCmd, SystemCmd, VolumeCmd};
+    use args::{BuilderCmd, ComposeArgs, ComposeCmd, NetworkCmd, SystemCmd, VolumeCmd};
     matches!(
         command,
         Cmd::Ps(_)
@@ -142,6 +143,7 @@ fn only_prints(command: &Cmd) -> bool {
             | Cmd::Compose(ComposeArgs { command: ComposeCmd::Ps { .. } | ComposeCmd::Logs { .. } | ComposeCmd::Config { .. } | ComposeCmd::Ls { .. }, .. })
             | Cmd::Volume(VolumeCmd::Ls { .. } | VolumeCmd::Inspect { .. })
             | Cmd::Network(NetworkCmd::Ls { .. } | NetworkCmd::Inspect { .. })
+            | Cmd::Builder(BuilderCmd::Du)
             | Cmd::System(SystemCmd::Df | SystemCmd::Info | SystemCmd::Events(_))
     )
 }

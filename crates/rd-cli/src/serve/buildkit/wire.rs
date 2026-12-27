@@ -40,8 +40,13 @@ pub struct SolveRequest {
     pub frontend: String,
     #[prost(map = "string, string", tag = "7")]
     pub attrs: HashMap<String, String>,
+    /// Regras sobre de onde os arquivos podem vir, prontas ou por perguntas.
+    #[prost(bytes = "vec", optional, tag = "12")]
+    pub policy: Option<Vec<u8>>,
     #[prost(message, repeated, tag = "13")]
     pub exporters: Vec<Exporter>,
+    #[prost(string, tag = "15")]
+    pub policy_session: String,
 }
 
 #[derive(Clone, PartialEq, Message)]

@@ -217,16 +217,25 @@ async fn route(api: &Arc<Api>, method: &str, id: &str, input: &mut Input, output
 
         "moby.buildkit.v1.frontend.LLBBridge/Ping" => {
             hub.build(id).await?;
-            let caps = ["solve.base", "return", "returnmap", "proto.refarray", "gateway.solve.metadata", "gateway.solve.evaluate", "gateway.evaluate", "gateway.warnings"];
+            let caps = ["solve.base", "return", "returnmap", "proto.refarray", "readfile", "statfile", "gateway.solve.metadata", "gateway.solve.evaluate", "gateway.evaluate", "gateway.warnings"];
             let frontend = caps.map(|id| Cap { id: id.into(), enabled: true }).to_vec();
             output.send(&Pong { frontend, steps: Vec::new(), workers: vec![worker(api)] }).await
         }
         "moby.buildkit.v1.frontend.LLBBridge/Solve" => {
             let (build, request) = (hub.build(id).await?, input.one::<BuildRequest>().await?);
+            if request.frontend.is_empty() {
+                // O buildx quer olhar um repositório antes, atrás de regras
+                // de build. Quem confere isso é o build, ao baixar tudo.
+                let built = Some(Ref { id: "antes".into() });
+                return output.send(&BuildResponse { result: Some(Outcome { built, metadata: HashMap::new() }) }).await;
+            }
             let exported = work(api, &build, request.attrs, output).await?;
             *lock(&build.exported) = exported;
             let built = Some(Ref { id: build.request.id.clone() });
             output.send(&BuildResponse { result: Some(Outcome { built, metadata: HashMap::new() }) }).await
+        }
+        "moby.buildkit.v1.frontend.LLBBridge/StatFile" | "moby.buildkit.v1.frontend.LLBBridge/ReadFile" => {
+            Err(fault(NOT_FOUND, "no such file or directory"))
         }
         "moby.buildkit.v1.frontend.LLBBridge/Return" => {
             let (build, request) = (hub.build(id).await?, input.one::<ReturnRequest>().await?);

@@ -8,6 +8,7 @@ mod cache;
 mod client;
 mod files;
 mod parse;
+pub mod remote;
 mod run;
 mod stage;
 mod steps;
@@ -32,7 +33,7 @@ use crate::image::{PullPolicy, ResolvedImage};
 use crate::util::now_rfc3339;
 use crate::Engine;
 pub use cache::Cached;
-pub use client::{Client, Context, Local, Secret};
+pub use client::{is_address, write_tar, Client, Context, Local, Secret};
 use files::{Filter, Put, Source};
 use parse::{parse, Instr, Lexer};
 use stage::{Cache, Stage};
@@ -44,6 +45,8 @@ pub struct BuildOptions {
     pub context: PathBuf,
     /// O padrão é `Dockerfile` no contexto. `-` lê da entrada padrão.
     pub dockerfile: Option<PathBuf>,
+    /// O próprio texto, no lugar do arquivo.
+    pub dockerfile_text: Option<String>,
     pub tags: Vec<String>,
     pub build_args: BTreeMap<String, String>,
     pub no_cache: bool,
@@ -53,6 +56,8 @@ pub struct BuildOptions {
     pub platform: Option<String>,
     pub labels: BTreeMap<String, String>,
     pub client: Option<Arc<dyn Client>>,
+    /// O contexto é um repositório git ou um .tar da internet.
+    pub address: Option<String>,
     /// Os arquivos do contexto quem entrega é o `client`, e só se precisar.
     pub remote: bool,
     pub contexts: BTreeMap<String, Context>,
@@ -81,6 +86,8 @@ pub enum BuildEvent {
     /// A imagem de base está sendo baixada.
     Download(ProgressEvent),
     Warning(String),
+    /// Começou a trazer o contexto deste endereço.
+    Fetch(String),
     /// Um pedaço do que o comando escreveu.
     Log(Vec<u8>),
 }
@@ -123,8 +130,9 @@ struct Builder<'a> {
     /// Os caminhos do contexto que o Dockerfile cita, se der para saber.
     cited: Option<Vec<String>>,
     filter: Filter,
-    /// Pasta deste build, apagada no fim.
     work: PathBuf,
+    /// Os contextos com nome que vieram de um endereço.
+    folders: HashMap<String, PathBuf>,
     cache_dir: PathBuf,
     plans: Vec<Plan>,
     /// Etapas já prontas, na posição delas no arquivo.
@@ -140,9 +148,12 @@ struct Builder<'a> {
     cached: usize,
 }
 
-impl Drop for Builder<'_> {
+/// A pasta de um build, apagada no fim.
+struct Work(PathBuf);
+
+impl Drop for Work {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.work);
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -154,17 +165,26 @@ fn expand(stage: &Stage, ins: &Instr, text: &str) -> Result<String> {
 pub fn build(engine: &Engine, opts: &BuildOptions, on_event: &mut dyn FnMut(BuildEvent)) -> Result<BuildReport> {
     let started = Instant::now();
     let names = opts.tags.iter().map(|t| image_name(t)).collect::<Result<Vec<_>>>()?;
-    let context = if opts.remote { PathBuf::new() } else { fs::canonicalize(&opts.context).map_err(|e| Error::io(&opts.context, e))? };
+    // Enquanto isto existir a limpeza não apaga nada que o build usa.
+    let _in_use = engine.store.in_use()?;
+    let work = Work(engine.store.temp_path("build"));
+    fs::create_dir_all(&work.0).map_err(|e| Error::io(&work.0, e))?;
+    let context = if let Some(address) = &opts.address {
+        let folder = work.0.join("contexto");
+        on_event(BuildEvent::Fetch(address.clone()));
+        remote::download(engine, address, opts.client.as_deref(), &folder)?;
+        folder
+    } else if opts.remote {
+        PathBuf::new()
+    } else {
+        fs::canonicalize(&opts.context).map_err(|e| Error::io(&opts.context, e))?
+    };
     if !opts.remote && !context.is_dir() {
         return Err(Error::other(format!("{} não é uma pasta", context.display())));
     }
     let (text, path) = read_dockerfile(opts, &context)?;
     let target_platform = opts.platform.as_deref().map_or_else(|| Ok(Platform::host()), Platform::parse)?;
 
-    // Enquanto isto existir a limpeza não apaga nada que o build usa.
-    let _in_use = engine.store.in_use()?;
-    let work = engine.store.temp_path("build");
-    fs::create_dir_all(&work).map_err(|e| Error::io(&work, e))?;
     let mut builder = Builder {
         filter: Filter::load(path.as_deref().and_then(|p| p.parent()).filter(|_| opts.remote).unwrap_or(&context), path.as_deref())?,
         cache_dir: engine.store.root().join("buildcache"),
@@ -174,7 +194,8 @@ pub fn build(engine: &Engine, opts: &BuildOptions, on_event: &mut dyn FnMut(Buil
         context,
         fetched: None,
         cited: None,
-        work,
+        work: work.0.clone(),
+        folders: HashMap::new(),
         plans: Vec::new(),
         done: Vec::new(),
         fresh: false,
@@ -224,12 +245,17 @@ fn image_name(text: &str) -> Result<Reference> {
 }
 
 fn read_dockerfile(opts: &BuildOptions, context: &std::path::Path) -> Result<(String, Option<PathBuf>)> {
+    if let Some(text) = &opts.dockerfile_text {
+        return Ok((text.clone(), None));
+    }
     let path = match &opts.dockerfile {
         Some(p) if p.as_os_str() == "-" => {
             let mut text = String::new();
             std::io::stdin().read_to_string(&mut text).map_err(|e| Error::other(format!("não deu para ler a entrada: {e}")))?;
             return Ok((text, None));
         }
+        // Um repositório pode trazer links para fora dele.
+        file if opts.address.is_some() => rd_core::layer::resolve_in_root(context, file.as_deref().unwrap_or("Dockerfile".as_ref()), true)?,
         Some(p) if p.is_file() => p.clone(),
         Some(p) => context.join(p),
         None => context.join("Dockerfile"),
@@ -400,7 +426,16 @@ impl Builder<'_> {
     }
 
     /// A pasta de um `--build-context`.
-    fn folder(&self, name: &str) -> Result<Option<PathBuf>> {
+    fn folder(&mut self, name: &str) -> Result<Option<PathBuf>> {
+        if let Some(folder) = self.folders.get(name) {
+            return Ok(Some(folder.clone()));
+        }
+        if let Some(Context::Address(address)) = self.opts.contexts.get(name) {
+            let folder = self.work.join(random_hex(6));
+            remote::download(self.engine, address, self.opts.client.as_deref(), &folder)?;
+            self.folders.insert(name.into(), folder.clone());
+            return Ok(Some(folder));
+        }
         match (self.opts.contexts.get(name), &self.opts.client) {
             (Some(Context::Folder(dir)), _) => Ok(Some(dir.clone())),
             (Some(Context::Client), Some(client)) => client.files(name, None).map(Some),
@@ -510,7 +545,7 @@ impl Builder<'_> {
     /// Resume os arquivos da etapa ou imagem `from`, sem abrir nada. Uma pasta
     /// do computador só dá para saber olhando.
     fn origin_state(&mut self, ins: &Instr, from: &str) -> Result<Option<String>> {
-        if matches!(self.opts.contexts.get(from), Some(Context::Folder(_) | Context::Client)) {
+        if matches!(self.opts.contexts.get(from), Some(Context::Folder(_) | Context::Client | Context::Address(_))) {
             return Ok(None);
         }
         if let Some(stage) = self.position(from, self.plans.len()).and_then(|i| self.done[i].as_ref()) {
@@ -520,19 +555,22 @@ impl Builder<'_> {
     }
 
     /// Acha arquivos no contexto ou em outra etapa ou imagem.
-    fn find(&mut self, ins: &Instr, from: Option<&str>, path: &str) -> Result<Vec<Source>> {
+    fn find(&mut self, ins: &Instr, from: Option<&str>, path: &str) -> Result<(PathBuf, Vec<Source>)> {
         let Some(from) = from else {
             self.bring(path)?;
-            return files::find(&self.context, path, &self.filter).map_err(|e| ins.fail(e));
+            let found = files::find(&self.context, path, &self.filter).map_err(|e| ins.fail(e))?;
+            return Ok((self.context.clone(), found));
         };
         if let Some(folder) = self.folder(from)? {
-            return files::find(&folder, path, &Filter::default()).map_err(|e| ins.fail(e));
+            let found = files::find(&folder, path, &Filter::default()).map_err(|e| ins.fail(e))?;
+            return Ok((folder, found));
         }
         let root = match self.position(from, self.plans.len()).and_then(|i| self.done[i].as_mut()) {
             Some(stage) => stage.look(&self.engine.store)?,
             None => self.from_image(ins, from)?.rootfs,
         };
-        files::find(&root, path, &Filter::default()).map_err(|e| ins.fail(e))
+        let found = files::find(&root, path, &Filter::default()).map_err(|e| ins.fail(e))?;
+        Ok((root, found))
     }
 
     /// Grava a imagem. Um build igual a outro dá a mesma imagem, com a data

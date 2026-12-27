@@ -44,6 +44,12 @@ $D build -o type=tar,dest=cx-bk/saida.tar -f cx-bk/sai $A > cx-bk/o 2>&1 < /dev/
 mkdir cx-bk/lado; echo ladinho > cx-bk/lado/l; printf 'FROM troca\nCOPY --from=lado l /l\nRUN --mount=from=lado,target=/m cat /m/l /l > /j\nCMD cat /j\n' > cx-bk/ctx
 $D build -t ctx:1 --build-context lado=cx-bk/lado --build-context troca=docker-image://alpine -f cx-bk/ctx $A > cx-bk/o 2>&1 < /dev/null; quero "--build-context" "$($D run --rm $N ctx:1 2>&1 | xargs)" "ladinho ladinho"
 quero "--add-host e --network none" "$(printf 'FROM alpine\nRUN grep casa /etc/hosts | cut -f1; ls /sys/class/net | wc -l\n' | $D build --no-cache --add-host casa:10.1.2.3 --network none -f - $A 2>&1 | grep -oE '10.1.2.3|[0-9.]+ [12]$' | awk '{print $NF}' | xargs)" "10.1.2.3 1"
+# git, .tar pela entrada e endereços
+quero ".tar pela entrada" "$(tar c -C $A . | $D build -q --build-arg A=7 - 2>/dev/null | xargs $D run --rm $N 2>&1 | xargs)" "7 dentro"
+G=https://github.com/alpinelinux/docker-alpine.git; D="timeout --foreground -k 1 40 docker-cli/docker"; $D build -t gitctx:1 "$G#v3.20:x86_64" > cx-bk/o 2>&1 < /dev/null; tem "endereço git" "$($D run --rm $N gitctx:1 cat /etc/alpine-release 2>&1)" 3.20
+DOCKER_BUILDKIT=0 $D build -t gitctx:2 "$G#v3.20:x86_64" > cx-bk/o 2>&1 < /dev/null; tem "endereço git no build antigo" "$($D run --rm $N gitctx:2 cat /etc/alpine-release 2>&1)" 3.20
+printf "FROM alpine\nADD $G#v3.20:x86_64 /g\nCOPY --parents --exclude=segredo.txt p /pais/\nCMD ls /g/Dockerfile /pais/p/x\n" > cx-bk/gg; $D build -t gitadd:1 -f cx-bk/gg $A > cx-bk/o 2>&1 < /dev/null; quero "ADD de git e --parents" "$($D run --rm $N gitadd:1 2>&1 | xargs)" "/g/Dockerfile /pais/p/x"
+cp cx-bk/outro $A/Regra; echo 'package docker' > $A/Regra.rego; echo 'default decision := {"allow": false}' >> $A/Regra.rego; tem "regras que não sabemos aplicar" "$($D build -f $A/Regra $A 2>&1 < /dev/null)" "ERROR"; rm $A/Regra $A/Regra.rego
 # desistir no meio
 printf 'FROM alpine\nRUN echo comecou; sleep 77.7\n' > cx-bk/longo; timeout -s INT 3 docker-cli/docker build -f cx-bk/longo $A > cx-bk/o 2>&1 < /dev/null; tem "Ctrl+C: tinha começado" "$(cat cx-bk/o)" comecou
 for i in $(seq 30); do pgrep -f 'sleep 77.7' > /dev/null || break; sleep 0.1; done; quero "Ctrl+C: o comando parou" "$(pgrep -fc 'sleep 77.7')" 0

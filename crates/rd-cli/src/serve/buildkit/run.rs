@@ -225,18 +225,28 @@ impl Client for Remote {
 }
 
 impl Remote {
+    fn download(&self, engine: &Engine, address: &str) -> Result<PathBuf> {
+        let step = Step::start(&self.build, "[internal] load remote build context");
+        let folder = self.folder()?;
+        let (file, to) = (folder.join("arquivo"), folder.join("contexto"));
+        let result = match address.strip_prefix(UPLOAD) {
+            // Um .tar que veio pela entrada do `docker build -`.
+            Some(path) => runtime().block_on(self.session.upload(&format!("/{path}"), &file)).map_err(Error::from).and_then(|()| build::remote::open(&file, &to)),
+            None => build::remote::download(engine, address, Some(self), &to),
+        };
+        step.end(&self.build, false, result.as_ref().err().map(ToString::to_string));
+        result.map(|()| to)
+    }
+
     fn tar(&self, id: usize, root: &Path) -> Result<()> {
         let path = self.folder()?.join("saida.tar");
-        let write = || {
-            let mut tar = tar::Builder::new(std::io::BufWriter::new(fs::File::create(&path)?));
-            tar.follow_symlinks(false);
-            tar.append_dir_all(".", root)?;
-            tar.into_inner()?.into_inner().map_err(std::io::IntoInnerError::into_error)
-        };
-        write().map_err(|e| Error::io(&path, e))?;
+        build::write_tar(root, &path)?;
         Ok(runtime().block_on(self.session.send_file(id, &path))?)
     }
 }
+
+/// O endereço de faz de conta que o cliente dá ao que veio pela entrada.
+const UPLOAD: &str = "http://buildkit-session/";
 
 /// O que fazer com o resultado.
 #[derive(Default)]
@@ -275,9 +285,6 @@ fn options(attrs: &HashMap<String, String>) -> Result<(BuildOptions, Vec<String>
     if let Some(what) = get("requestid") {
         return Err(Error::other(format!("esta consulta ainda não funciona: {what}")));
     }
-    if get("context").is_some() {
-        return Err(Error::other("construir a partir de um endereço ainda não funciona; use uma pasta"));
-    }
     if list("platform").len() > 1 {
         return Err(Error::other("uma plataforma por vez: faça um build para cada uma"));
     }
@@ -292,7 +299,8 @@ fn options(attrs: &HashMap<String, String>) -> Result<(BuildOptions, Vec<String>
         no_cache_for: list("no-cache"),
         hosts: list("add-hosts"),
         network: get("force-network-mode").filter(|n| n != "sandbox"),
-        remote: true,
+        remote: get("context").is_none(),
+        address: get("context"),
         capture: true,
         ..Default::default()
     };
@@ -301,7 +309,7 @@ fn options(attrs: &HashMap<String, String>) -> Result<(BuildOptions, Vec<String>
         let context = match value.split_once(':') {
             // O nome da pasta na conversa é o mesmo do contexto.
             Some(("local", _)) => Context::Client,
-            _ => Context::read(value).ok().filter(|c| matches!(c, Context::Image(_))).ok_or_else(|| Error::other(format!("o contexto {name}={value} ainda não funciona")))?,
+            _ => Context::read(value).ok().filter(|c| matches!(c, Context::Image(_) | Context::Address(_))).ok_or_else(|| Error::other(format!("o contexto {name}={value} ainda não funciona")))?,
         };
         options.contexts.insert(name.into(), context);
     }
@@ -310,6 +318,9 @@ fn options(attrs: &HashMap<String, String>) -> Result<(BuildOptions, Vec<String>
 }
 
 pub fn run(engine: &Engine, session: Arc<Session>, build: &Arc<Build>, attrs: &HashMap<String, String>) -> anyhow::Result<HashMap<String, String>> {
+    if build.request.policy.is_some() || !build.request.policy_session.is_empty() {
+        return Err(anyhow::anyhow!("há regras de build (Dockerfile.rego ou --policy), que ainda não sabemos aplicar"));
+    }
     let goal = goal(build)?;
     let (mut options, warnings) = options(attrs)?;
     let remote = Arc::new(Remote {
@@ -322,7 +333,19 @@ pub fn run(engine: &Engine, session: Arc<Session>, build: &Arc<Build>, attrs: &H
         outputs: goal.outputs,
     });
     let file = attrs.get("filename").map_or("Dockerfile", |f| f.trim_start_matches("./"));
-    options.dockerfile = Some(remote.definition(file)?);
+    match options.address.clone() {
+        Some(address) => {
+            options.context = remote.download(engine, &address)?;
+            options.address = None;
+            // O que vem de fora pode trazer links para outro lugar.
+            let inside = |name: &str| rd_core::layer::resolve_in_root(&options.context, Path::new(name), true);
+            if inside(&format!("{file}.rego"))?.exists() {
+                return Err(anyhow::anyhow!("{file}.rego traz regras de build, que ainda não sabemos aplicar"));
+            }
+            options.dockerfile = Some(inside(file)?);
+        }
+        None => options.dockerfile = Some(remote.definition(file)?),
+    }
     options.client = Some(remote.clone());
     options.only_files = !goal.image;
     options.tags = goal.names.clone();
@@ -330,6 +353,7 @@ pub fn run(engine: &Engine, session: Arc<Session>, build: &Arc<Build>, attrs: &H
     let mut now: Option<Step> = None;
     let mut last = Instant::now();
     let result = build::build(engine, &options, &mut |event| match event {
+        BuildEvent::Fetch(_) => {}
         BuildEvent::Step { number, total, text } => {
             let step = Step::start(build, &format!("[{number}/{total}] {text}"));
             warnings.iter().filter(|_| number == 1).for_each(|w| step.warn(build, w));
@@ -419,7 +443,7 @@ mod tests {
         assert!(matches!(&o.contexts["base"], Context::Image(i) if i == "alpine") && matches!(o.contexts["src"], Context::Client));
         let (o, _) = options(&attrs(&[("no-cache", "um,dois")])).unwrap();
         assert!(!o.no_cache && o.no_cache_for == ["um", "dois"]);
-        for bad in [("platform", "linux/amd64,linux/arm64"), ("requestid", "x"), ("context", "https://a.git"), ("context:x", "/etc")] {
+        for bad in [("platform", "linux/amd64,linux/arm64"), ("requestid", "x"), ("context:x", "/etc")] {
             assert!(options(&attrs(&[bad])).is_err(), "{bad:?}");
         }
     }

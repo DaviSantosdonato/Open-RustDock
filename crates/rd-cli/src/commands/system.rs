@@ -31,11 +31,13 @@ fn df(engine: &Engine) -> Result<i32> {
     for v in df.volumes {
         volumes.row([v.name, human_size(v.size), v.in_use.to_string()]);
     }
+    let cache: u64 = engine.build_cache().iter().map(|c| c.size).sum();
     for (title, table) in [("IMAGENS", images), ("CONTÊINERES", containers), ("VOLUMES", volumes)] {
         println!("{title}");
         table.print();
         println!();
     }
+    println!("cache de build: {} (veja com `rustdock builder du`)", human_size(cache));
     println!("total em disco: {}", human_size(df.total_bytes));
     Ok(0)
 }

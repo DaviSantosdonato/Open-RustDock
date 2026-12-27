@@ -3,15 +3,17 @@
 use std::path::Path;
 
 use rd_core::error::{Error, Result};
+use rd_core::git::Repo;
 use rd_core::layer::extract_layer;
 use rd_core::oci::ImageConfig;
 use rd_core::store::random_hex;
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 
-use super::files::{self, Put, Source};
+use super::files::{self, Filter, Put, Source};
 use super::parse::{Heredoc, Instr, Lexer};
 use super::stage::Stage;
+use super::remote::clone_repo;
 use super::{expand, Builder};
 use crate::util::{parse_duration, parse_signal};
 
@@ -56,7 +58,7 @@ impl Builder<'_> {
 
     fn copy(&mut self, stage: &mut Stage, ins: &Instr) -> Result<bool> {
         let is_add = ins.kw == "ADD";
-        ins.only_flags(if is_add { &["chown", "chmod", "link", "checksum"] } else { &["from", "chown", "chmod", "link"] })?;
+        ins.only_flags(if is_add { &["chown", "chmod", "link", "checksum", "exclude", "keep-git-dir", "unpack"] } else { &["from", "chown", "chmod", "link", "exclude", "parents"] })?;
         let mut words = match ins.json() {
             Some(list) => list.iter().map(|w| expand(stage, ins, w)).collect::<Result<Vec<_>>>()?,
             None => {
@@ -72,7 +74,17 @@ impl Builder<'_> {
         let (chown, chmod) = (option("chown")?, option("chmod")?);
         let mode = chmod.as_deref().map(files::mode).transpose().map_err(|e| ins.fail(e))?;
         let from = ins.flag("from");
-        let what = format!("COPY {is_add} {words:?} {dest} {chown:?} {mode:?}");
+        let except = ins.flags.iter().filter(|(n, _)| n == "exclude").map(|(_, v)| expand(stage, ins, v)).collect::<Result<Vec<_>>>()?;
+        let on = |name: &str| ins.flag(name).map(|v| !v.eq_ignore_ascii_case("false"));
+        let (parents, unpack) = (on("parents") == Some(true), on("unpack"));
+        if on("keep-git-dir") == Some(true) {
+            return Err(ins.fail("--keep-git-dir ainda não funciona: vêm só os arquivos, sem o histórico"));
+        }
+        let mut what = format!("COPY {is_add} {words:?} {dest} {chown:?} {mode:?}");
+        if parents || !except.is_empty() || unpack.is_some() {
+            what.push_str(&format!(" {parents} {except:?} {unpack:?}"));
+        }
+        let except = Filter::except(&except)?;
         let by = ins.text();
 
         // Vindo de outra etapa que não mudou, nem é preciso olhar os arquivos.
@@ -93,14 +105,19 @@ impl Builder<'_> {
         for word in &words {
             if let Some(doc) = word.starts_with("<<").then(|| docs.next()).flatten() {
                 sources.push((self.written(stage, ins, doc)?, false));
+            } else if let Some(repo) = Repo::read(word).filter(|_| is_add) {
+                sources.push((self.repo(ins, repo?)?, false));
             } else if is_add && (word.starts_with("http://") || word.starts_with("https://")) {
-                sources.push((self.download(ins, word)?, false));
-            } else if is_add && (word.starts_with("git@") || word.starts_with("git://")) {
-                return Err(ins.fail("ADD de repositório git ainda não funciona; use RUN git clone"));
+                sources.push((self.download(ins, word)?, unpack == Some(true)));
             } else {
-                sources.extend(self.find(ins, from, word)?.into_iter().map(|s| (s, is_add)));
+                let (root, found) = self.find(ins, from, word)?;
+                for source in found {
+                    let source = if parents { source.with_parents(&root, word)? } else { source };
+                    sources.push((source, is_add && unpack != Some(false)));
+                }
             }
         }
+        sources.retain_mut(|(source, _)| source.without(&except));
         if sources.is_empty() {
             return Err(ins.fail(format!("nenhum arquivo combina com {}", words.join(" "))));
         }
@@ -150,6 +167,13 @@ impl Builder<'_> {
         std::fs::write(&file, text).map_err(|e| Error::io(&file, e))?;
         files::adjust(&file, (0, 0), 0o644)?;
         Ok(Source::file(&doc.name, file))
+    }
+
+    fn repo(&self, ins: &Instr, mut repo: Repo) -> Result<Source> {
+        repo.commit = repo.commit.or_else(|| ins.flag("checksum").map(String::from));
+        let folder = self.work.join(random_hex(6));
+        clone_repo(self.engine, &repo, self.opts.client.as_deref(), &folder).map_err(|e| ins.fail(e))?;
+        Source::folder(&folder)
     }
 
     fn download(&self, ins: &Instr, url: &str) -> Result<Source> {

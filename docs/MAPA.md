@@ -35,7 +35,8 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 - [x] API compatível com a do Docker, testada com o `docker` e o `docker compose` oficiais, no Linux e no Windows.
 - [x] BuildKit pela API, para o `docker build` novo e o `buildx`.
 - [ ] API testada com VS Code (Dev Containers), Testcontainers e ferramentas de CI.
-- [ ] Construir para várias arquiteturas, segredos e SSH no build, `ADD` de repositório git e de `.tar.xz`.
+- [x] Segredos e SSH no build, `ADD` de repositório git e de `.tar.xz`, contextos com nome, `COPY --parents` e `--exclude`, limpeza do cache de build.
+- [ ] Construir para várias arquiteturas de uma vez.
 - [ ] Controlar outro computador pela rede (contextos).
 
 ## Etapa 4: o pacote completo do Docker Desktop

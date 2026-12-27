@@ -65,6 +65,11 @@ impl Filter {
         }
     }
 
+    /// Os padrões de um `--exclude`.
+    pub fn except(patterns: &[String]) -> Result<Filter> {
+        Filter::parse(&patterns.join("\n"))
+    }
+
     fn parse(text: &str) -> Result<Filter> {
         let mut rules = Vec::new();
         for line in text.trim_start_matches('\u{feff}').lines() {
@@ -96,30 +101,54 @@ impl Filter {
 pub struct Source {
     pub name: OsString,
     pub is_dir: bool,
+    /// Onde foi achada, a partir da raiz.
+    path: PathBuf,
     /// Caminho relativo à origem e onde está. Um arquivo só tem relativo vazio.
     items: Vec<(PathBuf, PathBuf)>,
 }
 
 impl Source {
     pub fn file(name: impl Into<OsString>, path: PathBuf) -> Source {
-        Source { name: name.into(), is_dir: false, items: vec![(PathBuf::new(), path)] }
+        Source { name: name.into(), is_dir: false, path: PathBuf::new(), items: vec![(PathBuf::new(), path)] }
     }
 
     pub fn folder(path: &Path) -> Result<Source> {
         let mut items = Vec::new();
         walk(path, Path::new(""), "", &Filter::default(), &mut items)?;
-        Ok(Source { name: OsString::new(), is_dir: true, items })
+        Ok(Source { name: OsString::new(), is_dir: true, path: PathBuf::new(), items })
+    }
+
+    /// Tira o que combina com `filter`. Devolve se sobrou algo.
+    pub fn without(&mut self, filter: &Filter) -> bool {
+        if !self.is_dir {
+            return !filter.ignores(&self.name.to_string_lossy());
+        }
+        self.items.retain(|(rel, _)| !filter.ignores(&slashes(rel)));
+        true
+    }
+
+    /// Com `--parents` as pastas do caminho vão junto. Um `/./` no que foi
+    /// pedido diz de onde elas começam.
+    pub fn with_parents(self, root: &Path, wanted: &str) -> Result<Source> {
+        let skip = wanted.split_once("/./").map_or(0, |(before, _)| Path::new(before).components().filter(|c| matches!(c, Component::Normal(_))).count());
+        let all: Vec<_> = self.path.components().collect();
+        let mut items = Vec::new();
+        for end in skip + 1..=all.len() {
+            let real = resolve_in_root(root, &all[..end].iter().collect::<PathBuf>(), true)?;
+            // O último, se for um arquivo, já está na lista.
+            if end < all.len() || self.is_dir {
+                items.push((all[skip..end].iter().collect(), real));
+            }
+        }
+        let base: PathBuf = all.iter().skip(skip).collect();
+        items.extend(self.items.into_iter().map(|(rel, from)| (if rel.as_os_str().is_empty() { base.clone() } else { base.join(rel) }, from)));
+        Ok(Source { name: OsString::new(), is_dir: true, path: self.path, items })
     }
 
     /// O arquivo, se a origem for um `.tar` (compactado ou não).
     pub fn archive(&self) -> Result<Option<&Path>> {
         let Some((_, path)) = self.items.first().filter(|_| !self.is_dir) else { return Ok(None) };
         let open = || File::open(path).map_err(|e| Error::io(path, e));
-        let mut start = Vec::new();
-        io::Read::read_to_end(&mut io::Read::take(open()?, 6), &mut start).map_err(|e| Error::io(path, e))?;
-        if start.starts_with(b"\xfd7zXZ\0") || start.starts_with(b"BZh") {
-            return Err(Error::other(format!("{}: .xz e .bz2 ainda não abrem sozinhos; use .tar, .tar.gz ou .tar.zst", self.name.to_string_lossy())));
-        }
         let Ok(input) = decoded(open()?) else { return Ok(None) };
         let is_tar = tar::Archive::new(input).entries().is_ok_and(|mut all| matches!(all.next(), Some(Ok(_))));
         Ok(is_tar.then_some(path))
@@ -156,6 +185,15 @@ pub fn find(root: &Path, wanted: &str, filter: &Filter) -> Result<Vec<Source>> {
     let mut paths = vec![PathBuf::new()];
     let mut any = false;
     for part in clean.split('/').filter(|p| !p.is_empty()) {
+        if part == "**" {
+            any = true;
+            let mut next = Vec::new();
+            for dir in paths {
+                folders_under(root, dir, &mut next)?;
+            }
+            paths = next;
+            continue;
+        }
         if !part.contains(['*', '?', '[']) {
             paths.iter_mut().for_each(|p| p.push(part));
             continue;
@@ -189,13 +227,27 @@ pub fn find(root: &Path, wanted: &str, filter: &Filter) -> Result<Vec<Source>> {
             return Err(Error::other(format!("'{wanted}' está no .dockerignore")));
         }
         let name = path.file_name().map(OsString::from).unwrap_or_default();
-        let mut source = if is_dir { Source { name, is_dir, items: Vec::new() } } else { Source::file(name, real.clone()) };
+        let mut source = if is_dir { Source { name, is_dir, path: path.clone(), items: Vec::new() } } else { Source { path: path.clone(), ..Source::file(name, real.clone()) } };
         if is_dir {
             walk(&real, Path::new(""), &inside, filter, &mut source.items)?;
         }
         found.push(source);
     }
     Ok(found)
+}
+
+/// A pasta e todas as que há dentro dela, sem seguir links.
+fn folders_under(root: &Path, dir: PathBuf, out: &mut Vec<PathBuf>) -> Result<()> {
+    let full = resolve_in_root(root, &dir, true)?;
+    let mut names = Vec::new();
+    for entry in fs::read_dir(&full).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            names.push(entry.file_name());
+        }
+    }
+    names.sort();
+    out.push(dir.clone());
+    names.into_iter().try_for_each(|name| folders_under(root, dir.join(name), out))
 }
 
 fn walk(dir: &Path, rel: &Path, inside: &str, filter: &Filter, out: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
@@ -415,6 +467,19 @@ mod tests {
         assert!(put.place(&one("p.json"), &root, "/arquivo/x").is_err());
 
         assert_eq!(find(&ctx, "p*.json", &filter).unwrap().len(), 2);
+        // `**` olha em todas as pastas, e `--parents` leva o caminho junto.
+        let deep = find(&ctx, "**/*.txt", &filter).unwrap();
+        assert_eq!(deep.len(), 2);
+        for source in deep {
+            put.place(&source.with_parents(&ctx, "**/*.txt").unwrap(), &root, "/pais").unwrap();
+        }
+        assert!(root.join("pais/src/a.txt").exists() && root.join("pais/src/sub/c.txt").exists());
+        put.place(&one("src/sub").with_parents(&ctx, "src/./sub").unwrap(), &root, "/meio").unwrap();
+        assert!(root.join("meio/sub/c.txt").exists());
+        let mut some = one("src");
+        assert!(some.without(&Filter::except(&["sub".into()]).unwrap()) && some.items.len() == 1);
+        assert!(!one("p.json").without(&Filter::except(&["*.json".into()]).unwrap()));
+
         assert!(find(&ctx, "nada*", &filter).unwrap().is_empty());
         assert!(find(&ctx, "nada", &filter).is_err() && find(&ctx, "src/b.log", &filter).is_err());
         assert_eq!(find(&ctx, "../../p.json", &filter).unwrap().len(), 1, "não sai da raiz");

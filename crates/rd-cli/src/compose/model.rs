@@ -6,10 +6,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
-use rd_engine::build::BuildOptions;
+use rd_engine::build::{is_address, BuildOptions, Context as BuildContext, Local, Secret};
 use rd_engine::container::{valid_restart, Extra, HealthOptions, PortSpec};
 use rd_engine::util::{clean_container_path, parse_bytes, parse_duration, parse_signal, valid_name};
 use rd_engine::PullPolicy;
@@ -555,16 +556,35 @@ impl Reader<'_> {
 
     fn build(&mut self, at: &At) -> Result<BuildOptions> {
         at.only(
-            &["context", "dockerfile", "args", "target", "labels", "no_cache", "pull", "platforms", "tags"],
-            &["additional_contexts", "cache_from", "cache_to", "dockerfile_inline", "entitlements", "extra_hosts", "isolation", "network",
-                "privileged", "provenance", "sbom", "secrets", "shm_size", "ssh", "ulimits"],
+            &["additional_contexts", "args", "context", "dockerfile", "dockerfile_inline", "extra_hosts", "labels", "network", "no_cache", "platforms",
+                "pull", "secrets", "ssh", "tags", "target"],
+            &["cache_from", "cache_to", "entitlements", "isolation", "privileged", "provenance", "sbom", "shm_size", "ulimits"],
             &mut self.warnings,
         )?;
         let context = at.one("context", At::text)?.unwrap_or_else(|| ".".into());
-        if context.contains("://") || context.starts_with("git@") {
-            bail!("{}.context: por enquanto só funciona com uma pasta do computador", at.path);
-        }
+        let address = is_address(&context).then(|| context.clone());
         let context = local(&context, self.dir);
+        let file = at.one("dockerfile", At::text)?;
+        let text = at.one("dockerfile_inline", At::text)?;
+        if file.is_some() && text.is_some() {
+            bail!("{}: use dockerfile ou dockerfile_inline, não os dois", at.path);
+        }
+        let mut contexts = BTreeMap::new();
+        for (name, value) in at.labels("additional_contexts")? {
+            let value = if is_address(&value) { value } else { local(&value, self.dir).to_string_lossy().into_owned() };
+            let context = BuildContext::read(&value).with_context(|| format!("{}.additional_contexts.{name}", at.path))?;
+            contexts.insert(name, context);
+        }
+        let mut client = Local::default();
+        for item in at.get("secrets").iter().map(At::list).collect::<Result<Vec<_>>>()?.into_iter().flatten() {
+            let name = if item.value.is_object() { item.one("source", At::text)? } else { Some(item.text()?) };
+            let name = name.ok_or_else(|| item.wrong("falta source:"))?;
+            let path = self.secrets.get(&name).ok_or_else(|| item.wrong(format!("{name} não está em secrets: no fim do arquivo")))?;
+            client.secrets.insert(name, Secret::File(path.clone()));
+        }
+        for agent in at.one("ssh", At::some_texts)?.into_iter().flatten() {
+            client.add_agent(&agent).with_context(|| format!("{}.ssh", at.path))?;
+        }
         let mut args = BTreeMap::new();
         for (name, value) in at.get("args").iter().map(At::map).collect::<Result<Vec<_>>>()?.into_iter().flatten() {
             let value = if value.value.is_null() { self.vars.get(name) } else { Some(value.text()?) };
@@ -575,7 +595,13 @@ impl Reader<'_> {
             bail!("{}.platforms: por enquanto só uma por vez", at.path);
         }
         Ok(BuildOptions {
-            dockerfile: at.one("dockerfile", At::text)?.map(|f| local(&f, &context)),
+            dockerfile: file.map(|f| if address.is_some() { f.into() } else { local(&f, &context) }),
+            dockerfile_text: text,
+            address,
+            contexts,
+            hosts: at.one("extra_hosts", extra_hosts)?.unwrap_or_default(),
+            network: at.one("network", At::text)?,
+            client: Some(Arc::new(client)),
             context,
             build_args: args,
             target: at.one("target", At::text)?,

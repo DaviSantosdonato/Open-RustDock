@@ -47,6 +47,8 @@ pub trait Client: Debug + Send + Sync {
 /// Um `--build-context`: vale no lugar da imagem ou etapa com o mesmo nome.
 #[derive(Clone, Debug)]
 pub enum Context {
+    /// Um repositório git ou um .tar da internet.
+    Address(String),
     Image(String),
     Folder(PathBuf),
     /// Quem pediu o build entrega quando precisar.
@@ -58,8 +60,8 @@ impl Context {
         if let Some(image) = value.strip_prefix("docker-image://") {
             return Ok(Context::Image(image.into()));
         }
-        if value.contains("://") || value.starts_with("git@") {
-            return Err(Error::other(format!("'{value}': use uma pasta ou docker-image://imagem")));
+        if is_address(value) {
+            return Ok(Context::Address(value.into()));
         }
         let folder = fs::canonicalize(value).map_err(|e| Error::io(value, e))?;
         if !folder.is_dir() {
@@ -67,6 +69,10 @@ impl Context {
         }
         Ok(Context::Folder(folder))
     }
+}
+
+pub fn is_address(text: &str) -> bool {
+    text.contains("://") || text.starts_with("git@")
 }
 
 #[derive(Clone, Debug)]
@@ -81,6 +87,8 @@ pub struct Local {
     pub secrets: BTreeMap<String, Secret>,
     pub agents: BTreeMap<String, PathBuf>,
     pub output: Option<PathBuf>,
+    /// `output` é um arquivo .tar, e não uma pasta.
+    pub tar: bool,
 }
 
 impl Local {
@@ -106,6 +114,20 @@ impl Local {
             fs::metadata(path).map_err(|e| Error::io(path, e))?;
         }
         self.secrets.insert(id.into(), secret);
+        Ok(())
+    }
+
+    /// `pasta`, `type=local,dest=pasta` ou `type=tar,dest=arquivo`.
+    pub fn set_output(&mut self, text: &str) -> Result<()> {
+        let parts: BTreeMap<&str, &str> = text.split(',').filter_map(|p| p.split_once('=')).collect();
+        let dest = if parts.is_empty() { Some(text) } else { parts.get("dest").or(parts.get("output")).copied() };
+        let dest = dest.filter(|d| !d.is_empty() && *d != "-").ok_or_else(|| Error::other("saída: diga onde gravar com dest="))?;
+        self.tar = match parts.get("type").copied().unwrap_or("local") {
+            "local" => false,
+            "tar" => true,
+            other => return Err(Error::other(format!("saída: type={other} ainda não funciona; use local, tar ou `rustdock save`"))),
+        };
+        self.output = Some(dest.into());
         Ok(())
     }
 
@@ -147,9 +169,23 @@ impl Client for Local {
 
     fn export(&self, root: &Path) -> Result<()> {
         let Some(to) = &self.output else { return Ok(()) };
+        if self.tar {
+            return write_tar(root, to);
+        }
         fs::create_dir_all(to).map_err(|e| Error::io(to, e))?;
         copy_tree(root, to)
     }
+}
+
+/// A pasta inteira em um .tar, com os links como estão.
+pub fn write_tar(root: &Path, to: &Path) -> Result<()> {
+    let write = || {
+        let mut tar = tar::Builder::new(std::io::BufWriter::new(fs::File::create(to)?));
+        tar.follow_symlinks(false);
+        tar.append_dir_all(".", root)?;
+        tar.into_inner()?.into_inner().map(drop).map_err(std::io::IntoInnerError::into_error)
+    };
+    write().map_err(|e| Error::io(to, e))
 }
 
 #[cfg(test)]
@@ -171,5 +207,9 @@ mod tests {
             assert!(local.add_secret(bad).is_err(), "{bad}");
         }
         fs::remove_file(file).unwrap();
+        local.set_output("saida").unwrap();
+        assert!(local.wants_files() && !local.tar);
+        local.set_output("type=tar,dest=a.tar").unwrap();
+        assert!(local.tar && local.set_output("type=oci,dest=a").is_err() && local.set_output("type=local").is_err());
     }
 }

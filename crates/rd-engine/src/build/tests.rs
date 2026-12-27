@@ -146,7 +146,7 @@ fn mistakes_are_explained() {
         ("FROM scratch\nCOPY nada /\n", "linha 2"),
         ("FROM scratch\nCOPY a b /x\n", "terminar com /"),
         ("FROM scratch\nCOPY z* /x/\n", "nenhum arquivo"),
-        ("FROM scratch\nCOPY --parents a /\n", "--parents"),
+        ("FROM scratch\nCOPY --inventada a /\n", "--inventada"),
         ("FROM scratch\nINVENTADA x\n", "INVENTADA"),
         ("FROM scratch AS\n", "FROM imagem"),
     ] {

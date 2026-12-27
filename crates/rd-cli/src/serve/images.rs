@@ -210,19 +210,23 @@ pub fn build(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
     if !matches!(r.q("version"), "" | "1") {
         return Err(wrong(400, "o build novo do Docker vem por /grpc; este endereço é o do antigo"));
     }
-    if !r.q("remote").is_empty() {
-        return Err(wrong(400, "construir a partir de um endereço ainda não funciona; mande os arquivos"));
+    let address = r.some("remote");
+    if address.as_deref().is_some_and(|a| !rd_engine::build::is_address(a)) {
+        return Err(wrong(400, "remote inválido: use o endereço de um repositório ou de um .tar"));
     }
     let folder = Folder(api.engine.store.temp_path("context"));
     let files = folder.0.join("arquivos");
     std::fs::create_dir_all(&files)?;
-    rd_engine::container::unpack(rd_core::layer::decoded(&mut *c)?, &files, None, false)?;
+    if address.is_none() {
+        rd_engine::container::unpack(rd_core::layer::decoded(&mut *c)?, &files, None, false)?;
+    }
 
     let id_file = folder.0.join("id");
     let mut cmd = Command::new("/proc/self/exe");
     cmd.arg("build").arg("--iidfile").arg(&id_file).env("RUSTDOCK_HOME", api.engine.store.root());
     let dockerfile = r.some("dockerfile").unwrap_or_else(|| "Dockerfile".into());
-    cmd.arg("--file").arg(files.join(dockerfile.trim_start_matches('/')));
+    let dockerfile = dockerfile.trim_start_matches('/');
+    cmd.arg("--file").arg(if address.is_some() { dockerfile.into() } else { files.join(dockerfile) });
     let tags: Vec<String> = r.all("t").into_iter().filter(|t| !t.is_empty()).collect();
     for tag in &tags {
         cmd.arg(format!("--tag={tag}"));
@@ -239,7 +243,11 @@ pub fn build(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
     for (flag, name) in [("--target", "target"), ("--platform", "platform")] {
         cmd.args(r.some(name).map(|v| format!("{flag}={v}")));
     }
-    cmd.args(r.yes("nocache").then_some("--no-cache")).args(r.yes("pull").then_some("--pull")).arg(&files);
+    cmd.args(r.yes("nocache").then_some("--no-cache")).args(r.yes("pull").then_some("--pull"));
+    match &address {
+        Some(address) => cmd.arg("--").arg(address),
+        None => cmd.arg(&files),
+    };
 
     let (from, to) = std::io::pipe()?;
     let mut child = cmd.stdin(Stdio::null()).stdout(to.try_clone()?).stderr(to).spawn()?;
