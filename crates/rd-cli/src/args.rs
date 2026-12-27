@@ -236,9 +236,18 @@ pub struct CommonRunArgs {
     /// Montagem declarativa: type=bind|volume|tmpfs,source=...,target=...[,readonly]
     #[arg(long = "mount", value_name = "ESPECIFICAÇÃO")]
     pub mount: Vec<String>,
-    /// Rede: bridge (padrão), host, none ou uma rede criada com `network create`
+    /// Rede: bridge (padrão), host, none ou uma criada com `network create` (também name=REDE,ip=IP,alias=NOME); pode repetir
     #[arg(long, alias = "net", value_name = "REDE")]
     pub network: Vec<String>,
+    /// Endereço IPv4 fixo, em uma rede criada por você
+    #[arg(long, value_name = "IP")]
+    pub ip: Option<String>,
+    /// Endereço IPv6 fixo, em uma rede criada por você
+    #[arg(long, value_name = "IP")]
+    pub ip6: Option<String>,
+    /// Endereço físico da placa de rede
+    #[arg(long = "mac-address", value_name = "MAC")]
+    pub mac_address: Option<String>,
     /// Outro nome para os vizinhos de rede; pode repetir
     #[arg(long = "network-alias", alias = "net-alias", value_name = "NOME")]
     pub network_alias: Vec<String>,
@@ -1305,9 +1314,24 @@ pub enum NetworkCmd {
         /// Rótulo CHAVE[=VALOR]; pode repetir
         #[arg(long = "label", value_name = "CHAVE=VALOR")]
         labels: Vec<String>,
-        /// Sub-rede em CIDR (ex.: 172.31.0.0/24); precisa ser /28 ou maior
+        /// Faixa de endereços (ex.: 172.31.0.0/24); repita com uma de IPv6 para ter as duas
         #[arg(long, value_name = "CIDR")]
-        subnet: Option<String>,
+        subnet: Vec<String>,
+        /// Endereço do computador nessa rede; o padrão é o primeiro da faixa
+        #[arg(long, value_name = "IP")]
+        gateway: Vec<String>,
+        /// Sorteia endereços só desta parte da faixa
+        #[arg(long = "ip-range", value_name = "CIDR")]
+        ip_range: Vec<String>,
+        /// Endereço que já é de outro aparelho; pode repetir
+        #[arg(long = "aux-address", value_name = "NOME=IP")]
+        aux_address: Vec<String>,
+        /// Liga o IPv6 também; sem --subnet, a faixa é sorteada
+        #[arg(long)]
+        ipv6: bool,
+        /// Sem saída para a internet nem para as outras redes
+        #[arg(long)]
+        internal: bool,
         /// Nome da rede
         #[arg(value_name = "NOME")]
         name: String,
@@ -1328,6 +1352,12 @@ pub enum NetworkCmd {
         /// Outro nome para os vizinhos dessa rede; pode repetir
         #[arg(long, value_name = "NOME")]
         alias: Vec<String>,
+        /// Endereço IPv4 fixo
+        #[arg(long, value_name = "IP")]
+        ip: Option<String>,
+        /// Endereço IPv6 fixo
+        #[arg(long, value_name = "IP")]
+        ip6: Option<String>,
         #[arg(value_name = "REDE")]
         network: String,
         #[arg(value_name = "CONTÊINER")]

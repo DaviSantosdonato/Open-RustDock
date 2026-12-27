@@ -9,6 +9,8 @@ use rd_core::oci::ImageConfig;
 use rd_core::Digest;
 use serde::{Deserialize, Serialize};
 
+use crate::network::{mac_text, Fixed};
+
 pub mod attach;
 mod control;
 mod create;
@@ -88,8 +90,13 @@ fn default_proto() -> String {
 }
 
 impl PortSpec {
+    /// Com colchetes em IPv6, para a porta poder vir depois.
+    pub fn shown_ip(&self) -> String {
+        if self.host_ip.contains(':') { format!("[{}]", self.host_ip) } else { self.host_ip.clone() }
+    }
+
     pub fn short(&self) -> String {
-        let ip = if self.host_ip == "0.0.0.0" || self.host_ip == "::" { String::new() } else { format!("{}:", self.host_ip) };
+        let ip = if self.host_ip == "0.0.0.0" || self.host_ip == "::" { String::new() } else { format!("{}:", self.shown_ip()) };
         format!("{ip}{}->{}/{}", self.host_port, self.container_port, self.protocol)
     }
 }
@@ -127,6 +134,9 @@ pub struct ContainerConfig {
     /// Outros nomes pelos quais os vizinhos de rede o encontram.
     #[serde(default)]
     pub aliases: Vec<String>,
+    /// Endereços escolhidos pela pessoa, em cada rede.
+    #[serde(default)]
+    pub fixed: BTreeMap<String, Fixed>,
     /// Nomes fixos para este contêiner, como `servidor:10.0.0.5`.
     #[serde(default)]
     pub extra_hosts: Vec<String>,
@@ -242,6 +252,9 @@ pub struct ContainerState {
     /// O endereço em cada rede extra.
     #[serde(default)]
     pub extra_ips: BTreeMap<String, String>,
+    /// O endereço IPv6 em cada rede que tem.
+    #[serde(default)]
+    pub ips6: BTreeMap<String, String>,
     /// Só para quem tem verificação de saúde, e enquanto roda.
     #[serde(default)]
     pub health: Option<Health>,
@@ -270,6 +283,7 @@ impl Default for ContainerState {
             finished_at: None,
             ip: None,
             extra_ips: BTreeMap::new(),
+            ips6: BTreeMap::new(),
             health: None,
             cgroup: None,
             rootless: false,
@@ -336,6 +350,16 @@ impl ContainerRecord {
         if self.config.network == network { self.state.ip.as_deref() } else { self.state.extra_ips.get(network).map(String::as_str) }
     }
 
+    pub fn address6(&self, network: &str) -> Option<&str> {
+        self.state.ips6.get(network).map(String::as_str)
+    }
+
+    /// O endereço físico da placa nesta rede; vazio se ainda não tiver.
+    pub fn mac(&self, network: &str) -> String {
+        let chosen = self.config.fixed.get(network).and_then(|f| f.mac.clone());
+        chosen.unwrap_or_else(|| mac_text(self.address(network).unwrap_or("")))
+    }
+
     pub fn short_id(&self) -> &str {
         &self.config.id[..self.config.id.len().min(12)]
     }
@@ -366,6 +390,7 @@ pub struct CreateOptions {
     pub network: Option<String>,
     pub extra_networks: Vec<String>,
     pub aliases: Vec<String>,
+    pub fixed: BTreeMap<String, Fixed>,
     pub extra_hosts: Vec<String>,
     /// O que mudar na verificação de saúde da imagem.
     pub healthcheck: HealthOptions,

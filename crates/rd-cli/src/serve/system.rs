@@ -2,6 +2,7 @@
 
 use anyhow::Result;
 use rd_engine::container::{stats::total_memory, Status};
+use rd_engine::network::{Fixed, NewNetwork, Pool};
 use rd_engine::filter::{Filters, EVENT_FILTERS};
 use rd_engine::util::{parse_when, rfc3339};
 use serde_json::{json, Value};
@@ -125,18 +126,29 @@ pub fn create_network(api: &Api, c: &mut Conn) -> Result<()> {
     if let Some(driver) = text(&body, "Driver").filter(|d| d != "bridge" && d != "default") {
         return Err(wrong(400, format!("rede do tipo {driver} ainda não funciona; use bridge")));
     }
-    // Ignorar isto deixaria sair para a internet quem não devia.
-    if body["Internal"].as_bool() == Some(true) {
-        return Err(wrong(400, "rede interna, sem saída para a internet, ainda não funciona"));
+    if body["EnableIPv4"].as_bool() == Some(false) {
+        return Err(wrong(400, "rede só com IPv6 ainda não funciona"));
     }
+    let read = |p: &Value| Pool { subnet: text(p, "Subnet"), gateway: text(p, "Gateway"), pool: text(p, "IPRange"), reserved: serde_json::from_value(p["AuxiliaryAddresses"].clone()).unwrap_or_default() };
+    let yes = |name: &str| body[name].as_bool() == Some(true);
     let labels = serde_json::from_value(body["Labels"].clone()).unwrap_or_default();
-    let net = api.engine.create_labeled_network(&text(&body, "Name").unwrap_or_default(), text(&body["IPAM"]["Config"][0], "Subnet").as_deref(), labels)?;
-    Ok(c.json(201, &json!({"Id": net.id(), "Warning": ""}))?)
+    let pools: Vec<Pool> = body["IPAM"]["Config"].as_array().into_iter().flatten().map(read).collect();
+    let wanted = NewNetwork { pools: pools.into_iter().filter(|p| *p != Pool::default()).collect(), ipv6: yes("EnableIPv6"), internal: yes("Internal"), labels };
+    let net = api.engine.create_network(&text(&body, "Name").unwrap_or_default(), wanted)?;
+    let ignored: Vec<&str> = body["Options"].as_object().into_iter().flatten().map(|(k, _)| k.as_str()).collect();
+    let warning = if ignored.is_empty() { String::new() } else { format!("opções que ainda não funcionam: {}", ignored.join(", ")) };
+    Ok(c.json(201, &json!({"Id": net.id(), "Warning": warning}))?)
+}
+
+/// O endereço que pediram para um contêiner em uma rede.
+pub fn fixed(end: &Value) -> Result<Fixed> {
+    let ip = |name: &str| text(&end["IPAMConfig"], name);
+    Ok(Fixed::read(ip("IPv4Address").as_deref(), ip("IPv6Address").as_deref(), text(end, "MacAddress").as_deref())?)
 }
 
 pub fn connect(api: &Api, network: &str, c: &mut Conn) -> Result<()> {
     let body = c.body()?;
-    api.engine.connect_network(network, name(&text(&body, "Container").unwrap_or_default()), &texts(&body["EndpointConfig"], "Aliases"))?;
+    api.engine.connect_network(network, name(&text(&body, "Container").unwrap_or_default()), &texts(&body["EndpointConfig"], "Aliases"), &fixed(&body["EndpointConfig"])?)?;
     Ok(c.empty(200)?)
 }
 

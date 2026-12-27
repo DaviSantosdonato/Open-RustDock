@@ -251,6 +251,7 @@ pub fn create_options_from_image(image: &str, resolved: &ResolvedImage) -> Creat
         network: None,
         extra_networks: Vec::new(),
         aliases: Vec::new(),
+        fixed: BTreeMap::new(),
         extra_hosts: Vec::new(),
         healthcheck: Default::default(),
         labels: BTreeMap::new(),

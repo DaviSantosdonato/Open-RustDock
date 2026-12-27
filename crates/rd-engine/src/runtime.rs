@@ -44,9 +44,18 @@ pub enum Rootfs {
 /// Ponta da rede que fica dentro do contêiner.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BridgeNet {
-    pub ip: std::net::Ipv4Addr,
+    /// Endereço físico da placa.
+    pub mac: [u8; 6],
+    /// Em IPv4 e, se a rede tiver, em IPv6.
+    pub ends: Vec<End>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct End {
+    pub ip: std::net::IpAddr,
     pub prefix: u8,
-    pub gateway: std::net::Ipv4Addr,
+    /// Por onde se chega à internet; uma rede interna não tem.
+    pub gateway: Option<std::net::IpAddr>,
 }
 
 /// O programa a rodar, igual para `run`, `exec` e os passos do build.

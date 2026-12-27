@@ -1,11 +1,12 @@
 //! Lê as opções escritas em texto: portas, volumes, `CHAVE=VALOR`.
 
 use std::collections::BTreeMap;
-use std::net::Ipv4Addr;
+use std::net::IpAddr;
 use std::path::Path;
 
 use anyhow::{anyhow, bail, Context, Result};
 use rd_engine::container::{Extra, PortSpec};
+use rd_engine::network::{Fixed, Pool};
 use rd_engine::util::{clean_container_path, parse_bytes};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -33,19 +34,15 @@ pub fn port(text: &str) -> Result<PortSpec> {
     if protocol != "tcp" && protocol != "udp" {
         return Err(wrong("use /tcp ou /udp"));
     }
-    if ports.starts_with('[') {
-        return Err(wrong("por enquanto só IPv4"));
-    }
-    let (host_ip, host, container) = match ports.split(':').collect::<Vec<_>>()[..] {
-        [host, container] => ("0.0.0.0", host, container),
-        [ip, host, container] => (ip, host, container),
+    let (host_ip, host, container) = match ports.rsplitn(3, ':').collect::<Vec<_>>()[..] {
+        [container, host] => ("0.0.0.0", host, container),
+        [container, host, ip] => (ip, host, container),
         _ => return Err(wrong("informe a do computador e a do contêiner, como 8080:80")),
     };
-    if host_ip.parse::<Ipv4Addr>().is_err() {
-        return Err(wrong(&format!("'{host_ip}' não é um endereço IPv4")));
-    }
+    let bare = host_ip.strip_prefix('[').and_then(|ip| ip.strip_suffix(']')).unwrap_or(host_ip);
+    let host_ip = bare.parse::<IpAddr>().map_err(|_| wrong(&format!("'{host_ip}' não é um endereço IP")))?.to_string();
     let number = |n: &str| n.parse::<u16>().ok().filter(|n| *n > 0).ok_or_else(|| wrong(&format!("'{n}' não é um número de 1 a 65535")));
-    Ok(PortSpec { host_ip: host_ip.into(), host_port: number(host)?, container_port: number(container)?, protocol })
+    Ok(PortSpec { host_ip, host_port: number(host)?, container_port: number(container)?, protocol })
 }
 
 /// `-v [origem:]destino[:ro]`. A origem com barra ou começando com ponto é um
@@ -157,6 +154,60 @@ pub fn label_file(path: &Path) -> Result<BTreeMap<String, String>> {
     labels(&text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect::<Vec<_>>())
 }
 
+/// As faixas de uma rede. Cada gateway, parte e reserva vai para a faixa em
+/// que cabe, como no Docker.
+pub fn pools(subnets: &[String], gateways: &[String], ranges: &[String], reserved: &[String]) -> Result<Vec<Pool>> {
+    let mut pools: Vec<Pool> = subnets.iter().map(|s| Pool { subnet: Some(s.clone()), ..Pool::default() }).collect();
+    if pools.is_empty() && !(gateways.is_empty() && ranges.is_empty() && reserved.is_empty()) {
+        bail!("diga também a faixa da rede, com --subnet");
+    }
+    let place = |text: &str| {
+        let same = |s: &String| s.contains(':') == text.contains(':');
+        subnets.iter().position(same).ok_or_else(|| anyhow!("nenhuma --subnet serve para {text}"))
+    };
+    for g in gateways {
+        pools[place(g)?].gateway = Some(g.clone());
+    }
+    for r in ranges {
+        pools[place(r)?].pool = Some(r.clone());
+    }
+    for item in reserved {
+        let (name, ip) = item.split_once('=').ok_or_else(|| anyhow!("reserva inválida: {item} (use nome=ip)"))?;
+        pools[place(ip)?].reserved.insert(name.into(), ip.into());
+    }
+    Ok(pools)
+}
+
+/// Uma rede em `--network`.
+#[derive(Debug, Default, PartialEq)]
+pub struct Joined {
+    pub name: String,
+    pub aliases: Vec<String>,
+    pub fixed: Fixed,
+}
+
+/// `rede` ou `name=rede,ip=...,ip6=...,mac-address=...,alias=...`.
+pub fn network(text: &str) -> Result<Joined> {
+    if !text.contains('=') {
+        return Ok(Joined { name: text.into(), ..Joined::default() });
+    }
+    let (mut out, mut parts) = (Joined::default(), BTreeMap::new());
+    for part in text.split(',') {
+        match part.split_once('=') {
+            Some(("name", name)) => out.name = name.into(),
+            Some(("alias", name)) => out.aliases.push(name.into()),
+            Some((key @ ("ip" | "ip6" | "mac-address"), value)) => drop(parts.insert(key, value)),
+            _ => bail!("--network {text}: '{part}' não funciona; use name, ip, ip6, mac-address e alias"),
+        }
+    }
+    if out.name.is_empty() {
+        bail!("--network {text}: falta name=");
+    }
+    let part = |name: &str| parts.get(name).copied();
+    out.fixed = Fixed::read(part("ip"), part("ip6"), part("mac-address"))?;
+    Ok(out)
+}
+
 /// `nome:ip` ou `nome=ip`.
 pub fn host(text: &str) -> Result<String> {
     let (name, ip) = text.split_once(['=', ':']).ok_or_else(|| anyhow!("nome fixo inválido: {text} (use nome:ip)"))?;
@@ -242,7 +293,7 @@ mod tests {
         for bad in ["", "80", "0:80", "70000:80", "a:80", "localhost:8080:80", "1:2:3:4", "80:80/x"] {
             assert!(read(bad).is_err(), "{bad}");
         }
-        assert!(read("[::1]:8080:80").unwrap_err().to_string().contains("IPv4"));
+        assert_eq!(read("[::1]:8080:80").unwrap(), ("::1".into(), 8080, 80, "tcp".into()));
     }
 
     #[test]
@@ -309,5 +360,17 @@ mod tests {
         assert_eq!(words(r"'a\b'").unwrap(), [r"a\b"]);
         assert!(words("  ").unwrap().is_empty());
         assert!(words("'aberto").is_err());
+    }
+
+    #[test]
+    fn networks() {
+        let full = network("name=r,ip=10.0.0.5,alias=a,alias=b").unwrap();
+        assert_eq!((full.name.as_str(), full.aliases.len(), full.fixed.ip.unwrap().to_string()), ("r", 2, "10.0.0.5".into()));
+        assert_eq!(network("r").unwrap().name, "r");
+        assert!(network("ip=10.0.0.5").is_err() && network("name=r,ip=x").is_err() && network("name=r,inventado=1").is_err());
+        let list = |items: &[&str]| items.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let two = pools(&list(&["10.0.0.0/24", "fd00::/64"]), &list(&["fd00::9"]), &list(&["10.0.0.0/25"]), &list(&["a=10.0.0.3"])).unwrap();
+        assert!(two[0].gateway.is_none() && two[1].gateway.is_some() && two[0].pool.is_some() && two[0].reserved.len() == 1);
+        assert!(pools(&[], &list(&["10.0.0.1"]), &[], &[]).is_err());
     }
 }

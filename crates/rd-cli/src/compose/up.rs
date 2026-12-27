@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use rd_engine::container::{ContainerRecord, CreateOptions, Health, MountSpec, PortSpec, Status};
+use rd_engine::network::NewNetwork;
 use rd_engine::engine::create_options_from_image;
 use rd_engine::{build, Engine, PullPolicy, ResolvedImage, PROJECT, SERVICE};
 
@@ -211,7 +212,7 @@ impl Up<'_> {
             if network.external {
                 bail!("a rede {} não existe; ela está como external, então precisa ser criada antes", network.name);
             }
-            self.engine.create_labeled_network(&network.name, network.subnet.as_deref(), self.labels(NETWORK, key, &network.labels))?;
+            self.engine.create_network(&network.name, NewNetwork { labels: self.labels(NETWORK, key, &network.labels), ..network.network.clone() })?;
             self.done(format!("rede {} criada", network.name));
         }
         Ok(())
@@ -423,7 +424,7 @@ impl Up<'_> {
         for mode in [&mut extra.pid_mode, &mut extra.ipc_mode] {
             *mode = mode.take().map(|m| self.shared(m)).transpose()?;
         }
-        let aliases: BTreeSet<String> = service.networks.values().flatten().cloned().collect();
+        let aliases: BTreeSet<String> = service.networks.values().flat_map(|j| &j.aliases).cloned().collect();
         Ok(CreateOptions {
             name: Some(service.container_name.clone().unwrap_or_else(|| format!("{}-{}-{number}", project.name, service.name))),
             command: service.command.clone().unwrap_or_default(),
@@ -439,6 +440,7 @@ impl Up<'_> {
             network: main,
             extra_networks: networks.collect(),
             aliases: aliases.into_iter().collect(),
+            fixed: service.networks.iter().map(|(k, j)| (project.networks[k].name.clone(), j.fixed.clone())).collect(),
             extra_hosts: service.extra_hosts.clone(),
             healthcheck: service.health.clone(),
             labels,

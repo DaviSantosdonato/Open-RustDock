@@ -22,7 +22,7 @@ use super::sys::{self, Doing};
 use super::terminal::{self, pump};
 use crate::container::{write_piece, ContainerRecord, Extra, Health, Status};
 use crate::network::Network;
-use crate::runtime::{BindMount, BridgeNet, Guard, InitSpec, Program, Rootfs};
+use crate::runtime::{BindMount, Guard, InitSpec, Program, Rootfs};
 use crate::util::now_rfc3339;
 use crate::Engine;
 
@@ -179,7 +179,7 @@ impl<'a> Supervisor<'a> {
     }
 
     fn publish_ports(&self) -> io::Result<()> {
-        if self.rec.state.ip.is_none() || self.rec.config.ports.is_empty() {
+        if self.networks.iter().all(|n| n.internal || !n.is_bridged()) || self.rec.config.ports.is_empty() {
             return Ok(());
         }
         // Só relê de vez em quando: um site movimentado abre muitas conexões.
@@ -365,11 +365,7 @@ impl<'a> Supervisor<'a> {
         // Pasta de fora antes da de dentro, senão uma esconderia a outra.
         mounts.sort_by(|a, b| a.target.cmp(&b.target));
 
-        let bridge = |net: &Network| {
-            let (range, ip) = (net.range()?, self.rec.address(&net.name)?.parse().ok()?);
-            Some(BridgeNet { ip, prefix: range.prefix, gateway: range.gateway() })
-        };
-        let bridges = self.networks.iter().filter_map(bridge).collect();
+        let bridges = self.networks.iter().filter_map(|n| n.ends(&self.rec)).collect();
         let env: BTreeMap<_, _> = cfg.env.iter().filter_map(|e| e.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
         let guard = Guard::new(&cfg.extra).map_err(|e| sys::invalid(e.to_string()))?;
         let program = Program { argv: cfg.argv.clone(), env, workdir: cfg.workdir.clone(), user: cfg.user.clone(), tty: cfg.tty, guard };
@@ -432,9 +428,11 @@ fn hosts(rec: &ContainerRecord, running: &[ContainerRecord], nets: &[Network]) -
         out.push_str(&format!("{ip} {} {}{aliases}\n", c.config.name, c.config.hostname));
     };
     add(rec.state.ip.as_deref().unwrap_or("127.0.0.1"), rec);
+    rec.state.ips6.values().next().into_iter().for_each(|ip| add(ip, rec));
     for c in running.iter().filter(|c| c.config.id != rec.config.id) {
         // Em mais de uma rede em comum, um endereço basta.
-        if let Some(ip) = nets.iter().filter(|n| n.is_bridged()).find_map(|n| c.address(&n.name)) {
+        let shared = || nets.iter().filter(|n| n.is_bridged());
+        for ip in [shared().find_map(|n| c.address(&n.name)), shared().find_map(|n| c.address6(&n.name))].into_iter().flatten() {
             add(ip, c);
         }
     }

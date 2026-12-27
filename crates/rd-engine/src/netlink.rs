@@ -2,7 +2,7 @@
 //! dos programas `ip`, `brctl` ou `nft` instalados.
 
 use std::io;
-use std::net::Ipv4Addr;
+use std::net::IpAddr;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 const REQUEST: u16 = 0x01;
@@ -187,22 +187,35 @@ impl Links {
         self.send(interface(libc::RTM_DELLINK, 0, index_of(name)?, false))
     }
 
-    pub(crate) fn add_address(&self, index: u32, ip: Ipv4Addr, prefix: u8) -> io::Result<()> {
+    pub(crate) fn add_address(&self, index: u32, ip: IpAddr, prefix: u8) -> io::Result<()> {
+        // Sem a espera de um segundo em que o IPv6 procura um endereço repetido.
+        const NO_WAIT: u8 = 0x02;
         let mut m = Msg::new(libc::RTM_NEWADDR, REQUEST | ACK | CREATE | EXCL, 1);
-        m.push_bytes(&[libc::AF_INET as u8, prefix, 0, 0]);
+        m.push_bytes(&[family(ip), prefix, if ip.is_ipv6() { NO_WAIT } else { 0 }, 0]);
         m.push_bytes(&index.to_ne_bytes());
-        m.attr(libc::IFA_LOCAL, &ip.octets());
-        m.attr(libc::IFA_ADDRESS, &ip.octets());
+        m.attr(libc::IFA_LOCAL, &octets(ip));
+        m.attr(libc::IFA_ADDRESS, &octets(ip));
         self.send(m)
     }
 
-    pub(crate) fn add_default_route(&self, index: u32, gateway: Ipv4Addr) -> io::Result<()> {
+    pub(crate) fn add_default_route(&self, index: u32, gateway: IpAddr) -> io::Result<()> {
         let mut m = Msg::new(libc::RTM_NEWROUTE, REQUEST | ACK | CREATE | EXCL, 1);
-        m.push_bytes(&[libc::AF_INET as u8, 0, 0, 0, libc::RT_TABLE_MAIN, libc::RTPROT_BOOT, libc::RT_SCOPE_UNIVERSE, libc::RTN_UNICAST]);
+        m.push_bytes(&[family(gateway), 0, 0, 0, libc::RT_TABLE_MAIN, libc::RTPROT_BOOT, libc::RT_SCOPE_UNIVERSE, libc::RTN_UNICAST]);
         m.push_bytes(&[0; 4]);
-        m.attr(libc::RTA_GATEWAY, &gateway.octets());
+        m.attr(libc::RTA_GATEWAY, &octets(gateway));
         m.attr(libc::RTA_OIF, &index.to_ne_bytes());
         self.send(m)
+    }
+}
+
+fn family(ip: IpAddr) -> u8 {
+    (if ip.is_ipv4() { libc::AF_INET } else { libc::AF_INET6 }) as u8
+}
+
+pub(crate) fn octets(ip: IpAddr) -> Vec<u8> {
+    match ip {
+        IpAddr::V4(ip) => ip.octets().into(),
+        IpAddr::V6(ip) => ip.octets().into(),
     }
 }
 

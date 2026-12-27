@@ -2,6 +2,7 @@
 
 use anyhow::Result;
 use rd_engine::filter::Filters;
+use rd_engine::network::{Fixed, NewNetwork};
 use rd_engine::util::docker_time;
 use rd_engine::Engine;
 use serde_json::{json, Value};
@@ -15,17 +16,21 @@ use crate::template::Template;
 pub fn run(engine: &Engine, command: NetworkCmd) -> Result<i32> {
     let or_dash = |text: &Option<String>| text.clone().unwrap_or_else(|| "-".into());
     match command {
-        NetworkCmd::Create { subnet, name, labels, driver: _ } => {
-            let n = engine.create_labeled_network(&name, subnet.as_deref(), parse::labels(&labels)?)?;
-            println!("rede criada: {} (sub-rede {}, gateway {})", n.name, or_dash(&n.subnet), or_dash(&n.gateway));
+        NetworkCmd::Create { subnet, gateway, ip_range, aux_address, ipv6, internal, name, labels, driver: _ } => {
+            let pools = parse::pools(&subnet, &gateway, &ip_range, &aux_address)?;
+            let n = engine.create_network(&name, NewNetwork { pools, ipv6, internal, labels: parse::labels(&labels)? })?;
+            let kind = if n.internal { ", interna" } else { "" };
+            for pool in n.pools() {
+                println!("rede criada: {} (sub-rede {}, gateway {}{kind})", n.name, or_dash(&pool.subnet), or_dash(&pool.gateway));
+            }
         }
         NetworkCmd::Ls { quiet, list } => return self::list(engine, &list, quiet),
         NetworkCmd::Inspect(mut a) => {
             a.kind = Some("network".into());
             return inspect(engine, &a);
         }
-        NetworkCmd::Connect { alias, network, container } => {
-            for warning in engine.connect_network(&network, &container, &alias)? {
+        NetworkCmd::Connect { alias, ip, ip6, network, container } => {
+            for warning in engine.connect_network(&network, &container, &alias, &Fixed::read(ip.as_deref(), ip6.as_deref(), None)?)? {
                 eprintln!("aviso: {warning}");
             }
         }
@@ -65,7 +70,7 @@ fn list(engine: &Engine, a: &ListArgs, quiet: bool) -> Result<i32> {
         let rows = networks.iter().map(|n| {
             let view = engine.network_view(n)?;
             let labels: Vec<String> = n.labels.iter().map(|(k, v)| format!("{k}={v}")).collect();
-            Ok(json!({"ID": short_id(&n.id()), "Name": n.name, "Driver": view["Driver"], "Scope": "local", "IPv6": "false", "Internal": "false", "Labels": labels.join(","), "CreatedAt": docker_time(&n.created)}))
+            Ok(json!({"ID": short_id(&n.id()), "Name": n.name, "Driver": view["Driver"], "Scope": "local", "IPv6": n.v6.is_some().to_string(), "Internal": n.internal.to_string(), "Labels": labels.join(","), "CreatedAt": docker_time(&n.created)}))
         });
         let rows: Vec<Value> = rows.collect::<Result<_>>()?;
         let titles = json!({"ID": "NETWORK ID", "Name": "NAME", "Driver": "DRIVER", "Scope": "SCOPE", "IPv6": "IPV6", "Internal": "INTERNAL", "Labels": "LABELS", "CreatedAt": "CREATED AT"});

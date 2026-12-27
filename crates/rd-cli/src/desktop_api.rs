@@ -458,7 +458,7 @@ fn execute(request: Request) -> Result<Value> {
         }
         Request::CreateNetwork { name } => {
             required(&name, "nome")?;
-            engine.create_network(&name, None)?;
+            engine.create_network(&name, Default::default())?;
             json!({"message": "Rede criada"})
         }
         Request::RemoveNetwork { name } => {

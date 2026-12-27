@@ -75,7 +75,7 @@ docker ps
 
 Ao ligar com o computador, o motor religa os contêineres com `--restart always`, `unless-stopped` ou `on-failure`. No Linux, tirar o serviço (`rustdock service remove`) não para os contêineres.
 
-Só você, no Windows, ou o root, no Linux, pode usar esse endereço, e nenhuma porta é aberta na rede. O `docker build` de hoje (BuildKit), o `docker buildx build` e o `bake` também funcionam, com segredos, SSH, repositórios git, `--build-context` e `-o pasta`; várias plataformas de uma vez, ainda não. Swarm, GPU, IP fixo e redes internas também não.
+Só você, no Windows, ou o root, no Linux, pode usar esse endereço, e nenhuma porta é aberta na rede. O `docker build` de hoje (BuildKit), o `docker buildx build` e o `bake` também funcionam, com segredos, SSH, repositórios git, `--build-context` e `-o pasta`; várias plataformas de uma vez, ainda não. Swarm e GPU também não.
 
 ## No terminal
 
@@ -95,6 +95,8 @@ Quem usa o Docker troca `docker` por `rustdock`. Os nomes e as opções são os 
 No `run` e no `create` também valem as opções de segurança e de ajuste fino: `--cap-add`, `--cap-drop`, `--security-opt` (`no-new-privileges` e `seccomp`), `--privileged`, `--read-only`, `--device`, `--ulimit`, `--sysctl`, `--init`, `--pid`, `--ipc`, `--dns`, `--shm-size` e outras. `rustdock run --help` mostra todas.
 
 O `build` aceita uma pasta, um repositório (`https://site/projeto.git#versão:pasta`) ou um `.tar` da internet, e também `--secret`, `--ssh`, `--build-context` e `-o pasta`, que entrega os arquivos em vez de uma imagem.
+
+As redes criadas por você aceitam faixa e gateway escolhidos, IPv6 (`--ipv6`) e podem ser fechadas, sem saída para a internet (`--internal`). Um contêiner pode ter IP fixo (`--ip`, `--ip6`), e uma rede não alcança a outra.
 
 ## Telas
 

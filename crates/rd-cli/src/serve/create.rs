@@ -6,6 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use rd_core::Reference;
 use rd_engine::container::{Device, Extra, HealthOptions, MountSpec, Ulimit};
+use rd_engine::network::Fixed;
 use rd_engine::{create_options_from_image, CreateOptions, PullPolicy};
 use serde_json::{json, Value};
 
@@ -178,9 +179,17 @@ fn options(api: &Api, r: &Request, body: &Value, warnings: &mut Vec<String>) -> 
     let mut aliases: Vec<String> = ends.into_iter().flatten().flat_map(|(_, e)| texts(e, "Aliases")).collect();
     aliases.sort();
     aliases.dedup();
-    if ends.into_iter().flatten().any(|(_, e)| text(&e["IPAMConfig"], "IPv4Address").is_some()) {
-        warnings.push("endereço IP fixo ainda não funciona; o contêiner recebe um livre".into());
+    let mut fixed = BTreeMap::new();
+    for (key, end) in ends.into_iter().flatten() {
+        let name = if key == "default" { "bridge".into() } else { named(key)? };
+        fixed.insert(name, super::system::fixed(end)?);
     }
+    // O jeito antigo, fora das redes.
+    if let Some(mac) = text(body, "MacAddress") {
+        let main = networks.first().cloned().unwrap_or_else(|| "bridge".into());
+        fixed.entry(main).or_default().mac = Fixed::read(None, None, Some(&mac))?.mac;
+    }
+    fixed.retain(|_, f| !f.is_empty());
     let extra = extra(body, host, warnings)?;
     extra.check(networks.first().is_some_and(|n| n == "host"))?;
     let mut networks = networks.into_iter();
@@ -202,6 +211,7 @@ fn options(api: &Api, r: &Request, body: &Value, warnings: &mut Vec<String>) -> 
         network: networks.next(),
         extra_networks: networks.collect(),
         aliases,
+        fixed,
         extra_hosts: texts(host, "ExtraHosts").iter().map(|h| parse::host(h)).collect::<Result<_>>()?,
         healthcheck: HealthOptions::from_docker(&body["Healthcheck"]),
         labels: map(body, "Labels"),

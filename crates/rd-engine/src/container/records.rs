@@ -74,7 +74,7 @@ impl Engine {
         File::open(self.container_dir(id).join("supervisor.lock")).ok()
     }
 
-    pub(super) fn has_owner(&self, id: &str) -> bool {
+    pub(crate) fn has_owner(&self, id: &str) -> bool {
         self.open_owner(id).is_some_and(|f| FileExt::try_lock_shared(&f).is_err())
     }
 

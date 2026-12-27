@@ -60,6 +60,6 @@ pub fn freeze(_: &std::path::Path, _: bool) -> std::io::Result<()> {
 pub fn plug_live(_: &crate::network::Network, _: &str, _: i32, _: &super::BridgeNet) -> std::io::Result<Vec<String>> {
     Ok(Vec::new())
 }
-pub fn unplug_live(_: &crate::network::Network, _: &str, _: i32, _: Option<&super::BridgeNet>) -> std::io::Result<()> {
+pub fn unplug_live(_: &crate::network::Network, _: &str, _: i32, _: &[super::BridgeNet]) -> std::io::Result<()> {
     Ok(())
 }

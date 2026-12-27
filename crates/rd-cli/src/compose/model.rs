@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use rd_engine::build::{is_address, BuildOptions, Context as BuildContext, Local, Secret};
+use rd_engine::network::{Fixed, NewNetwork, Pool};
 use rd_engine::container::{valid_restart, Extra, HealthOptions, PortSpec};
 use rd_engine::util::{clean_container_path, parse_bytes, parse_duration, parse_signal, valid_name};
 use rd_engine::PullPolicy;
@@ -18,7 +19,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use super::vars::{dotenv, Vars};
-use crate::parse::{self, memory_options, Mount, Source};
+use crate::parse::{self, memory_options, Joined, Mount, Source};
 
 pub struct Project {
     pub name: String,
@@ -38,7 +39,8 @@ pub struct Shared {
     pub name: String,
     /// Já existe e não é nosso para criar ou apagar.
     pub external: bool,
-    pub subnet: Option<String>,
+    /// Só para redes, com os rótulos do arquivo.
+    pub network: NewNetwork,
     pub labels: BTreeMap<String, String>,
 }
 
@@ -84,7 +86,7 @@ pub struct Service {
     /// `host` ou `none` no lugar das redes.
     pub network_mode: Option<String>,
     /// Redes do arquivo, com os apelidos nelas.
-    pub networks: BTreeMap<String, Vec<String>>,
+    pub networks: BTreeMap<String, Joined>,
     pub ports: Vec<Port>,
     pub mounts: Vec<Mount>,
     pub command: Option<Vec<String>>,
@@ -225,13 +227,13 @@ const SERVICE: &[&str] = &[
     "annotations", "attach", "build", "cap_add", "cap_drop", "command", "configs", "container_name", "cpu_shares", "cpus", "cpuset",
     "depends_on", "deploy", "develop", "devices", "dns", "dns_opt", "dns_search", "entrypoint", "group_add", "ipc", "label_file",
     "mem_reservation", "memswap_limit", "oom_score_adj", "pid", "privileged", "read_only", "security_opt", "shm_size", "sysctls", "ulimits",
-    "env_file", "environment", "expose", "extra_hosts", "healthcheck", "hostname", "image", "init", "labels", "links", "mem_limit",
+    "env_file", "environment", "expose", "extra_hosts", "healthcheck", "hostname", "image", "init", "labels", "links", "mac_address", "mem_limit",
     "network_mode", "networks", "pids_limit", "platform", "ports", "profiles", "pull_policy", "restart", "scale", "secrets",
     "stdin_open", "stop_grace_period", "stop_signal", "tmpfs", "tty", "user", "volumes", "working_dir",
 ];
 const SERVICE_LATER: &[&str] = &[
     "blkio_config", "cgroup", "cgroup_parent", "cpu_count", "cpu_percent", "cpu_period", "cpu_quota", "cpu_rt_period", "cpu_rt_runtime",
-    "credential_spec", "device_cgroup_rules", "domainname", "external_links", "gpus", "isolation", "logging", "mac_address",
+    "credential_spec", "device_cgroup_rules", "domainname", "external_links", "gpus", "isolation", "logging",
     "mem_swappiness", "models", "oom_kill_disable", "post_start", "pre_stop", "provider", "runtime", "storage_opt", "use_api_socket", "userns_mode", "uts", "volumes_from",
 ];
 
@@ -256,7 +258,7 @@ impl Project {
         }
 
         let root = |name: &str| file.get(name).filter(|v| !v.is_null()).map(|value| At { path: name.into(), value });
-        let mut networks = shared(root("networks"), &name, &["ipam", "enable_ipv4"], &["internal", "attachable", "enable_ipv6"], &mut warnings)?;
+        let mut networks = shared(root("networks"), &name, &["ipam", "enable_ipv4", "enable_ipv6", "internal", "attachable"], &[], &mut warnings)?;
         let volumes = shared(root("volumes"), &name, &[], &[], &mut warnings)?;
         let files_of = |kind: &str| -> Result<BTreeMap<String, PathBuf>> {
             let Some(at) = root(kind) else { return Ok(BTreeMap::new()) };
@@ -284,7 +286,7 @@ impl Project {
             }
             for network in service.networks.keys() {
                 if network == "default" {
-                    let own = || Shared { name: format!("{name}_default"), external: false, subnet: None, labels: BTreeMap::new() };
+                    let own = || Shared { name: format!("{name}_default"), external: false, network: NewNetwork::default(), labels: BTreeMap::new() };
                     networks.entry(network.clone()).or_insert_with(own);
                 } else if !networks.contains_key(network) {
                     bail!("{at}.networks: a rede {network} não está em networks: no fim do arquivo");
@@ -357,7 +359,7 @@ pub fn levels(mut needs: BTreeMap<String, BTreeSet<String>>) -> Result<Vec<Vec<S
 fn shared(root: Option<At>, project: &str, works: &[&str], later: &[&str], warnings: &mut Vec<String>) -> Result<BTreeMap<String, Shared>> {
     let mut out = BTreeMap::new();
     for (key, at) in root.iter().map(At::map).collect::<Result<Vec<_>>>()?.into_iter().flatten() {
-        let mut one = Shared { name: format!("{project}_{key}"), external: false, subnet: None, labels: BTreeMap::new() };
+        let mut one = Shared { name: format!("{project}_{key}"), external: false, network: NewNetwork::default(), labels: BTreeMap::new() };
         if !at.value.is_null() {
             at.only(&[&["name", "external", "driver", "labels"], works].concat(), &[&["driver_opts"], later].concat(), warnings)?;
             // Já houve um tempo em que o nome vinha dentro de external.
@@ -372,8 +374,15 @@ fn shared(root: Option<At>, project: &str, works: &[&str], later: &[&str], warni
                     return Err(driver.wrong(format!("o tipo {name} ainda não funciona")));
                 }
             }
-            if let Some(config) = at.get("ipam").and_then(|i| i.get("config")) {
-                one.subnet = config.list()?.next().map(|c| c.one("subnet", At::text)).transpose()?.flatten();
+            let yes = |name: &str| at.one(name, At::yes).map(|v| v.unwrap_or(false));
+            (one.network.internal, one.network.ipv6) = (yes("internal")?, yes("enable_ipv6")?);
+            if at.one("enable_ipv4", At::yes)? == Some(false) {
+                return Err(at.wrong("rede só com IPv6 ainda não funciona"));
+            }
+            for config in at.get("ipam").and_then(|i| i.get("config")).iter().map(At::list).collect::<Result<Vec<_>>>()?.into_iter().flatten() {
+                let part = |name: &str| config.one(name, At::text);
+                let pool = Pool { subnet: part("subnet")?, gateway: part("gateway")?, pool: part("ip_range")?, reserved: config.labels("aux_addresses")? };
+                one.network.pools.push(pool);
             }
         }
         if !valid_name(&one.name) {
@@ -614,7 +623,7 @@ impl Reader<'_> {
         })
     }
 
-    fn networks(&mut self, service: &str, at: &At) -> Result<(BTreeMap<String, Vec<String>>, Option<String>)> {
+    fn networks(&mut self, service: &str, at: &At) -> Result<(BTreeMap<String, Joined>, Option<String>)> {
         if let Some(mode) = at.get("network_mode") {
             if at.get("networks").is_some() {
                 return Err(mode.wrong("não dá para usar junto com networks"));
@@ -624,18 +633,26 @@ impl Reader<'_> {
                 other => Err(mode.wrong(format!("'{other}' não existe; use host, none, bridge, service:<nome> ou networks"))),
             };
         }
+        let own = || Joined { aliases: vec![service.to_string()], ..Joined::default() };
         let mut out = BTreeMap::new();
         for (name, network) in at.get("networks").iter().map(At::map).collect::<Result<Vec<_>>>()?.into_iter().flatten() {
-            let mut aliases = vec![service.to_string()];
+            let mut joined = own();
             if !network.value.is_null() {
-                let later = ["ipv4_address", "ipv6_address", "link_local_ips", "mac_address", "driver_opts", "gw_priority", "interface_name"];
-                network.only(&["aliases", "priority"], &later, &mut self.warnings)?;
-                aliases.extend(network.one("aliases", At::texts)?.unwrap_or_default());
+                let later = ["link_local_ips", "driver_opts", "gw_priority", "interface_name"];
+                network.only(&["aliases", "priority", "ipv4_address", "ipv6_address", "mac_address"], &later, &mut self.warnings)?;
+                joined.aliases.extend(network.one("aliases", At::texts)?.unwrap_or_default());
+                let part = |name: &str| network.one(name, At::text);
+                let (ip, ip6, mac) = (part("ipv4_address")?, part("ipv6_address")?, part("mac_address")?);
+                joined.fixed = Fixed::read(ip.as_deref(), ip6.as_deref(), mac.as_deref()).map_err(|e| network.wrong(e))?;
             }
-            out.insert(name.clone(), aliases);
+            out.insert(name.clone(), joined);
         }
         if out.is_empty() {
-            out.insert("default".into(), vec![service.to_string()]);
+            out.insert("default".into(), own());
+        }
+        // O endereço físico do serviço vale para a primeira rede.
+        if let (Some(mac), Some(first)) = (at.get("mac_address"), out.values_mut().next()) {
+            first.fixed.mac = Fixed::read(None, None, Some(&mac.text()?)).map_err(|e| mac.wrong(e))?.mac;
         }
         Ok((out, None))
     }
@@ -930,7 +947,7 @@ mod tests {
         assert_eq!(web.image, format!("{}-web", p.name));
         assert!(web.build.as_ref().unwrap().context.ends_with("site"));
         assert_eq!(web.env, BTreeMap::from([("A".into(), "arquivo".into()), ("B".into(), "1".into())]));
-        assert_eq!(web.networks["frente"], ["web", "www"]);
+        assert_eq!(web.networks["frente"].aliases, ["web", "www"]);
         assert_eq!((web.ports[0].spec.host_port, web.ports[1].spec.host_port, web.ports[1].spec.container_port), (8080, 0, 443));
         assert_eq!(db.health.test.as_ref().unwrap(), &["CMD-SHELL", "pg_isready"]);
         assert_eq!(db.health.interval, Some(Duration::from_secs(90)));

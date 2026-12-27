@@ -3,49 +3,67 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
 use rd_core::error::{Error, Result};
 use rd_core::store::{locked, write_atomic};
 use serde::{Deserialize, Serialize};
 
+use crate::container::ContainerRecord;
+use crate::runtime::{BridgeNet, End};
 use crate::util::{now_rfc3339, valid_name};
 use crate::Engine;
 
-/// Uma faixa de endereços, como `172.30.0.0/16`.
+/// Uma faixa de endereços, como `172.30.0.0/16` ou `fd00:1::/64`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Range {
-    pub base: Ipv4Addr,
+    pub base: IpAddr,
     pub prefix: u8,
+}
+
+fn number(ip: IpAddr) -> u128 {
+    match ip {
+        IpAddr::V4(ip) => u32::from(ip).into(),
+        IpAddr::V6(ip) => ip.into(),
+    }
 }
 
 impl Range {
     fn new(base: Ipv4Addr, prefix: u8) -> Range {
-        Range { base, prefix }
+        Range { base: base.into(), prefix }
     }
 
-    fn mask(prefix: u8) -> u32 {
-        u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0)
+    /// Quantos bits sobram para os endereços.
+    fn free_bits(self) -> u32 {
+        (if self.base.is_ipv4() { 32 } else { 128 }) - u32::from(self.prefix)
     }
 
-    fn contains(self, ip: Ipv4Addr) -> bool {
-        (u32::from(ip) ^ u32::from(self.base)) & Self::mask(self.prefix) == 0
+    fn contains(self, ip: IpAddr) -> bool {
+        let differ = number(ip) ^ number(self.base);
+        ip.is_ipv4() == self.base.is_ipv4() && differ.checked_shr(self.free_bits()).unwrap_or(0) == 0
     }
 
     fn overlaps(self, other: Range) -> bool {
         self.contains(other.base) || other.contains(self.base)
     }
 
-    /// O primeiro endereço é do computador.
-    pub fn gateway(self) -> Ipv4Addr {
-        Ipv4Addr::from(u32::from(self.base) + 1)
+    fn at(self, position: u128) -> IpAddr {
+        let n = number(self.base) + position;
+        if self.base.is_ipv4() { Ipv4Addr::from(n as u32).into() } else { Ipv6Addr::from(n).into() }
     }
 
-    /// Os que sobram para os contêineres.
-    fn addresses(self) -> impl Iterator<Item = Ipv4Addr> {
-        let base = u32::from(self.base);
-        (base + 2..base | !Self::mask(self.prefix)).map(Ipv4Addr::from)
+    fn last(self) -> IpAddr {
+        self.at(1u128.checked_shl(self.free_bits()).unwrap_or(0).wrapping_sub(1))
+    }
+
+    /// O primeiro endereço é do computador, a não ser que peçam outro.
+    fn gateway(self) -> IpAddr {
+        self.at(1)
+    }
+
+    fn addresses(self) -> impl Iterator<Item = IpAddr> {
+        (0..1u128 << self.free_bits().min(127)).map(move |n| self.at(n))
     }
 }
 
@@ -59,19 +77,145 @@ impl FromStr for Range {
     type Err = Error;
 
     fn from_str(s: &str) -> Result<Range> {
-        let bad = || Error::other(format!("faixa de endereços inválida: {s} (exemplo: 172.31.0.0/24)"));
+        let bad = || Error::other(format!("faixa de endereços inválida: {s} (exemplos: 172.31.0.0/24 e fd00:1::/64)"));
         let (base, prefix) = s.split_once('/').ok_or_else(bad)?;
-        let base: Ipv4Addr = base.parse().map_err(|_| bad())?;
+        let base: IpAddr = base.parse().map_err(|_| bad())?;
         let prefix: u8 = prefix.parse().map_err(|_| bad())?;
-        if !(8..=28).contains(&prefix) {
-            return Err(Error::other(format!("a faixa {s} precisa estar entre /8 e /28")));
+        let (min, max) = if base.is_ipv4() { (8, 32) } else { (16, 128) };
+        if !(min..=max).contains(&prefix) {
+            return Err(Error::other(format!("a faixa {s} precisa estar entre /{min} e /{max}")));
         }
-        let start = Ipv4Addr::from(u32::from(base) & Self::mask(prefix));
-        if start != base {
+        let range = Range { base, prefix };
+        let below = number(base) & (1u128.checked_shl(range.free_bits()).unwrap_or(0).wrapping_sub(1));
+        if below != 0 {
+            let start = number(base) - below;
+            let start = if base.is_ipv4() { IpAddr::from(Ipv4Addr::from(start as u32)) } else { Ipv6Addr::from(start).into() };
             return Err(Error::other(format!("a faixa {s} começa em {start}: use {start}/{prefix}")));
         }
-        Ok(Range { base, prefix })
+        Ok(range)
     }
+}
+
+/// Os endereços de uma rede, em IPv4 ou em IPv6.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lane {
+    pub range: Range,
+    pub gateway: IpAddr,
+    /// Os sorteados saem só daqui.
+    pub pool: Option<Range>,
+    /// Estes são de outros aparelhos.
+    pub reserved: BTreeMap<String, String>,
+}
+
+impl Lane {
+    fn usable(&self, ip: IpAddr) -> bool {
+        let r = self.range;
+        let special = ip == r.base || ip == self.gateway || (ip.is_ipv4() && ip == r.last());
+        r.contains(ip) && !special && !self.reserved.values().any(|v| v.parse() == Ok(ip))
+    }
+
+    fn free(&self, used: &HashSet<IpAddr>) -> Option<IpAddr> {
+        self.pool.unwrap_or(self.range).addresses().find(|ip| self.usable(*ip) && !used.contains(ip))
+    }
+
+    fn read(p: &Pool) -> Option<Lane> {
+        let range: Range = p.subnet.as_ref()?.parse().ok()?;
+        let gateway = p.gateway.as_ref().and_then(|g| g.parse().ok()).unwrap_or_else(|| range.gateway());
+        Some(Lane { range, gateway, pool: p.pool.as_ref().and_then(|r| r.parse().ok()), reserved: p.reserved.clone() })
+    }
+}
+
+/// A parte dos endereços em um pedido de rede; o que faltar é escolhido.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Pool {
+    pub subnet: Option<String>,
+    pub gateway: Option<String>,
+    pub pool: Option<String>,
+    pub reserved: BTreeMap<String, String>,
+}
+
+impl Pool {
+    fn is_v6(&self) -> bool {
+        self.subnet.as_ref().or(self.gateway.as_ref()).is_some_and(|s| s.contains(':'))
+    }
+
+    /// Confere tudo e completa com `free` quando não disseram a faixa.
+    fn settle(mut self, free: impl FnOnce() -> Result<Range>) -> Result<Pool> {
+        let range = match &self.subnet {
+            Some(text) => text.parse()?,
+            None if self.gateway.is_some() || self.pool.is_some() => return Err(Error::other("diga também a faixa da rede, com --subnet")),
+            None => free()?,
+        };
+        // O começo, o computador, um contêiner e, em IPv4, o fim.
+        if range.free_bits() < 2 {
+            return Err(Error::other(format!("a faixa {range} é pequena demais")));
+        }
+        let inside = |what: &str, ip: &str| match ip.parse::<IpAddr>() {
+            Ok(ip) if range.contains(ip) && ip != range.base => Ok(ip),
+            _ => Err(Error::other(format!("{what} {ip} não é um endereço da faixa {range}"))),
+        };
+        let gateway = self.gateway.as_ref().map(|g| inside("o gateway", g)).transpose()?.unwrap_or_else(|| range.gateway());
+        if let Some(pool) = &self.pool {
+            let pool: Range = pool.parse()?;
+            if !range.contains(pool.base) || pool.prefix < range.prefix {
+                return Err(Error::other(format!("a faixa {pool} não cabe em {range}")));
+            }
+        }
+        for ip in self.reserved.values() {
+            inside("o endereço reservado", ip)?;
+        }
+        (self.subnet, self.gateway) = (Some(range.to_string()), Some(gateway.to_string()));
+        Ok(self)
+    }
+}
+
+/// O pedido de uma rede nova.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NewNetwork {
+    /// No máximo uma em IPv4 e uma em IPv6.
+    pub pools: Vec<Pool>,
+    pub ipv6: bool,
+    pub internal: bool,
+    pub labels: BTreeMap<String, String>,
+}
+
+/// O que a pessoa escolheu para um contêiner em uma rede.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Fixed {
+    pub ip: Option<Ipv4Addr>,
+    pub ip6: Option<Ipv6Addr>,
+    /// Endereço físico da placa.
+    pub mac: Option<String>,
+}
+
+impl Fixed {
+    pub fn is_empty(&self) -> bool {
+        *self == Fixed::default()
+    }
+
+    /// Cada parte como texto; vazia é o mesmo que não pedir.
+    pub fn read(ip: Option<&str>, ip6: Option<&str>, mac: Option<&str>) -> Result<Fixed> {
+        fn one<T: FromStr>(text: Option<&str>, what: &str) -> Result<Option<T>> {
+            text.filter(|t| !t.is_empty()).map(|t| t.parse().map_err(|_| Error::other(format!("{what} inválido: {t}")))).transpose()
+        }
+        let mac = mac.filter(|m| !m.is_empty()).map(|m| m.replace('-', ":").to_lowercase());
+        if let Some(mac) = mac.as_ref().filter(|m| parse_mac(m).is_none()) {
+            return Err(Error::other(format!("endereço físico inválido: {mac} (exemplo: 02:42:ac:1e:00:05)")));
+        }
+        Ok(Fixed { ip: one(ip, "endereço IPv4")?, ip6: one(ip6, "endereço IPv6")?, mac })
+    }
+
+    fn address(&self, v6: bool) -> Option<IpAddr> {
+        if v6 { self.ip6.map(IpAddr::from) } else { self.ip.map(IpAddr::from) }
+    }
+}
+
+/// Seis pares, e de uma placa só (o primeiro número é par).
+fn parse_mac(text: &str) -> Option<[u8; 6]> {
+    let parts: Vec<u8> = text.split(':').map(|p| u8::from_str_radix(p, 16).ok().filter(|_| p.len() == 2)).collect::<Option<_>>()?;
+    parts.try_into().ok().filter(|m: &[u8; 6]| m[0] & 1 == 0 && *m != [0; 6])
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -83,6 +227,16 @@ pub struct Network {
     pub subnet: Option<String>,
     #[serde(default)]
     pub gateway: Option<String>,
+    /// Ver `Lane::pool` e `Lane::reserved`.
+    #[serde(default)]
+    pub pool: Option<String>,
+    #[serde(default)]
+    pub reserved: BTreeMap<String, String>,
+    #[serde(default)]
+    pub v6: Option<Pool>,
+    /// Sem saída para a internet nem para as outras redes.
+    #[serde(default)]
+    pub internal: bool,
     /// Interface no computador (até 15 letras, limite do Linux).
     #[serde(default)]
     pub bridge: Option<String>,
@@ -93,17 +247,21 @@ pub struct Network {
 }
 
 impl Network {
-    fn isolated(name: &str, kind: &str, range: Range, created: String) -> Network {
-        let bridge = Some(short_name("rdbr", name));
+    fn blank(name: &str, kind: &str, created: &str) -> Network {
+        let kind = kind.to_string();
+        let (subnet, gateway, pool, reserved, v6, internal, bridge, labels) = Default::default();
+        Network { name: name.into(), builtin: kind != "custom", kind, subnet, gateway, pool, reserved, v6, internal, bridge, created: created.into(), labels }
+    }
+
+    fn isolated(name: &str, kind: &str, range: Range, created: &str) -> Network {
         let (subnet, gateway) = (Some(range.to_string()), Some(range.gateway().to_string()));
-        Network { name: name.into(), kind: kind.into(), subnet, gateway, bridge, created, builtin: kind != "custom", labels: BTreeMap::new() }
+        Network { subnet, gateway, bridge: Some(short_name("rdbr", name)), ..Network::blank(name, kind, created) }
     }
 
     fn builtin() -> [Network; 3] {
         const SINCE: &str = "2026-01-01T00:00:00.000Z";
-        let bare = |name: &str| Network { name: name.into(), kind: name.into(), subnet: None, gateway: None, bridge: None, created: SINCE.into(), builtin: true, labels: BTreeMap::new() };
         let range = Range::new(Ipv4Addr::new(172, 30, 0, 0), 16);
-        [Network::isolated("bridge", "bridge", range, SINCE.into()), bare("host"), bare("none")]
+        [Network::isolated("bridge", "bridge", range, SINCE), Network::blank("host", "host", SINCE), Network::blank("none", "none", SINCE)]
     }
 
     /// Outros programas esperam um número comprido, como nos contêineres.
@@ -123,6 +281,48 @@ impl Network {
 
     pub fn range(&self) -> Option<Range> {
         self.subnet.as_ref()?.parse().ok()
+    }
+
+    /// A parte em IPv4 e, se houver, a em IPv6.
+    pub fn pools(&self) -> Vec<Pool> {
+        let v4 = Pool { subnet: self.subnet.clone(), gateway: self.gateway.clone(), pool: self.pool.clone(), reserved: self.reserved.clone() };
+        [v4].into_iter().chain(self.v6.clone()).filter(|p| p.subnet.is_some()).collect()
+    }
+
+    pub fn lanes(&self) -> Vec<Lane> {
+        self.pools().iter().filter_map(Lane::read).collect()
+    }
+
+    /// A ponta desta rede dentro do contêiner.
+    pub(crate) fn ends(&self, c: &ContainerRecord) -> Option<BridgeNet> {
+        let addresses = [c.address(&self.name), c.address6(&self.name)];
+        let ends: Vec<End> = self
+            .lanes()
+            .iter()
+            .filter_map(|lane| {
+                let ip = addresses.iter().flatten().filter_map(|a| a.parse().ok()).find(|ip| lane.range.contains(*ip))?;
+                Some(End { ip, prefix: lane.range.prefix, gateway: (!self.internal).then_some(lane.gateway) })
+            })
+            .collect();
+        (!ends.is_empty()).then(|| Some(BridgeNet { mac: parse_mac(&c.mac(&self.name))?, ends }))?
+    }
+
+    /// Dá para prometer estes endereços?
+    pub fn check(&self, fixed: &Fixed) -> Result<()> {
+        if fixed.is_empty() {
+            return Ok(());
+        }
+        if self.kind != "custom" {
+            return Err(Error::other(format!("endereço fixo só funciona em uma rede criada por você, e não na {}", self.name)));
+        }
+        let lanes = self.lanes();
+        for ip in [fixed.address(false), fixed.address(true)].into_iter().flatten() {
+            if !lanes.iter().any(|l| l.usable(ip)) {
+                let ranges: Vec<String> = lanes.iter().map(|l| l.range.to_string()).collect();
+                return Err(Error::other(format!("o endereço {ip} não serve na rede {}, que é {}", self.name, ranges.join(" e "))));
+            }
+        }
+        Ok(())
     }
 
     pub fn bridge_name(&self) -> String {
@@ -156,6 +356,13 @@ fn parse_routes(table: &str) -> Vec<(String, Range)> {
     table.lines().skip(1).filter_map(route).collect()
 }
 
+/// Uma faixa particular em IPv6, sorteada pelo nome e pela hora.
+fn random_v6(seed: &str) -> Range {
+    let hash = rd_core::Digest::sha256_bytes(seed.as_bytes());
+    let start = u128::from_str_radix(&hash.hex()[..10], 16).unwrap_or(1);
+    Range { base: Ipv6Addr::from((0xfd << 120) | (start << 80)).into(), prefix: 64 }
+}
+
 /// Uma faixa particular que ninguém usa. Nunca uma da internet: os
 /// contêineres deixariam de alcançar os sites que moram nela.
 fn free_range(taken: &[Range]) -> Result<Range> {
@@ -183,8 +390,7 @@ impl Engine {
     pub fn get_network(&self, name: &str) -> Result<Network> {
         if let Some(owner) = name.strip_prefix("container:") {
             let id = self.resolve_container(owner)?;
-            let blank = Network { name: format!("container:{id}"), kind: "container".into(), subnet: None, gateway: None, bridge: None, created: String::new(), builtin: true, labels: BTreeMap::new() };
-            return Ok(blank);
+            return Ok(Network::blank(&format!("container:{id}"), "container", ""));
         }
         let list = self.list_networks()?;
         let by_id = |n: &&Network| name.len() >= 12 && n.id().starts_with(name);
@@ -201,29 +407,39 @@ impl Engine {
         })
     }
 
-    pub fn create_network(&self, name: &str, subnet: Option<&str>) -> Result<Network> {
-        self.create_labeled_network(name, subnet, BTreeMap::new())
-    }
-
-    pub fn create_labeled_network(&self, name: &str, subnet: Option<&str>, labels: BTreeMap<String, String>) -> Result<Network> {
+    pub fn create_network(&self, name: &str, wanted: NewNetwork) -> Result<Network> {
         if !valid_name(name) {
             return Err(Error::other(format!("nome de rede inválido: {name}")));
         }
-        let wanted: Option<Range> = subnet.map(str::parse).transpose()?;
+        let (mut v6, mut v4): (Vec<Pool>, Vec<Pool>) = wanted.pools.into_iter().partition(Pool::is_v6);
+        if v4.len() > 1 || v6.len() > 1 {
+            return Err(Error::other("uma rede tem no máximo uma faixa em IPv4 e uma em IPv6"));
+        }
         self.change_networks(|list| {
             if list.iter().any(|n| n.name == name) {
                 return Err(Error::other(format!("já existe uma rede chamada {name}")));
             }
-            let mut taken: Vec<Range> = list.iter().filter_map(Network::range).collect();
-            let range = match wanted {
-                Some(r) if taken.iter().any(|t| t.overlaps(r)) => return Err(Error::other(format!("a faixa {r} já é usada por outra rede"))),
-                Some(r) => r,
-                None => {
-                    taken.extend(host_ranges().into_iter().map(|(_, r)| r));
-                    free_range(&taken)?
-                }
+            let created = now_rfc3339();
+            let taken: Vec<Range> = list.iter().flat_map(Network::lanes).map(|l| l.range).collect();
+            let v4 = v4.pop().unwrap_or_default().settle(|| {
+                let host = host_ranges().into_iter().map(|(_, r)| r);
+                free_range(&taken.iter().copied().chain(host).collect::<Vec<_>>())
+            })?;
+            let v6 = v6.pop().or_else(|| wanted.ipv6.then(Pool::default)).map(|p| p.settle(|| Ok(random_v6(&format!("{name}{created}"))))).transpose()?;
+            let net = Network {
+                bridge: Some(short_name("rdbr", name)),
+                subnet: v4.subnet,
+                gateway: v4.gateway,
+                pool: v4.pool,
+                reserved: v4.reserved,
+                v6,
+                internal: wanted.internal,
+                labels: wanted.labels,
+                ..Network::blank(name, "custom", &created)
             };
-            let net = Network { labels, ..Network::isolated(name, "custom", range, now_rfc3339()) };
+            if let Some(lane) = net.lanes().iter().find(|l| taken.iter().any(|t| t.overlaps(l.range))) {
+                return Err(Error::other(format!("a faixa {} já é usada por outra rede", lane.range)));
+            }
             list.push(net.clone());
             self.event("network", "create", &net.name, [("name".to_string(), net.name.clone())].into());
             Ok(net)
@@ -275,7 +491,7 @@ impl Engine {
         self.change_networks(|list| {
             let others = list.iter().filter(|n| n.name != name).filter_map(Network::range);
             let taken: Vec<Range> = others.chain(host).collect();
-            let moved = Network::isolated(name, &net.kind, free_range(&taken)?, net.created.clone());
+            let moved = Network::isolated(name, &net.kind, free_range(&taken)?, &net.created);
             if let Some(entry) = list.iter_mut().find(|n| n.name == name) {
                 *entry = moved.clone();
             }
@@ -283,27 +499,37 @@ impl Engine {
         })
     }
 
-    /// O endereço que o contêiner já tinha, se ainda servir, ou o primeiro
-    /// livre. Os parados guardam o seu.
-    pub(crate) fn allocate_ip(&self, net: &Network, id: &str) -> Result<String> {
-        let range = net.range().ok_or_else(|| Error::other(format!("a rede {} não tem endereços", net.name)))?;
-        let (mut mine, mut used) = (None, HashSet::new());
-        for c in self.list_containers(true)?.iter().filter(|c| c.config.networks().any(|n| *n == net.name)) {
-            let ip: Option<Ipv4Addr> = c.address(&net.name).and_then(|ip| ip.parse().ok());
-            if c.config.id == id {
-                mine = ip.filter(|ip| range.contains(*ip));
-            } else {
-                used.extend(ip);
+    /// Em IPv4 e, se a rede tiver, em IPv6: o endereço pedido, o que o
+    /// contêiner já tinha, se ainda servir, ou o primeiro livre. Os parados
+    /// guardam o seu, mas quem pediu um fixo passa na frente.
+    pub(crate) fn allocate(&self, net: &Network, id: &str, fixed: &Fixed) -> Result<(String, Option<String>)> {
+        let all = self.list_containers(true)?;
+        let (mine, others): (Vec<_>, Vec<_>) = all.iter().filter(|c| c.config.id == id || c.config.networks().any(|n| *n == net.name)).partition(|c| c.config.id == id);
+        let read = |c: &ContainerRecord, v6: bool| -> Option<IpAddr> { if v6 { c.address6(&net.name) } else { c.address(&net.name) }?.parse().ok() };
+        let mut out = Vec::new();
+        for lane in net.lanes() {
+            let v6 = lane.range.base.is_ipv6();
+            if let Some(ip) = fixed.address(v6) {
+                if let Some(c) = others.iter().find(|c| read(c, v6) == Some(ip) && (c.state.status.is_active() || self.has_owner(&c.config.id))) {
+                    return Err(Error::other(format!("o endereço {ip} já está com o contêiner {}", c.config.name)));
+                }
+                out.push(ip.to_string());
+                continue;
             }
+            let promised = |c: &&ContainerRecord| c.config.fixed.get(&net.name).and_then(|f| f.address(v6));
+            let used: HashSet<IpAddr> = others.iter().flat_map(|c| [read(c, v6), promised(c)]).flatten().collect();
+            let kept = mine.first().and_then(|c| read(c, v6)).filter(|ip| lane.usable(*ip) && !used.contains(ip));
+            let ip = kept.or_else(|| lane.free(&used)).ok_or_else(|| Error::other(format!("não sobrou endereço livre na rede {}", net.name)))?;
+            out.push(ip.to_string());
         }
-        let free = mine.filter(|ip| !used.contains(ip)).or_else(|| range.addresses().find(|ip| !used.contains(ip)));
-        free.map(|ip| ip.to_string()).ok_or_else(|| Error::other(format!("não sobrou endereço livre na rede {}", net.name)))
+        let mut out = out.into_iter();
+        Ok((out.next().ok_or_else(|| Error::other(format!("a rede {} não tem endereços", net.name)))?, out.next()))
     }
 }
 
 /// A placa de rede de quem usa este endereço, sempre a mesma: quem pega o
 /// endereço de um contêiner que saiu é achado na hora. É a conta do Docker.
-pub(crate) fn mac_of(ip: Ipv4Addr) -> [u8; 6] {
+fn mac_of(ip: Ipv4Addr) -> [u8; 6] {
     let [a, b, c, d] = ip.octets();
     [0x02, 0x42, a, b, c, d]
 }
@@ -337,15 +563,53 @@ mod tests {
 
     #[test]
     fn ranges() {
-        for bad in ["172.31.0.1/24", "172.31.0.0", "172.31.0.0/31", "x/24", "0.0.0.0/0"] {
+        for bad in ["172.31.0.1/24", "172.31.0.0", "172.31.0.0/33", "fd00::1/64", "fd00::/129", "x/24", "0.0.0.0/0"] {
             assert!(bad.parse::<Range>().is_err(), "{bad}");
         }
         assert!(range("172.30.0.0/16").overlaps(range("172.30.5.0/24")));
         assert!(range("172.30.5.0/24").overlaps(range("172.30.0.0/16")));
         assert!(!range("172.30.0.0/16").overlaps(range("172.31.0.0/16")));
-        let small: Vec<_> = range("10.0.0.0/28").addresses().collect();
-        assert_eq!((small.len(), small[0], small[12]), (13, Ipv4Addr::new(10, 0, 0, 2), Ipv4Addr::new(10, 0, 0, 14)));
-        assert_eq!(range("10.0.0.0/28").gateway(), Ipv4Addr::new(10, 0, 0, 1));
+        assert!(!range("0.0.0.0/8").overlaps(range("::/16")));
+        assert_eq!(range("10.0.0.0/28").gateway(), IpAddr::from([10, 0, 0, 1]));
+        assert_eq!(range("fd00:1::/64").last().to_string(), "fd00:1::ffff:ffff:ffff:ffff");
+        assert!(random_v6("a").to_string().starts_with("fd") && random_v6("a") != random_v6("b"));
+    }
+
+    #[test]
+    fn addresses_skip_what_has_an_owner() {
+        let lane = |p: Pool| Lane::read(&p.settle(|| Ok(range("10.0.0.0/29"))).unwrap()).unwrap();
+        let all = |lane: &Lane| {
+            let mut used = HashSet::new();
+            while let Some(ip) = lane.free(&used) {
+                used.insert(ip);
+            }
+            let mut all: Vec<_> = used.into_iter().collect();
+            all.sort();
+            all.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(all(&lane(Pool::default())), "10.0.0.2 10.0.0.3 10.0.0.4 10.0.0.5 10.0.0.6");
+        let wanted = |subnet: &str, gateway: &str, pool: &str| Pool { subnet: Some(subnet.into()), gateway: Some(gateway.into()), pool: Some(pool.into()), ..Pool::default() };
+        let mut small = wanted("10.0.0.0/24", "10.0.0.9", "10.0.0.8/29");
+        small.reserved.insert("roteador".into(), "10.0.0.10".into());
+        assert_eq!(all(&lane(small)), "10.0.0.8 10.0.0.11 10.0.0.12 10.0.0.13 10.0.0.14 10.0.0.15");
+        assert_eq!(all(&lane(wanted("fd00::/64", "fd00::1", "fd00::/126"))), "fd00::2 fd00::3");
+        for bad in [wanted("10.0.0.0/24", "10.0.1.1", "10.0.0.0/25"), wanted("10.0.0.0/24", "10.0.0.1", "10.0.0.0/16"), wanted("10.0.0.0/31", "10.0.0.1", "10.0.0.0/31")] {
+            assert!(bad.clone().settle(|| unreachable!()).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn fixed_addresses_are_checked() {
+        let net = Network { kind: "custom".into(), ..Network::isolated("a", "custom", range("10.0.0.0/24"), "") };
+        let fixed = |ip: &str| Fixed::read(Some(ip), None, None).unwrap();
+        assert!(net.check(&fixed("10.0.0.7")).is_ok() && net.check(&Fixed::default()).is_ok());
+        for bad in ["10.0.0.0", "10.0.0.1", "10.0.0.255", "10.0.1.5"] {
+            assert!(net.check(&fixed(bad)).is_err(), "{bad}");
+        }
+        assert!(net.check(&Fixed::read(None, Some("fd00::5"), None).unwrap()).is_err());
+        assert!(Network::builtin()[0].check(&fixed("172.30.0.7")).is_err());
+        assert_eq!(Fixed::read(None, None, Some("02-42-AC-1E-00-05")).unwrap().mac.as_deref(), Some("02:42:ac:1e:00:05"));
+        assert!(Fixed::read(Some("10.0.0"), None, None).is_err() && Fixed::read(None, None, Some("01:00:00:00:00:01")).is_err());
     }
 
     #[test]

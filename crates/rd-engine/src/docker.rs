@@ -9,7 +9,7 @@ use rd_core::Digest;
 use serde_json::{json, Map, Value};
 
 use crate::container::{ContainerRecord, MountSpec, PortSpec, Status};
-use crate::network::{mac_text, Network};
+use crate::network::Network;
 use crate::util::uptime_words;
 use crate::volume::VolumeMeta;
 use crate::Engine;
@@ -91,6 +91,13 @@ impl Engine {
         let mut map = Map::new();
         for name in c.config.networks() {
             let net = self.get_network(name).ok();
+            let active = c.state.status.is_active();
+            let (ip6, fixed) = (c.address6(name).filter(|_| active).unwrap_or(""), c.config.fixed.get(name));
+            let v6 = net.as_ref().filter(|_| !ip6.is_empty()).and_then(|n| n.lanes().into_iter().nth(1));
+            let chosen = fixed.filter(|f| f.ip.is_some() || f.ip6.is_some()).map(|f| {
+                let parts = [("IPv4Address", f.ip.map(|i| i.to_string())), ("IPv6Address", f.ip6.map(|i| i.to_string()))];
+                parts.into_iter().filter_map(|(k, v)| Some((k.to_string(), json!(v?)))).collect::<Map<_, _>>()
+            });
             let ip = c.address(name).filter(|_| c.state.status.is_active()).unwrap_or("");
             let names: Vec<&str> = c.config.aliases.iter().map(String::as_str).chain([c.short_id()]).collect();
             let known = [&[c.config.name.as_str()][..], &names].concat();
@@ -98,11 +105,12 @@ impl Engine {
                 "NetworkID": net.as_ref().map(Network::id).unwrap_or_default(),
                 "EndpointID": if ip.is_empty() { String::new() } else { Digest::sha256_bytes(format!("{}{name}", c.config.id).as_bytes()).hex().to_string() },
                 "Gateway": net.as_ref().filter(|_| !ip.is_empty()).and_then(|n| n.gateway.clone()).unwrap_or_default(),
-                "MacAddress": mac_text(&ip),
+                "MacAddress": if active { c.mac(name) } else { fixed.and_then(|f| f.mac.clone()).unwrap_or_default() },
                 "IPAddress": ip,
                 "IPPrefixLen": net.as_ref().filter(|_| !ip.is_empty()).and_then(Network::range).map_or(0, |r| r.prefix),
-                "IPv6Gateway": "", "GlobalIPv6Address": "", "GlobalIPv6PrefixLen": 0,
-                "Links": null, "DriverOpts": null, "IPAMConfig": null,
+                "IPv6Gateway": v6.as_ref().map(|l| l.gateway.to_string()).unwrap_or_default(),
+                "GlobalIPv6Address": ip6, "GlobalIPv6PrefixLen": v6.map_or(0, |l| l.range.prefix),
+                "Links": null, "DriverOpts": null, "IPAMConfig": chosen,
                 "Aliases": names, "DNSNames": (known),
             }));
         }
@@ -224,6 +232,7 @@ impl Engine {
                 "Bridge": "", "SandboxID": "", "SandboxKey": "",
                 "Ports": if active { bindings(&cfg.ports) } else { json!({}) },
                 "IPAddress": main["IPAddress"], "Gateway": main["Gateway"], "IPPrefixLen": main["IPPrefixLen"], "MacAddress": main["MacAddress"],
+                "IPv6Gateway": main["IPv6Gateway"], "GlobalIPv6Address": main["GlobalIPv6Address"], "GlobalIPv6PrefixLen": main["GlobalIPv6PrefixLen"],
                 "Networks": networks,
             },
         })
@@ -282,20 +291,29 @@ impl Engine {
     pub fn network_view(&self, net: &Network) -> Result<Value> {
         let mut inside = Map::new();
         for c in self.list_containers(false)?.iter().filter(|c| c.config.networks().any(|n| *n == net.name)) {
-            let ip = c.address(&net.name).unwrap_or("");
-            let prefix = net.range().map_or(0, |r| r.prefix);
+            let lanes = net.lanes();
+            let cidr = |ip: Option<&str>, lane: usize| ip.zip(lanes.get(lane)).map(|(ip, l)| format!("{ip}/{}", l.range.prefix)).unwrap_or_default();
             inside.insert(c.config.id.clone(), json!({
                 "Name": c.config.name, "EndpointID": Digest::sha256_bytes(format!("{}{}", c.config.id, net.name).as_bytes()).hex(),
-                "MacAddress": mac_text(ip), "IPv4Address": if ip.is_empty() { String::new() } else { format!("{ip}/{prefix}") }, "IPv6Address": "",
+                "MacAddress": c.mac(&net.name), "IPv4Address": cidr(c.address(&net.name), 0), "IPv6Address": cidr(c.address6(&net.name), 1),
             }));
         }
-        let ipam: Vec<Value> = net.subnet.iter().map(|s| json!({"Subnet": s, "Gateway": net.gateway})).collect();
+        let ipam: Vec<Value> = net.pools().iter().map(|p| {
+            let mut one = json!({"Subnet": p.subnet, "Gateway": p.gateway});
+            if let Some(pool) = &p.pool {
+                one["IPRange"] = json!(pool);
+            }
+            if !p.reserved.is_empty() {
+                one["AuxiliaryAddresses"] = json!(p.reserved);
+            }
+            one
+        }).collect();
         Ok(json!({
             "Name": net.name, "Id": net.id(), "Created": net.created, "Scope": "local",
             "Driver": if net.is_bridged() { "bridge" } else if net.kind == "none" { "null" } else { "host" },
-            "EnableIPv4": true, "EnableIPv6": false,
+            "EnableIPv4": true, "EnableIPv6": net.v6.is_some(),
             "IPAM": {"Driver": "default", "Options": null, "Config": ipam},
-            "Internal": false, "Attachable": false, "Ingress": false, "ConfigFrom": {"Network": ""}, "ConfigOnly": false,
+            "Internal": net.internal, "Attachable": false, "Ingress": false, "ConfigFrom": {"Network": ""}, "ConfigOnly": false,
             "Containers": inside, "Options": {}, "Labels": net.labels,
         }))
     }

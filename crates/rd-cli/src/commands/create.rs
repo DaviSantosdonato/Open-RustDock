@@ -7,6 +7,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use rd_core::registry::ProgressEvent;
 use rd_core::Error;
 use rd_engine::container::{valid_restart, ContainerRecord, CreateOptions, Extra, HealthOptions, MountSpec, PortSpec};
+use rd_engine::network::Fixed;
 use rd_engine::engine::create_options_from_image;
 use rd_engine::util::{clean_container_path, parse_bytes, parse_duration, parse_signal, valid_name};
 use rd_engine::{runtime, Engine};
@@ -55,10 +56,25 @@ pub fn prepare(engine: &Engine, a: &CommonRunArgs, on_event: &mut dyn FnMut(Prog
     if let Some(file) = a.cidfile.as_ref().filter(|f| f.exists()) {
         bail!("o arquivo de --cidfile já existe: {}", file.display());
     }
-    a.network.iter().try_for_each(|n| engine.get_network(n).map(drop))?;
+    let mut joined = a.network.iter().map(|n| parse::network(n)).collect::<Result<Vec<_>>>()?;
+    let simple = Fixed::read(a.ip.as_deref(), a.ip6.as_deref(), a.mac_address.as_deref())?;
+    if joined.is_empty() {
+        joined.push(parse::network("bridge")?);
+    }
+    if !simple.is_empty() {
+        if !joined[0].fixed.is_empty() {
+            bail!("diga o endereço em --network ou em --ip, não nos dois");
+        }
+        joined[0].fixed = simple;
+    }
+    for net in &mut joined {
+        if !net.name.starts_with("container:") {
+            net.name = engine.get_network(&net.name)?.name;
+        }
+    }
     let extra_hosts = a.add_host.iter().map(|h| parse::host(h)).collect::<Result<_>>()?;
     let extra = extra(a, memory)?;
-    extra.check(a.network.first().is_some_and(|n| n == "host"))?;
+    extra.check(joined[0].name == "host")?;
     let healthcheck = health(a)?;
     let entrypoint = a.entrypoint.as_deref().map(parse::words).transpose()?;
 
@@ -73,7 +89,9 @@ pub fn prepare(engine: &Engine, a: &CommonRunArgs, on_event: &mut dyn FnMut(Prog
     let borrowed = borrow_volumes(engine, &a.volumes_from, &mounts)?;
     let image = engine.ensure_image(a.image(), a.platform.as_deref(), a.pull.to_policy(), Some(on_event))?;
     let ports = ports(a.publish_all, wanted, image.config.config.exposed_ports.iter().flat_map(|p| p.keys()))?;
-    let mut networks = a.network.iter().cloned();
+    let fixed = joined.iter().map(|n| (n.name.clone(), n.fixed.clone())).collect();
+    let aliases = a.network_alias.iter().chain(joined.iter().flat_map(|n| &n.aliases)).cloned().collect();
+    let mut networks = joined.into_iter().map(|n| n.name);
     let mut mounts: Vec<MountSpec> = mounts.into_iter().map(|m| resolve(engine, m)).collect::<Result<_>>()?;
     mounts.extend(borrowed);
     Ok(CreateOptions {
@@ -91,7 +109,8 @@ pub fn prepare(engine: &Engine, a: &CommonRunArgs, on_event: &mut dyn FnMut(Prog
         ports,
         network: networks.next(),
         extra_networks: networks.collect(),
-        aliases: a.network_alias.clone(),
+        aliases,
+        fixed,
         extra_hosts,
         healthcheck,
         extra,

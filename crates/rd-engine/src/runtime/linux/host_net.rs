@@ -12,7 +12,7 @@ use std::time::Duration;
 use super::sys::Doing;
 use crate::container::PortSpec;
 use crate::netlink::{index_of, Links};
-use crate::network::{mac_of, Network};
+use crate::network::Network;
 use crate::nft;
 use crate::runtime::BridgeNet;
 
@@ -61,24 +61,36 @@ pub fn plug_live(net: &Network, id: &str, pid: i32, ends: &BridgeNet) -> io::Res
     std::mem::forget(Cable::plug(net, free, id, pid, &mut warnings)?);
     in_net(pid, || {
         let (links, eth) = (Links::open()?, index_of(&inner_name(free))?);
-        links.set_mac(eth, mac_of(ends.ip))?;
-        links.add_address(eth, ends.ip, ends.prefix)?;
-        links.set_up(eth)?;
+        settle(&links, eth, ends)?;
         // Se ele já sai para a internet por outra rede, continua por lá.
-        unless_exists(links.add_default_route(eth, ends.gateway))
+        ends.ends.iter().filter_map(|e| e.gateway).try_for_each(|g| unless_exists(links.add_default_route(eth, g)))
     })?;
     Ok(warnings)
 }
 
-/// Tira o contêiner de uma rede. A internet passa a sair por `next`.
-pub fn unplug_live(net: &Network, id: &str, pid: i32, next: Option<&BridgeNet>) -> io::Result<()> {
+/// O endereço físico e os da rede.
+fn settle(links: &Links, eth: u32, net: &BridgeNet) -> io::Result<()> {
+    links.set_mac(eth, net.mac)?;
+    for end in &net.ends {
+        links.add_address(eth, end.ip, end.prefix).doing(format_args!("usar o endereço {}", end.ip))?;
+    }
+    links.set_up(eth)
+}
+
+/// Tira o contêiner de uma rede. A internet passa a sair pela primeira das
+/// que ficaram que tiver saída.
+pub fn unplug_live(net: &Network, id: &str, pid: i32, left: &[BridgeNet]) -> io::Result<()> {
     Links::open()?.delete(&crate::network::cable_name(&net.name, id))?;
-    let Some(next) = next else { return Ok(()) };
+    let gateways = || left.iter().flat_map(|n| &n.ends).filter_map(|e| e.gateway);
+    let next: Vec<IpAddr> = [gateways().find(IpAddr::is_ipv4), gateways().find(IpAddr::is_ipv6)].into_iter().flatten().collect();
+    if next.is_empty() {
+        return Ok(());
+    }
     in_net(pid, || {
         let links = Links::open()?;
         // Só uma das interfaces alcança esse endereço; as outras recusam.
-        let done = (0..64).filter_map(|n| index_of(&inner_name(n)).ok()).any(|i| unless_exists(links.add_default_route(i, next.gateway)).is_ok());
-        if done { Ok(()) } else { Err(super::sys::invalid("o contêiner ficou sem internet")) }
+        let route = |gateway: &IpAddr| (0..64).filter_map(|n| index_of(&inner_name(n)).ok()).any(|i| unless_exists(links.add_default_route(i, *gateway)).is_ok());
+        if next.iter().all(route) { Ok(()) } else { Err(super::sys::invalid("o contêiner ficou sem internet")) }
     })
 }
 
@@ -91,26 +103,59 @@ impl Drop for Cable {
 
 fn ensure_bridge(links: &Links, net: &Network, warnings: &mut Vec<String>) -> io::Result<u32> {
     let missing = || io::Error::new(io::ErrorKind::InvalidData, format!("a rede {} está sem endereço", net.name));
-    let range = net.range().ok_or_else(missing)?;
+    let lanes = net.lanes();
+    if lanes.is_empty() {
+        return Err(missing());
+    }
     let name = net.bridge_name();
     unless_exists(links.create_bridge(&name)).doing(format_args!("criar a rede {}", net.name))?;
     let index = index_of(&name)?;
-    unless_exists(links.add_address(index, range.gateway(), range.prefix)).doing(format_args!("dar endereço à rede {}", net.name))?;
+    if lanes.iter().any(|l| l.gateway.is_ipv6()) {
+        let _ = std::fs::write(format!("/proc/sys/net/ipv6/conf/{name}/disable_ipv6"), "0");
+    }
+    for lane in &lanes {
+        unless_exists(links.add_address(index, lane.gateway, lane.range.prefix)).doing(format_args!("dar o endereço {} à rede {}", lane.gateway, net.name))?;
+    }
     links.set_up(index)?;
 
-    let _ = std::fs::write("/proc/sys/net/ipv4/ip_forward", "1");
-    if let Err(e) = nft::ensure_masquerade(&name, range.base, range.prefix) {
-        warnings.push(format!("os contêineres da rede {} ficam sem internet: o kernel recusou a regra de saída ({e})", net.name));
+    for lane in &lanes {
+        let v6 = lane.gateway.is_ipv6();
+        // A parede vem antes da passagem.
+        if let Err(e) = nft::ensure_rules(&name, lane.range, net.internal) {
+            if net.internal {
+                return Err(io::Error::new(e.kind(), format!("fechar a rede interna {}: {e}", net.name)));
+            }
+            warnings.push(format!("os contêineres da rede {} ficam sem internet: o kernel recusou a regra de saída ({e})", net.name));
+        }
+        if !net.internal {
+            if v6 { forward_v6() } else { drop(std::fs::write("/proc/sys/net/ipv4/ip_forward", "1")) }
+            allow_forward(&name, if v6 { "ip6tables" } else { "iptables" });
+        }
     }
-    allow_forward(&name);
     Ok(index)
+}
+
+/// Repassar IPv6 faz o Linux ignorar os avisos do roteador, e o computador
+/// perderia o próprio IPv6: quem os ouvia continua ouvindo.
+fn forward_v6() {
+    const ALL: &str = "/proc/sys/net/ipv6/conf";
+    if std::fs::read_to_string(format!("{ALL}/all/forwarding")).is_ok_and(|v| v.trim() == "1") {
+        return;
+    }
+    for card in std::fs::read_dir(ALL).into_iter().flatten().flatten() {
+        let file = card.path().join("accept_ra");
+        if std::fs::read_to_string(&file).is_ok_and(|v| v.trim() == "1") {
+            let _ = std::fs::write(file, "2");
+        }
+    }
+    let _ = std::fs::write(format!("{ALL}/all/forwarding"), "1");
 }
 
 /// Quando há `iptables` no computador, a cadeia FORWARD pode bloquear por
 /// padrão (o Docker faz isso): libera o tráfego da nossa bridge.
-fn allow_forward(bridge: &str) {
-    let Some(iptables) = ["/usr/sbin/iptables", "/sbin/iptables"].into_iter().find(|p| Path::new(p).exists()) else { return };
-    let run = |args: &[&str]| Command::new(iptables).args(args).output().is_ok_and(|o| o.status.success());
+fn allow_forward(bridge: &str, program: &str) {
+    let Some(iptables) = ["/usr/sbin", "/sbin"].map(|dir| format!("{dir}/{program}")).into_iter().find(|p| Path::new(p).exists()) else { return };
+    let run = |args: &[&str]| Command::new(&iptables).args(args).output().is_ok_and(|o| o.status.success());
     let out: &[&str] = &["-i", bridge, "-j", "ACCEPT"];
     let back: &[&str] = &["-o", bridge, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"];
     for rule in [out, back] {
@@ -122,7 +167,7 @@ fn allow_forward(bridge: &str) {
 
 pub fn remove_bridge(name: &str) {
     let _ = Links::open().and_then(|l| l.delete(name));
-    let _ = nft::remove_table(name);
+    nft::remove_rules(name);
 }
 
 /// Liga a rede por dentro do contêiner.
@@ -131,12 +176,10 @@ pub fn configure_inside(nets: &[BridgeNet]) -> io::Result<()> {
     links.set_up(index_of("lo")?)?;
     for (i, net) in nets.iter().enumerate() {
         let eth = index_of(&inner_name(i))?;
-        links.set_mac(eth, mac_of(net.ip))?;
-        links.add_address(eth, net.ip, net.prefix)?;
-        links.set_up(eth)?;
-        // Para a internet, só por uma delas.
-        if i == 0 {
-            links.add_default_route(eth, net.gateway)?;
+        settle(&links, eth, net)?;
+        // Para a internet, só pela primeira que tem saída.
+        for gateway in net.ends.iter().filter_map(|e| e.gateway) {
+            unless_exists(links.add_default_route(eth, gateway))?;
         }
     }
     Ok(())

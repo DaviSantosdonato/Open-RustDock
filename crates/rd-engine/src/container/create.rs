@@ -9,6 +9,7 @@ use rd_core::layer::{copy_tree, resolve_in_root};
 use rd_core::store::{locked, random_hex, random_id, write_atomic};
 
 use super::{valid_restart, ContainerConfig, ContainerRecord, ContainerState, CreateOptions, MountSpec};
+use crate::network::Network;
 use crate::runtime;
 use crate::util::{clean_container_path, now_rfc3339, valid_name};
 use crate::Engine;
@@ -93,10 +94,16 @@ impl Engine {
             )));
         }
         let network = self.get_network(opts.network.as_deref().unwrap_or("bridge"))?;
+        let mut joined = vec![network.clone()];
         for extra in &opts.extra_networks {
-            if !network.is_bridged() || !self.get_network(extra)?.is_bridged() {
+            joined.push(self.get_network(extra)?);
+            if !joined.iter().all(Network::is_bridged) {
                 return Err(Error::other(format!("as redes {} e {extra} não funcionam juntas", network.name)));
             }
+        }
+        for (name, fixed) in opts.fixed.iter().filter(|(_, f)| !f.is_empty()) {
+            let net = joined.iter().find(|n| n.name == *name).ok_or_else(|| Error::other(format!("o contêiner não está na rede {name}")))?;
+            net.check(fixed)?;
         }
         opts.extra.check(network.kind == "host")?;
         let mut extra = super::Extra { entrypoint_len, ..opts.extra.clone() };
@@ -109,6 +116,8 @@ impl Engine {
         let mut warnings = Vec::new();
         if !network.is_bridged() && !opts.ports.is_empty() {
             warnings.push(format!("as portas publicadas não valem na rede {}", network.name));
+        } else if joined.iter().all(|n| n.internal) && !opts.ports.is_empty() {
+            warnings.push(format!("a rede {} é interna: as portas publicadas não valem", network.name));
         }
         let image = self.store.rootfs_dir().join(&opts.image_id);
         if !image.is_dir() {
@@ -147,6 +156,7 @@ impl Engine {
             network: network.name,
             extra_networks: opts.extra_networks,
             aliases: opts.aliases,
+            fixed: opts.fixed.into_iter().filter(|(_, f)| !f.is_empty()).collect(),
             extra_hosts: opts.extra_hosts,
             healthcheck,
             labels,

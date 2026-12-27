@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::io::Read;
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use fs2::FileExt;
@@ -38,16 +39,16 @@ impl Engine {
         let network = self.usable_network(&config.network)?;
         let extras = config.extra_networks.iter().map(|n| self.usable_network(n)).collect::<Result<Vec<_>>>()?;
         locked(&self.containers_lock(), || {
-            let ip = match network.range() {
-                Some(_) => Some(self.allocate_ip(&network, id)?),
-                None => None,
-            };
-            let mut extra_ips = std::collections::BTreeMap::new();
-            for net in &extras {
-                extra_ips.insert(net.name.clone(), self.allocate_ip(net, id)?);
+            let (mut extra_ips, mut ips6) = <(BTreeMap<_, _>, BTreeMap<_, _>)>::default();
+            for net in std::iter::once(&network).filter(|n| n.is_bridged()).chain(&extras) {
+                let fixed = config.fixed.get(&net.name).cloned().unwrap_or_default();
+                let (v4, v6) = self.allocate(net, id, &fixed)?;
+                extra_ips.insert(net.name.clone(), v4);
+                ips6.extend(v6.map(|ip| (net.name.clone(), ip)));
             }
+            let ip = extra_ips.remove(&network.name);
             self.update_record(id, |r| {
-                r.state = super::ContainerState { ip, extra_ips, rootless: !runtime::is_root(), ..Default::default() };
+                r.state = super::ContainerState { ip, extra_ips, ips6, rootless: !runtime::is_root(), ..Default::default() };
             })
         })
     }

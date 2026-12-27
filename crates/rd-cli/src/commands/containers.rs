@@ -192,7 +192,7 @@ pub fn port(engine: &Engine, a: &PortArgs) -> Result<i32> {
     let c = engine.get_container(&a.container)?;
     let ports = c.config.ports.iter().filter(|_| c.state.status.is_active());
     let Some(wanted) = &a.port else {
-        ports.for_each(|p| println!("{}/{} -> {}:{}", p.container_port, p.protocol, p.host_ip, p.host_port));
+        ports.for_each(|p| println!("{}/{} -> {}:{}", p.container_port, p.protocol, p.shown_ip(), p.host_port));
         return Ok(0);
     };
     let (number, protocol) = wanted.split_once('/').unwrap_or((wanted, "tcp"));
@@ -200,7 +200,7 @@ pub fn port(engine: &Engine, a: &PortArgs) -> Result<i32> {
     if found.is_empty() {
         bail!("a porta {wanted} de {} não está publicada", c.config.name);
     }
-    found.iter().for_each(|p| println!("{}:{}", p.host_ip, p.host_port));
+    found.iter().for_each(|p| println!("{}:{}", p.shown_ip(), p.host_port));
     Ok(0)
 }
 
@@ -288,7 +288,7 @@ fn row(engine: &Engine, c: &ContainerRecord, whole: bool, size: Option<u64>) -> 
         "ID": if whole { cfg.id.clone() } else { short_id(&cfg.id) },
         "Names": cfg.name, "Image": cfg.image_ref, "Command": format!("\"{command}\""),
         "CreatedAt": docker_time(&cfg.created), "RunningFor": format!("{} ago", uptime_words(&cfg.created)),
-        "Ports": if c.state.status.is_active() { cfg.ports.iter().map(|p| format!("{}:{}->{}/{}", p.host_ip, p.host_port, p.container_port, p.protocol)).collect::<Vec<_>>().join(", ") } else { String::new() },
+        "Ports": if c.state.status.is_active() { cfg.ports.iter().map(|p| format!("{}:{}->{}/{}", p.shown_ip(), p.host_port, p.container_port, p.protocol)).collect::<Vec<_>>().join(", ") } else { String::new() },
         "State": status_word(c.state.status), "Status": status_text(c),
         "Size": size.map_or("0B".into(), human_size),
         "Labels": list(cfg.labels.iter().map(|(k, v)| format!("{k}={v}")).collect()),

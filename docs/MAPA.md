@@ -25,7 +25,8 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 - [x] Comandos `stats`, `top`, `pause`, `unpause`, `rename`, `cp`, `diff`, `commit`, `save`, `load`, `export`, `import`, `port`, `attach`, `events`, `network connect` e `disconnect`, `container` e `image prune`.
 - [x] Teste de saúde (`HEALTHCHECK`), da imagem ou do Compose.
 - [x] Dispositivos (`--device`).
-- [ ] IPv6 e GPU.
+- [x] IP fixo, redes internas, IPv6 e separação entre as redes.
+- [ ] GPU.
 - [x] Contêineres com reinício automático voltam quando o computador liga (no Linux, com `rustdock service install`; no Windows, pelos Ajustes).
 - [x] Camadas com overlayfs: o contêiner guarda só o que mudou, sem copiar a imagem.
 - [x] Filtro de chamadas do sistema (seccomp) e opções `--cap-add`, `--cap-drop`, `--privileged` e `--read-only`.

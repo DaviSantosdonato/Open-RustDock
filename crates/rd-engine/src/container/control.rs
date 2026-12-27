@@ -6,8 +6,8 @@ use rd_core::error::{Error, Result};
 use rd_core::store::locked;
 
 use super::{valid_restart, ContainerRecord, Status};
-use crate::network::Network;
-use crate::runtime::{self, BridgeNet};
+use crate::network::{Fixed, Network};
+use crate::runtime;
 use crate::util::valid_name;
 use crate::Engine;
 
@@ -95,13 +95,8 @@ impl Engine {
         Ok(warnings)
     }
 
-    fn ends(net: &Network, ip: &str) -> Option<BridgeNet> {
-        let range = net.range()?;
-        Some(BridgeNet { ip: ip.parse().ok()?, prefix: range.prefix, gateway: range.gateway() })
-    }
-
     /// Põe o contêiner em mais uma rede, ligado ou não.
-    pub fn connect_network(&self, network: &str, key: &str, aliases: &[String]) -> Result<Vec<String>> {
+    pub fn connect_network(&self, network: &str, key: &str, aliases: &[String], fixed: &Fixed) -> Result<Vec<String>> {
         let network = &self.get_network(network)?.name;
         let rec = self.get_container(key)?;
         let (id, name) = (&rec.config.id, &rec.config.name);
@@ -112,11 +107,16 @@ impl Engine {
         if !net.is_bridged() || rec.config.network == "host" {
             return Err(Error::other(format!("a rede {} não se mistura com outras", if net.is_bridged() { "host" } else { network })));
         }
+        net.check(fixed)?;
         let pid = rec.state.pid.filter(|_| matches!(rec.state.status, Status::Running | Status::Paused));
         let rec = locked(&self.containers_lock(), || {
-            let ip = pid.map(|_| self.allocate_ip(&net, id)).transpose()?;
+            let (ip, ip6) = pid.map(|_| self.allocate(&net, id, fixed)).transpose()?.unzip();
             self.update_record(id, |r| {
                 r.config.aliases.extend(aliases.iter().filter(|a| !rec.config.aliases.contains(a)).cloned());
+                if !fixed.is_empty() {
+                    r.config.fixed.insert(net.name.clone(), fixed.clone());
+                }
+                r.state.ips6.extend(ip6.flatten().map(|ip| (net.name.clone(), ip)));
                 if r.config.network == "none" {
                     r.config.network = net.name.clone();
                     r.state.ip = ip;
@@ -127,7 +127,7 @@ impl Engine {
             })
         })?;
         let mut warnings = Vec::new();
-        if let (Some(pid), Some(ends)) = (pid, rec.address(&net.name).and_then(|ip| Self::ends(&net, ip))) {
+        if let (Some(pid), Some(ends)) = (pid, net.ends(&rec)) {
             match runtime::plug_live(&net, id, pid, &ends) {
                 Ok(w) => warnings = w,
                 Err(e) => {
@@ -146,6 +146,8 @@ impl Engine {
         self.update_record(id, |r| {
             r.config.extra_networks.retain(|n| n != network);
             r.state.extra_ips.remove(network);
+            r.state.ips6.remove(network);
+            r.config.fixed.remove(network);
             if r.config.network == network {
                 r.config.network = if r.config.extra_networks.is_empty() { "none".into() } else { r.config.extra_networks.remove(0) };
                 r.state.ip = r.state.extra_ips.remove(&r.config.network);
@@ -164,12 +166,10 @@ impl Engine {
         if !net.is_bridged() {
             return Err(Error::other(format!("um contêiner não sai da rede {network}; crie outro na rede certa")));
         }
-        let was_main = rec.config.network == *network;
         let after = self.leave_network(id, network)?;
         if let Some(pid) = rec.state.pid.filter(|_| matches!(rec.state.status, Status::Running | Status::Paused)) {
-            let next = was_main.then(|| self.get_network(&after.config.network).ok()).flatten();
-            let next = next.and_then(|n| Self::ends(&n, after.state.ip.as_deref()?));
-            runtime::unplug_live(&net, id, pid, next.as_ref()).map_err(|e| Error::other(format!("tirar {} da rede {network}: {e}", rec.config.name)))?;
+            let left: Vec<_> = self.networks_of(&after).iter().filter_map(|n| n.ends(&after)).collect();
+            runtime::unplug_live(&net, id, pid, &left).map_err(|e| Error::other(format!("tirar {} da rede {network}: {e}", rec.config.name)))?;
             // Os vizinhos que ficaram deixam de ver o nome dele.
             let mut nets = self.networks_of(&after);
             nets.push(net);
