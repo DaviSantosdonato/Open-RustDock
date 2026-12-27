@@ -9,7 +9,7 @@ use rd_core::Digest;
 use serde_json::{json, Map, Value};
 
 use crate::container::{ContainerRecord, MountSpec, PortSpec, Status};
-use crate::network::Network;
+use crate::network::{mac_text, Network};
 use crate::util::uptime_words;
 use crate::volume::VolumeMeta;
 use crate::Engine;
@@ -98,9 +98,10 @@ impl Engine {
                 "NetworkID": net.as_ref().map(Network::id).unwrap_or_default(),
                 "EndpointID": if ip.is_empty() { String::new() } else { Digest::sha256_bytes(format!("{}{name}", c.config.id).as_bytes()).hex().to_string() },
                 "Gateway": net.as_ref().filter(|_| !ip.is_empty()).and_then(|n| n.gateway.clone()).unwrap_or_default(),
+                "MacAddress": mac_text(&ip),
                 "IPAddress": ip,
                 "IPPrefixLen": net.as_ref().filter(|_| !ip.is_empty()).and_then(Network::range).map_or(0, |r| r.prefix),
-                "IPv6Gateway": "", "GlobalIPv6Address": "", "GlobalIPv6PrefixLen": 0, "MacAddress": "",
+                "IPv6Gateway": "", "GlobalIPv6Address": "", "GlobalIPv6PrefixLen": 0,
                 "Links": null, "DriverOpts": null, "IPAMConfig": null,
                 "Aliases": names, "DNSNames": (known),
             }));
@@ -222,7 +223,7 @@ impl Engine {
             "NetworkSettings": {
                 "Bridge": "", "SandboxID": "", "SandboxKey": "",
                 "Ports": if active { bindings(&cfg.ports) } else { json!({}) },
-                "IPAddress": main["IPAddress"], "Gateway": main["Gateway"], "IPPrefixLen": main["IPPrefixLen"], "MacAddress": "",
+                "IPAddress": main["IPAddress"], "Gateway": main["Gateway"], "IPPrefixLen": main["IPPrefixLen"], "MacAddress": main["MacAddress"],
                 "Networks": networks,
             },
         })
@@ -285,7 +286,7 @@ impl Engine {
             let prefix = net.range().map_or(0, |r| r.prefix);
             inside.insert(c.config.id.clone(), json!({
                 "Name": c.config.name, "EndpointID": Digest::sha256_bytes(format!("{}{}", c.config.id, net.name).as_bytes()).hex(),
-                "MacAddress": "", "IPv4Address": if ip.is_empty() { String::new() } else { format!("{ip}/{prefix}") }, "IPv6Address": "",
+                "MacAddress": mac_text(ip), "IPv4Address": if ip.is_empty() { String::new() } else { format!("{ip}/{prefix}") }, "IPv6Address": "",
             }));
         }
         let ipam: Vec<Value> = net.subnet.iter().map(|s| json!({"Subnet": s, "Gateway": net.gateway})).collect();

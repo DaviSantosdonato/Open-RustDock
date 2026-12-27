@@ -33,4 +33,7 @@ quero "compose aplica" "$($R compose -f cx-dkr/compose.yaml exec -T base sh -c '
 quero "compose divide" "$($R compose -f cx-dkr/compose.yaml exec -T junto ps | grep -c 'sleep 60' | awk '{print ($1>1)}') $($R inspect -f '{{.HostConfig.NetworkMode}}' dkr-junto-1)" "1 container:$($R inspect -f '{{.Id}}' dkr-base-1)"
 quero "compose não recria à toa" "$($R compose -f cx-dkr/compose.yaml up -d 2>&1 | grep -c 'já está no ar')" 2
 $R compose -f cx-dkr/compose.yaml down >/dev/null 2>&1; quero "compose down" "$($R ps -aq | wc -l)" 0
+# quem sai deixa o endereço para o próximo, que atende na hora (com um vizinho, a rede não esquece o antigo)
+$R network create troca >/dev/null; $R run -d --name vizinho --network troca alpine sleep 60 >/dev/null; for n in 1 2 3; do $R run -d --rm --name troca$n --network troca -p 127.0.0.1:1809$n:80 alpine timeout 3 nc -lk -p 80 -e printf 'HTTP/1.0 200 OK\r\n\r\n%s' "$n" >/dev/null; sleep 0.3
+[ $n = 1 ] && IPT=$($R exec troca1 hostname -i); quero "endereço reaproveitado $n" "$($R exec troca$n hostname -i) $(curl -sm 2 http://127.0.0.1:1809$n)" "$IPT $n"; while $R ps -q --filter name=troca$n | grep -q .; do sleep 0.1; done; done; $R rm -f vizinho >/dev/null
 rm -rf $C cx-dkr; echo "FALHAS: $falhas"

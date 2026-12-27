@@ -301,6 +301,19 @@ impl Engine {
     }
 }
 
+/// A placa de rede de quem usa este endereço, sempre a mesma: quem pega o
+/// endereço de um contêiner que saiu é achado na hora. É a conta do Docker.
+pub(crate) fn mac_of(ip: Ipv4Addr) -> [u8; 6] {
+    let [a, b, c, d] = ip.octets();
+    [0x02, 0x42, a, b, c, d]
+}
+
+/// Do jeito que se escreve; vazio sem endereço.
+pub(crate) fn mac_text(ip: &str) -> String {
+    let Ok(ip) = ip.parse() else { return String::new() };
+    mac_of(ip).map(|b| format!("{b:02x}")).join(":")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,6 +327,12 @@ mod tests {
         assert!(short_name("rdbr", "bridge").len() < 16);
         assert!(cable_name("bridge", "abc").len() < 16);
         assert_ne!(cable_name("bridge", "abc"), cable_name("outra", "abc"));
+    }
+
+    #[test]
+    fn network_cards_follow_the_address() {
+        assert_eq!(mac_text("172.30.0.2"), "02:42:ac:1e:00:02");
+        assert_eq!(mac_text(""), "");
     }
 
     #[test]

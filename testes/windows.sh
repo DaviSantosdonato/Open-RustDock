@@ -13,7 +13,8 @@ quero "run -i: a entrada acaba" "$(printf 'a\nb\n' | d run -i --rm alpine wc -l)
 head -c 3000000 /dev/urandom > "$T/g"; quero "3 MB nos dois sentidos" "$(d run -i --rm alpine cat < "$T/g" | cmp - "$T/g" && echo igual)" igual
 echo dentro > "$T/x.txt"; quero "pasta do Windows" "$(d run --rm -v "$W:/d" alpine cat /d/x.txt)" dentro
 d run -d --name prova-w --restart always -p 127.0.0.1:18477:80 alpine sh -c 'while :; do printf "HTTP/1.0 200 OK\r\n\r\nola" | nc -l -p 80; done' >/dev/null; sleep 1
-quero "porta no Windows" "$(curl -s -m 5 http://127.0.0.1:18477)" ola
+# o WSL leva perto de meio segundo para mostrar uma porta nova ao Windows
+quero "porta no Windows" "$(for i in $(seq 20); do curl -s -m 2 http://127.0.0.1:18477 && break; sleep 0.2; done)" ola
 quero "exec" "$(d exec prova-w cat /etc/hostname | wc -c)" 13
 timeout 3 "${D#timeout 40 }" events >/dev/null 2>&1; sleep 1; quero "quem desistiu não fica preso" "$(wsl.exe -d open-rustdock --cd / --exec /usr/bin/rustdock ps -q | wc -l)" 1
 printf 'FROM alpine\nRUN echo feito > /f\nCMD cat /f\n' > "$T/Dockerfile"; d build -q -t prova-img "$W" >/dev/null 2>&1; quero "build" "$(d run --rm prova-img)" feito

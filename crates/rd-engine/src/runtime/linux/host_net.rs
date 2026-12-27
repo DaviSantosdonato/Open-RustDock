@@ -12,7 +12,7 @@ use std::time::Duration;
 use super::sys::Doing;
 use crate::container::PortSpec;
 use crate::netlink::{index_of, Links};
-use crate::network::Network;
+use crate::network::{mac_of, Network};
 use crate::nft;
 use crate::runtime::BridgeNet;
 
@@ -61,6 +61,7 @@ pub fn plug_live(net: &Network, id: &str, pid: i32, ends: &BridgeNet) -> io::Res
     std::mem::forget(Cable::plug(net, free, id, pid, &mut warnings)?);
     in_net(pid, || {
         let (links, eth) = (Links::open()?, index_of(&inner_name(free))?);
+        links.set_mac(eth, mac_of(ends.ip))?;
         links.add_address(eth, ends.ip, ends.prefix)?;
         links.set_up(eth)?;
         // Se ele já sai para a internet por outra rede, continua por lá.
@@ -130,6 +131,7 @@ pub fn configure_inside(nets: &[BridgeNet]) -> io::Result<()> {
     links.set_up(index_of("lo")?)?;
     for (i, net) in nets.iter().enumerate() {
         let eth = index_of(&inner_name(i))?;
+        links.set_mac(eth, mac_of(net.ip))?;
         links.add_address(eth, net.ip, net.prefix)?;
         links.set_up(eth)?;
         // Para a internet, só por uma delas.

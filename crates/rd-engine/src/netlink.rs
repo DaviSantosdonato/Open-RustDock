@@ -176,6 +176,13 @@ impl Links {
         self.send(interface(libc::RTM_NEWLINK, 0, index, true))
     }
 
+    /// Troca o endereço físico da placa.
+    pub(crate) fn set_mac(&self, index: u32, mac: [u8; 6]) -> io::Result<()> {
+        let mut m = interface(libc::RTM_NEWLINK, 0, index, false);
+        m.attr(libc::IFLA_ADDRESS, &mac);
+        self.send(m)
+    }
+
     pub(crate) fn delete(&self, name: &str) -> io::Result<()> {
         self.send(interface(libc::RTM_DELLINK, 0, index_of(name)?, false))
     }
