@@ -13,27 +13,19 @@ use reqwest::blocking::{Client, Response};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-const REPO: &str = "OpenWorld-lab/Open-RustDock";
+/// De onde vêm as versões: o nome do lugar e o endereço dos arquivos da última.
+/// Vale a mais nova das que responderem.
+const SOURCES: [(&str, &str); 2] = [
+    ("GitHub", "https://github.com/OpenWorld-lab/Open-RustDock/releases/latest/download"),
+    ("GitLab", "https://gitlab.com/openworld-lab-group/Open-RustDock/-/releases/permalink/latest/downloads"),
+];
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const COMMIT: &str = match option_env!("RD_COMMIT") {
     Some(commit) => commit,
     None => "dev",
 };
 
-#[derive(Deserialize)]
-struct Release {
-    tag_name: String,
-    #[serde(default)]
-    assets: Vec<Asset>,
-}
-
-#[derive(Deserialize)]
-struct Asset {
-    name: String,
-    browser_download_url: String,
-}
-
-#[derive(Default, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct BuildInfo {
     version: String,
@@ -41,28 +33,38 @@ struct BuildInfo {
     artifacts: BTreeMap<String, Artifact>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct Artifact {
     sha256: String,
     #[serde(default)]
     size: Option<u64>,
 }
 
-impl Release {
-    fn url(&self, name: &str) -> Result<&str> {
-        let asset = self.assets.iter().find(|a| a.name == name);
-        asset.map(|a| a.browser_download_url.as_str()).ok_or_else(|| anyhow!("a versão {} não tem o arquivo {name}", self.tag_name))
+fn get(client: &Client, source: &str, url: &str) -> Result<Response> {
+    let response = client.get(url).send().with_context(|| format!("não deu para falar com o {source}"))?;
+    match response.status().as_u16() {
+        200..300 => Ok(response),
+        404 => bail!("não há versão publicada no {source}"),
+        403 | 429 => bail!("o {source} limitou as consultas; tente de novo em alguns minutos"),
+        code => bail!("o {source} respondeu com o erro {code}"),
     }
 }
 
-fn get(client: &Client, url: &str) -> Result<Response> {
-    let response = client.get(url).send().context("não deu para falar com o GitHub")?;
-    match response.status().as_u16() {
-        200..300 => Ok(response),
-        404 => bail!("ainda não há versão publicada em github.com/{REPO}"),
-        403 | 429 => bail!("o GitHub limitou as consultas; tente de novo em alguns minutos"),
-        code => bail!("o GitHub respondeu com o erro {code}"),
+/// A versão mais nova entre os lugares que responderam.
+fn latest(found: Vec<Result<(usize, BuildInfo)>>) -> Result<(usize, BuildInfo)> {
+    let (mut best, mut problems) = (None::<(usize, BuildInfo)>, Vec::new());
+    for one in found {
+        match one {
+            Ok(new) if best.as_ref().is_none_or(|b| number(&new.1.version) > number(&b.1.version)) => best = Some(new),
+            Ok(_) => {}
+            Err(e) => problems.push(format!("{e:#}")),
+        }
     }
+    best.ok_or_else(|| anyhow!("não achei uma versão publicada: {}", problems.join("; ")))
+}
+
+fn number(version: &str) -> Vec<u64> {
+    version.split('.').map(|part| part.parse().unwrap_or(0)).collect()
 }
 
 /// O arquivo publicado para este sistema.
@@ -75,11 +77,14 @@ fn file_name() -> Result<&'static str> {
     }
 }
 
-/// Compara os commits, porque a mesma versão pode ser publicada de novo. Quem
-/// compilou em casa não tem commit: aí vale a versão.
+/// Nunca volta para uma versão mais velha. Na mesma versão, compara os commits,
+/// porque ela pode ser publicada de novo; quem compilou em casa não tem commit.
 fn is_newer(version: &str, commit: &str, published: &BuildInfo) -> bool {
+    if number(&published.version) != number(version) {
+        return number(&published.version) > number(version);
+    }
     if commit == "dev" || published.commit.is_empty() {
-        return !published.version.is_empty() && published.version != version;
+        return false;
     }
     let (a, b) = (commit, published.commit.as_str());
     let same = a.len().min(b.len()) >= 7 && (a.starts_with(b) || b.starts_with(a));
@@ -91,8 +96,13 @@ pub fn run(only_check: bool) -> Result<i32> {
         .user_agent(format!("rustdock-updater/{VERSION}"))
         .connect_timeout(Duration::from_secs(20))
         .build()?;
-    let release: Release = get(&client, &format!("https://api.github.com/repos/{REPO}/releases/latest"))?.json()?;
-    let info: BuildInfo = get(&client, release.url("build.json")?)?.json().context("o build.json publicado está errado")?;
+    let ask = |i: usize| -> Result<(usize, BuildInfo)> {
+        let (source, base) = SOURCES[i];
+        let info = get(&client, source, &format!("{base}/build.json"))?.json();
+        Ok((i, info.with_context(|| format!("o build.json do {source} está errado"))?))
+    };
+    let (from, info) = latest((0..SOURCES.len()).map(ask).collect())?;
+    let (source, base) = SOURCES[from];
 
     let short = |commit: &str| commit.chars().take(10).collect::<String>();
     println!("versão atual:     {VERSION} (commit {})", short(COMMIT));
@@ -112,7 +122,7 @@ pub fn run(only_check: bool) -> Result<i32> {
     clean(&me);
     println!("baixando {name}{}", artifact.size.map(|s| format!(" ({})", human_size(s))).unwrap_or_default());
     let new = beside(&me, "novo");
-    let done = download(get(&client, release.url(name)?)?, &new, &artifact.sha256).and_then(|_| replace(&me, &new));
+    let done = download(get(&client, source, &format!("{base}/{name}"))?, &new, &artifact.sha256).and_then(|_| replace(&me, &new));
     if done.is_err() {
         let _ = fs::remove_file(&new);
     }
@@ -186,6 +196,16 @@ mod tests {
         assert!(!is_newer("0.1.0", "dev", &info) && is_newer("0.0.9", "dev", &info));
         let no_commit = published("0.2.0", "");
         assert!(is_newer("0.1.0", full, &no_commit) && !is_newer("0.2.0", full, &no_commit));
+        assert!(!is_newer("0.10.0", full, &no_commit), "não volta para uma versão mais velha");
+    }
+
+    #[test]
+    fn takes_the_newest_of_the_places_that_answered() {
+        let at = |i: usize, version: &str| Ok((i, BuildInfo { version: version.into(), ..Default::default() }));
+        assert_eq!(latest(vec![at(0, "0.9.0"), at(1, "0.10.0")]).unwrap().0, 1);
+        assert_eq!(latest(vec![at(0, "0.2.0"), at(1, "0.2.0")]).unwrap().0, 0);
+        assert_eq!(latest(vec![Err(anyhow!("fora do ar")), at(1, "0.1.0")]).unwrap().0, 1);
+        assert!(latest(vec![Err(anyhow!("a")), Err(anyhow!("b"))]).unwrap_err().to_string().ends_with("a; b"));
     }
 
     #[test]

@@ -6,6 +6,7 @@
 <div align="center"><b>Contêineres com motor próprio, em Rust.</b><br>Rode, construa e junte contêineres Linux pelo aplicativo ou pelo terminal.</div>
 
 <div align="center">
+<a href="#instalar"><img src="https://img.shields.io/badge/baixar-Windows%20e%20Linux-00b8d9" alt="Baixar para Windows e Linux"></a>
 <a href="#licença"><img src="https://img.shields.io/badge/licen%C3%A7a-MIT%20ou%20Apache%202.0-blue" alt="Licença MIT ou Apache 2.0"></a>
 </div>
 
@@ -58,10 +59,17 @@ Criar um contêiner:
 
 ## Instalar
 
-Ainda não há uma versão pronta para baixar. Por enquanto, [compile](#compilar).
+| Sistema | Arquivo |
+| --- | --- |
+| **Windows 10 e 11** (64 bits) | [**Baixar**](https://gitlab.com/openworld-lab-group/Open-RustDock/-/releases/permalink/latest/downloads/open-rustdock-windows-x64.exe) |
+| **Linux** (64 bits) | [**Baixar**](https://gitlab.com/openworld-lab-group/Open-RustDock/-/releases/permalink/latest/downloads/open-rustdock-linux-x64.tar.gz) |
 
-- **Windows 10 e 11:** abra o aplicativo. Se faltar o WSL 2, ele oferece a instalação. Na primeira vez ele cria o `open-rustdock`, um Linux só do motor, e não altera os seus outros Linux. Os contêineres continuam rodando quando o aplicativo é fechado.
-- **Linux:** deixe `rustdock` e `rustdock-desktop` na mesma pasta e abra o `rustdock-desktop`. Se o motor estiver em outro lugar, informe o caminho em **Ajustes**. Redes e portas publicadas precisam de root.
+- **Windows:** baixe e abra. Se faltar o WSL 2, o aplicativo oferece a instalação. Na primeira vez ele cria o `open-rustdock`, um Linux só do motor, e não altera os seus outros Linux. Os contêineres continuam rodando quando o aplicativo é fechado. O arquivo ainda não tem assinatura digital: se o Windows avisar, clique em **Mais informações** e **Executar assim mesmo**.
+- **Linux:** extraia e abra o `rustdock-desktop`. O `rustdock`, na mesma pasta, é o motor e o comando do terminal. Redes e portas publicadas precisam de root. Se o motor estiver em outro lugar, informe o caminho em **Ajustes**.
+
+Para conferir o arquivo baixado, compare com o [SHA256SUMS.txt](https://gitlab.com/openworld-lab-group/Open-RustDock/-/releases/permalink/latest/downloads/SHA256SUMS.txt).
+
+O aplicativo ainda não se atualiza sozinho: para trocar de versão, baixe de novo. No terminal, `rustdock update` baixa a versão nova do motor e confere o SHA-256.
 
 No Windows, os dados ficam em `%USERPROFILE%\.rustdock\motor`. Para apagar tudo, inclusive contêineres, imagens e volumes, use `wsl --unregister open-rustdock`. Quem prefere cuidar do motor em outro Linux do WSL pode apontar para ele em **Ajustes**.
 

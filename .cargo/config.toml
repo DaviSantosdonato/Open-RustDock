@@ -1,0 +1,4 @@
+# O programa do Windows leva a biblioteca do C dentro dele: abre em qualquer
+# PC, sem precisar instalar o Visual C++.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
