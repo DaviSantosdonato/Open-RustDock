@@ -1,0 +1,181 @@
+//! O lado do computador na rede: a bridge, o cabo de cada contêiner, a saída
+//! para a internet e as portas publicadas.
+
+use std::collections::HashMap;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::path::Path;
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use super::sys::Doing;
+use crate::container::PortSpec;
+use crate::netlink::{index_of, Links};
+use crate::network::Network;
+use crate::nft;
+use crate::runtime::BridgeNet;
+
+const INNER: &str = "eth0";
+
+fn unless_exists(done: io::Result<()>) -> io::Result<()> {
+    match done {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        other => other,
+    }
+}
+
+/// O cabo de um contêiner. Sai do computador junto com ele.
+pub struct Cable(String);
+
+impl Cable {
+    pub fn plug(net: &Network, id: &str, pid: i32, warnings: &mut Vec<String>) -> io::Result<Cable> {
+        let links = Links::open()?;
+        let bridge = ensure_bridge(&links, net, warnings)?;
+        let name = crate::network::cable_name(&net.name, id);
+        // Sobra de um desligamento forçado.
+        let _ = links.delete(&name);
+        links.create_cable(&name, bridge, INNER, pid).doing("ligar o contêiner na rede")?;
+        Ok(Cable(name))
+    }
+}
+
+impl Drop for Cable {
+    fn drop(&mut self) {
+        // Quando a rede do contêiner acaba, o kernel já leva o cabo junto.
+        let _ = Links::open().and_then(|l| l.delete(&self.0));
+    }
+}
+
+fn ensure_bridge(links: &Links, net: &Network, warnings: &mut Vec<String>) -> io::Result<u32> {
+    let missing = || io::Error::new(io::ErrorKind::InvalidData, format!("a rede {} está sem endereço", net.name));
+    let range = net.range().ok_or_else(missing)?;
+    let name = net.bridge_name();
+    unless_exists(links.create_bridge(&name)).doing(format_args!("criar a rede {}", net.name))?;
+    let index = index_of(&name)?;
+    unless_exists(links.add_address(index, range.gateway(), range.prefix)).doing(format_args!("dar endereço à rede {}", net.name))?;
+    links.set_up(index)?;
+
+    let _ = std::fs::write("/proc/sys/net/ipv4/ip_forward", "1");
+    if let Err(e) = nft::ensure_masquerade(&name, range.base, range.prefix) {
+        warnings.push(format!("os contêineres da rede {} ficam sem internet: o kernel recusou a regra de saída ({e})", net.name));
+    }
+    allow_forward(&name);
+    Ok(index)
+}
+
+/// Quando há `iptables` no computador, a cadeia FORWARD pode bloquear por
+/// padrão (o Docker faz isso): libera o tráfego da nossa bridge.
+fn allow_forward(bridge: &str) {
+    let Some(iptables) = ["/usr/sbin/iptables", "/sbin/iptables"].into_iter().find(|p| Path::new(p).exists()) else { return };
+    let run = |args: &[&str]| Command::new(iptables).args(args).output().is_ok_and(|o| o.status.success());
+    let out: &[&str] = &["-i", bridge, "-j", "ACCEPT"];
+    let back: &[&str] = &["-o", bridge, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"];
+    for rule in [out, back] {
+        if !run(&[&["-C", "FORWARD"], rule].concat()) {
+            run(&[&["-I", "FORWARD", "1"], rule].concat());
+        }
+    }
+}
+
+pub fn remove_bridge(name: &str) {
+    let _ = Links::open().and_then(|l| l.delete(name));
+    let _ = nft::remove_table(name);
+}
+
+/// Liga a rede por dentro do contêiner.
+pub fn configure_inside(net: Option<&BridgeNet>) -> io::Result<()> {
+    let links = Links::open()?;
+    links.set_up(index_of("lo")?)?;
+    if let Some(net) = net {
+        let eth = index_of(INNER)?;
+        links.add_address(eth, net.ip, net.prefix)?;
+        links.set_up(eth)?;
+        links.add_default_route(eth, net.gateway)?;
+    }
+    Ok(())
+}
+
+/// Abre as portas publicadas e repassa para o contêiner até o processo acabar.
+/// Abertas uma vez só: um reinício não perde a porta para outro programa.
+pub fn publish(ports: &[PortSpec], container: Ipv4Addr) -> io::Result<()> {
+    enum Open {
+        Tcp(TcpListener),
+        Udp(UdpSocket),
+    }
+    let mut open = Vec::new();
+    for p in ports {
+        let host: IpAddr = p.host_ip.parse().map_err(|_| super::sys::invalid(format!("endereço inválido: {}", p.host_ip)))?;
+        let from = SocketAddr::new(host, p.host_port);
+        let bound = if p.protocol == "udp" { UdpSocket::bind(from).map(Open::Udp) } else { TcpListener::bind(from).map(Open::Tcp) };
+        let bound = bound.map_err(|e| match e.kind() {
+            io::ErrorKind::AddrInUse => io::Error::new(e.kind(), format!("a porta {} já está em uso no computador", p.host_port)),
+            _ => io::Error::new(e.kind(), format!("abrir a porta {}: {e}", p.host_port)),
+        })?;
+        open.push((bound, SocketAddr::from((container, p.container_port))));
+    }
+    for (socket, to) in open {
+        std::thread::spawn(move || match socket {
+            Open::Tcp(listener) => relay_tcp(&listener, to),
+            Open::Udp(socket) => relay_udp(Arc::new(socket), to),
+        });
+    }
+    Ok(())
+}
+
+fn relay_tcp(listener: &TcpListener, to: SocketAddr) {
+    for client in listener.incoming() {
+        match client {
+            Ok(client) => {
+                std::thread::spawn(move || join(client, to));
+            }
+            // Sem arquivos livres, por exemplo: tenta de novo sem girar à toa.
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
+fn join(client: TcpStream, to: SocketAddr) -> io::Result<()> {
+    let server = TcpStream::connect_timeout(&to, Duration::from_secs(5))?;
+    client.set_nodelay(true)?;
+    server.set_nodelay(true)?;
+    let copy = |mut from: TcpStream, mut to: TcpStream| {
+        let _ = io::copy(&mut from, &mut to);
+        let _ = to.shutdown(std::net::Shutdown::Write);
+    };
+    let (back_from, back_to) = (server.try_clone()?, client.try_clone()?);
+    let back = std::thread::spawn(move || copy(back_from, back_to));
+    copy(client, server);
+    let _ = back.join();
+    Ok(())
+}
+
+/// UDP não tem conexão: cada cliente ganha um canal próprio, que fecha depois
+/// de um tempo sem uso.
+fn relay_udp(socket: Arc<UdpSocket>, to: SocketAddr) {
+    const IDLE: Duration = Duration::from_secs(90);
+    let clients: Arc<Mutex<HashMap<SocketAddr, Arc<UdpSocket>>>> = Arc::default();
+    let mut buf = vec![0u8; 65536];
+    loop {
+        let Ok((n, client)) = socket.recv_from(&mut buf) else { continue };
+        let known = clients.lock().unwrap().get(&client).cloned();
+        let channel = known.or_else(|| {
+            let channel = Arc::new(UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?);
+            channel.connect(to).ok()?;
+            channel.set_read_timeout(Some(IDLE)).ok()?;
+            clients.lock().unwrap().insert(client, channel.clone());
+            let (socket, clients, answers) = (socket.clone(), clients.clone(), channel.clone());
+            std::thread::spawn(move || {
+                let mut buf = vec![0u8; 65536];
+                while let Ok(n) = answers.recv(&mut buf) {
+                    let _ = socket.send_to(&buf[..n], client);
+                }
+                clients.lock().unwrap().remove(&client);
+            });
+            Some(channel)
+        });
+        if let Some(channel) = channel {
+            let _ = channel.send(&buf[..n]);
+        }
+    }
+}

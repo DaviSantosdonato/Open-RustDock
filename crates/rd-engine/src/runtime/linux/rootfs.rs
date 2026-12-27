@@ -1,0 +1,276 @@
+//! Os arquivos que o contêiner enxerga: imagem, volumes e o mínimo de `/dev`,
+//! `/proc` e `/sys` que um programa espera encontrar.
+
+use std::ffi::{CStr, OsString};
+use std::fs::{self, File};
+use std::io;
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
+
+use super::sys::{check, cpath, cstring, fork, invalid, unshare, wait, Doing};
+use crate::runtime::{BindMount, Rootfs};
+
+const NO_TRICKS: libc::c_ulong = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
+
+fn mount(source: &Path, target: &Path, kind: Option<&CStr>, flags: libc::c_ulong, options: &str) -> io::Result<()> {
+    let (from, to, opts) = (cpath(source)?, cpath(target)?, cstring(options)?);
+    let kind = kind.map_or(std::ptr::null(), CStr::as_ptr);
+    check(unsafe { libc::mount(from.as_ptr(), to.as_ptr(), kind, flags, opts.as_ptr().cast()) })
+        .map(drop)
+        .doing(format_args!("montar {} em {}", source.display(), target.display()))
+}
+
+fn mount_new(kind: &CStr, target: &Path, flags: libc::c_ulong, options: &str) -> io::Result<()> {
+    mount(Path::new(kind.to_str().unwrap_or("none")), target, Some(kind), flags, options)
+}
+
+/// O que for montado aqui dentro não aparece no computador.
+pub fn detach_from_host() -> io::Result<()> {
+    mount(Path::new("none"), Path::new("/"), None, libc::MS_REC | libc::MS_PRIVATE, "")
+}
+
+fn bind(source: &Path, target: &Path, read_only: bool) -> io::Result<()> {
+    mount(source, target, None, libc::MS_BIND | libc::MS_REC, "")?;
+    if read_only {
+        make_read_only(target)?;
+    }
+    Ok(())
+}
+
+/// Somente leitura também no que estiver montado mais para dentro.
+fn make_read_only(target: &Path) -> io::Result<()> {
+    let path = cpath(target)?;
+    let mut attr: libc::mount_attr = unsafe { std::mem::zeroed() };
+    attr.attr_set = libc::MOUNT_ATTR_RDONLY;
+    let size = std::mem::size_of::<libc::mount_attr>();
+    let done = unsafe { libc::syscall(libc::SYS_mount_setattr, libc::AT_FDCWD, path.as_ptr(), libc::AT_RECURSIVE, &attr, size) };
+    if done == 0 {
+        return Ok(());
+    }
+    // Kernel anterior ao 5.12.
+    mount(Path::new("none"), target, None, libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY, "")
+}
+
+fn overlay_options(lower: &Path, upper: &Path, work: &Path) -> String {
+    let safe = |p: &Path| p.display().to_string().replace('\\', "\\\\").replace(':', "\\:").replace(',', "\\,");
+    format!("lowerdir={},upperdir={},workdir={}", safe(lower), safe(upper), safe(work))
+}
+
+/// Este disco aceita overlay? Só tentando dá para saber: um overlay sobre
+/// outro, por exemplo, é recusado.
+pub fn overlay_works(dir: &Path) -> bool {
+    if !super::is_root() {
+        return false;
+    }
+    let base = dir.join(format!("overlay-{}", rd_core::store::random_hex(4)));
+    let part = |name: &str| base.join(name);
+    let made = ["lower", "upper", "work", "merged"].iter().all(|n| fs::create_dir_all(part(n)).is_ok());
+    let works = made
+        && match fork() {
+            Ok(Some(pid)) => wait(pid) == 0,
+            Ok(None) => {
+                let options = overlay_options(&part("lower"), &part("upper"), &part("work"));
+                let tried = unshare(libc::CLONE_NEWNS)
+                    .and_then(|()| detach_from_host())
+                    .and_then(|()| mount_new(c"overlay", &part("merged"), 0, &options));
+                unsafe { libc::_exit(i32::from(tried.is_err())) }
+            }
+            Err(_) => false,
+        };
+    let _ = fs::remove_dir_all(&base);
+    works
+}
+
+/// Pasta `rel` vista de dentro do contêiner, criada se faltar. Segue os links
+/// como o contêiner seguiria: `/` e `..` param na raiz dele. Sem isso, uma
+/// imagem com `/etc` apontando para fora faria o motor escrever no host.
+fn dir_inside(root: &Path, rel: &Path) -> io::Result<PathBuf> {
+    fn parts(path: &Path) -> Vec<OsString> {
+        path.components().rev().filter(|c| *c != Component::CurDir).map(|c| c.as_os_str().to_owned()).collect()
+    }
+    let mut pending = parts(rel);
+    let mut here = root.to_path_buf();
+    let mut links = 0;
+    while let Some(part) = pending.pop() {
+        if part == "/" {
+            here = root.to_path_buf();
+        } else if part == ".." {
+            if here != root {
+                here.pop();
+            }
+        } else {
+            let next = here.join(&part);
+            match fs::symlink_metadata(&next) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    links += 1;
+                    if links > 40 {
+                        return Err(invalid(format!("links demais em {}", rel.display())));
+                    }
+                    pending.extend(parts(&fs::read_link(&next)?));
+                }
+                Ok(_) => here = next,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    fs::create_dir(&next).doing(format_args!("criar {}", next.display()))?;
+                    here = next;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(here)
+}
+
+/// Arquivo vazio para receber uma montagem por cima.
+fn file_inside(root: &Path, rel: &Path) -> io::Result<PathBuf> {
+    let name = rel.file_name().ok_or_else(|| invalid(format!("destino inválido: {}", rel.display())))?;
+    let path = dir_inside(root, rel.parent().unwrap_or(Path::new("/")))?.join(name);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_dir() => Err(invalid(format!("{} é uma pasta no contêiner", rel.display()))),
+        Ok(meta) if !meta.file_type().is_symlink() => Ok(path),
+        Ok(_) => {
+            fs::remove_file(&path)?;
+            File::create(&path).map(|_| path)
+        }
+        Err(_) => File::create(&path).map(|_| path),
+    }
+}
+
+/// Monta tudo e troca a raiz deste processo pela do contêiner. Precisa rodar
+/// já como processo 1, senão `/proc` mostraria os processos do computador.
+pub fn enter(rootfs: &Rootfs, mounts: &[BindMount]) -> io::Result<()> {
+    let root = match rootfs {
+        Rootfs::Folder(dir) => {
+            bind(dir, dir, false)?;
+            dir
+        }
+        Rootfs::Overlay { lower, upper, work, merged } => {
+            mount_new(c"overlay", merged, 0, &overlay_options(lower, upper, work)).doing("juntar as camadas da imagem")?;
+            merged
+        }
+    };
+    mount_new(c"proc", &dir_inside(root, Path::new("proc"))?, NO_TRICKS, "")?;
+    mount_dev(root)?;
+    mount_sys(root)?;
+    for m in mounts {
+        let rel = Path::new(&m.target);
+        let target = if m.source.is_dir() { dir_inside(root, rel) } else { file_inside(root, rel) };
+        bind(&m.source, &target.doing(format_args!("preparar {}", m.target))?, m.read_only)?;
+    }
+    change_root(root)?;
+    protect_proc()
+}
+
+fn mount_dev(root: &Path) -> io::Result<()> {
+    let dev = dir_inside(root, Path::new("dev"))?;
+    mount_new(c"tmpfs", &dev, libc::MS_NOSUID, "mode=755,size=64k")?;
+    for name in ["null", "zero", "full", "random", "urandom", "tty"] {
+        let target = dev.join(name);
+        File::create(&target)?;
+        bind(&Path::new("/dev").join(name), &target, false)?;
+    }
+    for (link, to) in [("fd", "/proc/self/fd"), ("stdin", "/proc/self/fd/0"), ("stdout", "/proc/self/fd/1"), ("stderr", "/proc/self/fd/2"), ("ptmx", "pts/ptmx")] {
+        symlink(to, dev.join(link))?;
+    }
+    for name in ["pts", "shm", "mqueue"] {
+        fs::create_dir(dev.join(name))?;
+    }
+    // Terminais próprios: os do computador não aparecem aqui dentro.
+    mount_new(c"devpts", &dev.join("pts"), libc::MS_NOSUID | libc::MS_NOEXEC, "newinstance,ptmxmode=0666,mode=0620")?;
+    mount_new(c"tmpfs", &dev.join("shm"), NO_TRICKS, "mode=1777,size=64m")?;
+    let _ = mount_new(c"mqueue", &dev.join("mqueue"), NO_TRICKS, "");
+    // Com `-t`, o terminal do contêiner também atende por /dev/console.
+    if let Some(tty) = fs::read_link("/proc/self/fd/0").ok().filter(|p| p.starts_with("/dev/pts")) {
+        let console = dev.join("console");
+        File::create(&console)?;
+        bind(&tty, &console, false)?;
+    }
+    Ok(())
+}
+
+/// `/sys` só para leitura, com os limites deste contêiner. Sem root o kernel
+/// pode recusar, e quase nenhum programa precisa dele.
+fn mount_sys(root: &Path) -> io::Result<()> {
+    let sys = dir_inside(root, Path::new("sys"))?;
+    let read_only = NO_TRICKS | libc::MS_RDONLY;
+    if mount_new(c"sysfs", &sys, read_only, "").is_ok() {
+        let _ = mount_new(c"cgroup2", &sys.join("fs/cgroup"), read_only, "");
+        hide(&sys.join("firmware"));
+    }
+    Ok(())
+}
+
+/// Esconde uma pasta com outra vazia, ou um arquivo com o `/dev/null`.
+fn hide(path: &Path) {
+    if path.is_dir() {
+        let _ = mount_new(c"tmpfs", path, NO_TRICKS | libc::MS_RDONLY, "");
+    } else if path.exists() {
+        let _ = bind(Path::new("/dev/null"), path, false);
+    }
+}
+
+/// Partes do `/proc` que valem para o computador inteiro: os ajustes do kernel
+/// ficam somente leitura (senão nada roda) e a memória do host some.
+fn protect_proc() -> io::Result<()> {
+    for name in ["sys", "sysrq-trigger", "irq", "bus", "fs"] {
+        let path = Path::new("/proc").join(name);
+        if path.exists() {
+            bind(&path, &path, true)?;
+        }
+    }
+    for name in ["kcore", "keys", "timer_list", "sched_debug", "latency_stats", "acpi", "scsi"] {
+        hide(&Path::new("/proc").join(name));
+    }
+    Ok(())
+}
+
+fn change_root(root: &Path) -> io::Result<()> {
+    std::env::set_current_dir(root)?;
+    // Com a mesma pasta nas duas pontas, a raiz antiga fica por baixo da nova
+    // e sai em seguida, sem precisar de uma pasta extra na imagem.
+    check(unsafe { libc::syscall(libc::SYS_pivot_root, c".".as_ptr(), c".".as_ptr()) } as libc::c_int).doing("trocar a raiz")?;
+    check(unsafe { libc::umount2(c".".as_ptr(), libc::MNT_DETACH) }).doing("soltar a raiz do computador")?;
+    std::env::set_current_dir("/")
+}
+
+/// Pasta de trabalho, criada se faltar, como o Docker faz.
+pub fn work_in(dir: &str) -> io::Result<()> {
+    let dir = Path::new(if dir.is_empty() { "/" } else { dir });
+    if !dir.exists() {
+        fs::create_dir_all(dir).doing(format_args!("criar a pasta {}", dir.display()))?;
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o755));
+    }
+    std::env::set_current_dir(dir).doing(format_args!("entrar em {}", dir.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_never_leave_the_container() {
+        let base = std::env::temp_dir().join(format!("rd-paths-{}", std::process::id()));
+        let (root, host) = (base.join("root"), base.join("host"));
+        fs::create_dir_all(root.join("usr/lib")).unwrap();
+        fs::create_dir_all(&host).unwrap();
+        let link = |to: &Path, at: &str| symlink(to, root.join(at)).unwrap();
+        link(&host, "etc");
+        link(Path::new("../../../../.."), "sobe");
+        link(Path::new("usr/lib"), "lib");
+        link(Path::new("/volta"), "volta");
+        link(&host.join("fora"), "arquivo");
+
+        file_inside(&root, Path::new("/etc/resolv.conf")).unwrap();
+        file_inside(&root, Path::new("/arquivo")).unwrap();
+        assert_eq!(fs::read_dir(&host).unwrap().count(), 0, "nada pode aparecer no host");
+        assert_eq!(dir_inside(&root, Path::new("/sobe/../a")).unwrap(), root.join("a"));
+        assert_eq!(dir_inside(&root, Path::new("/lib/x")).unwrap(), root.join("usr/lib/x"));
+        assert!(dir_inside(&root, Path::new("/volta")).is_err());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn overlay_paths_with_separators() {
+        let o = overlay_options(Path::new("/a:b"), Path::new("/c,d"), Path::new("/e"));
+        assert_eq!(o, "lowerdir=/a\\:b,upperdir=/c\\,d,workdir=/e");
+    }
+}

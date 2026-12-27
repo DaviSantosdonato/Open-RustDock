@@ -4,13 +4,10 @@
 //! Cada bridge tem a própria tabela, trocada inteira em um lote atômico.
 
 use std::io;
-use std::mem;
 use std::net::Ipv4Addr;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
-use crate::netlink::Msg;
+use crate::netlink::{Msg, Socket};
 
-const NETLINK_NETFILTER: i32 = 12;
 const SUBSYS_NFTABLES: u16 = 10;
 const BATCH_BEGIN: u16 = 0x10;
 const BATCH_END: u16 = 0x11;
@@ -70,15 +67,7 @@ fn compare(m: &mut Msg, op: u32, bytes: &[u8]) {
     });
 }
 
-fn table_message(ty: u16, seq: u32, table: &str) -> Vec<u8> {
-    table_message_with(ty, if ty == NEWTABLE { F_CREATE } else { 0 }, seq, table)
-}
-
-fn table_message_ack(ty: u16, seq: u32, table: &str) -> Vec<u8> {
-    table_message_with(ty, F_ACK, seq, table)
-}
-
-fn table_message_with(ty: u16, flags: u16, seq: u32, table: &str) -> Vec<u8> {
+fn table_message(ty: u16, flags: u16, seq: u32, table: &str) -> Vec<u8> {
     let mut m = message(ty, flags, seq, FAMILY_IPV4, 0);
     m.attr_str(1, table);
     m.finish()
@@ -131,72 +120,21 @@ fn masquerade_message(seq: u32, table: &str, bridge: &str, base: Ipv4Addr, prefi
     m.finish()
 }
 
-/// Envia o lote e espera a resposta da última mensagem (a única com ACK).
-/// Um erro em qualquer mensagem chega antes e desfaz o lote inteiro.
+/// Um lote vale inteiro ou não vale nada.
 fn send_batch(messages: Vec<Vec<u8>>, last_seq: u32) -> io::Result<()> {
-    let raw = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC, NETLINK_NETFILTER) };
-    if raw < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-    let timeout = libc::timeval { tv_sec: 5, tv_usec: 0 };
-    unsafe {
-        libc::setsockopt(
-            fd.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_RCVTIMEO,
-            &timeout as *const libc::timeval as *const libc::c_void,
-            mem::size_of::<libc::timeval>() as u32,
-        );
-    }
     let mut batch = message(BATCH_BEGIN, 0, 0, 0, SUBSYS_NFTABLES).finish();
-    for m in messages {
-        batch.extend(m);
-    }
+    batch.extend(messages.into_iter().flatten());
     batch.extend(message(BATCH_END, 0, last_seq + 1, 0, SUBSYS_NFTABLES).finish());
-    if unsafe { libc::send(fd.as_raw_fd(), batch.as_ptr() as *const libc::c_void, batch.len(), 0) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-
-    let mut buf = [0u8; 8192];
-    loop {
-        let n = unsafe { libc::recv(fd.as_raw_fd(), buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0) };
-        if n < 0 {
-            let e = io::Error::last_os_error();
-            if e.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(e);
-        }
-        let mut rest = &buf[..n as usize];
-        while let Some((seq, errno, len)) = parse_ack(rest) {
-            if errno != 0 {
-                return Err(io::Error::from_raw_os_error(-errno));
-            }
-            if seq == last_seq {
-                return Ok(());
-            }
-            rest = rest.get(len..).unwrap_or(&[]);
-        }
-    }
-}
-
-/// Lê um `NLMSG_ERROR`: sequência, errno negativo (0 = ACK) e tamanho alinhado.
-fn parse_ack(b: &[u8]) -> Option<(u32, i32, usize)> {
-    let word = |at: usize| b.get(at..at + 4).map(|w| [w[0], w[1], w[2], w[3]]);
-    let len = u32::from_ne_bytes(word(0)?) as usize;
-    let seq = u32::from_ne_bytes(word(8)?);
-    let errno = i32::from_ne_bytes(word(16)?);
-    (len >= 20).then_some((seq, errno, (len + 3) & !3))
+    Socket::open(libc::NETLINK_NETFILTER)?.send(&batch, last_seq)
 }
 
 /// Garante a saída para a internet dos contêineres de uma bridge.
 pub fn ensure_masquerade(bridge: &str, base: Ipv4Addr, prefix: u8) -> io::Result<()> {
     // Criar antes de apagar deixa o lote válido mesmo sem a tabela existir.
     let messages = vec![
-        table_message(NEWTABLE, 1, bridge),
-        table_message(DELTABLE, 2, bridge),
-        table_message(NEWTABLE, 3, bridge),
+        table_message(NEWTABLE, F_CREATE, 1, bridge),
+        table_message(DELTABLE, 0, 2, bridge),
+        table_message(NEWTABLE, F_CREATE, 3, bridge),
         chain_message(4, bridge),
         masquerade_message(5, bridge, bridge, base, prefix),
     ];
@@ -205,7 +143,7 @@ pub fn ensure_masquerade(bridge: &str, base: Ipv4Addr, prefix: u8) -> io::Result
 
 /// Apaga a tabela de uma bridge que deixou de existir.
 pub fn remove_table(bridge: &str) -> io::Result<()> {
-    let messages = vec![table_message(NEWTABLE, 1, bridge), table_message_ack(DELTABLE, 2, bridge)];
+    let messages = vec![table_message(NEWTABLE, F_CREATE, 1, bridge), table_message(DELTABLE, F_ACK, 2, bridge)];
     send_batch(messages, 2)
 }
 
@@ -221,15 +159,5 @@ mod tests {
         assert_eq!(m.len() % 4, 0);
         assert!(has(&[172, 30, 0, 0]) && has(&[255, 255, 0, 0]));
         assert!(has(b"masq\0") && has(b"rdbr0\0\0\0\0\0\0\0\0\0\0\0"));
-    }
-
-    #[test]
-    fn ack_parsing_rejects_short_input() {
-        let mut b = Vec::new();
-        for w in [36u32, 2, 5, 0, (-17i32) as u32] {
-            b.extend(w.to_ne_bytes());
-        }
-        assert_eq!(parse_ack(&b), Some((5, -17, 36)));
-        assert_eq!(parse_ack(&b[..12]), None);
     }
 }

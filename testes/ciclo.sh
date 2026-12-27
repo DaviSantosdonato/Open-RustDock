@@ -1,0 +1,1 @@
+cd /mnt/c/Users/User/OpenWorld/Open-RustDock && tar c --exclude=target --exclude=.git . | tar x -C /var/tmp/ow-dock/src && cd /var/tmp/ow-dock/src && nice -n 19 taskset -c 0-3 cargo build --locked -j 3 -p rd-cli 2>&1 | grep -E '^error|-->.*error|Finished' ; rm -rf /var/tmp/ow-dock/casa/containers /var/tmp/ow-dock/casa/volumes
