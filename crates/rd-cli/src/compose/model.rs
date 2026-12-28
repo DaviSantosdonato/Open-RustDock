@@ -755,9 +755,6 @@ impl Reader<'_> {
             args.extend(value.map(|v| (name.clone(), v)));
         }
         let platforms = at.one("platforms", At::texts)?.unwrap_or_default();
-        if platforms.len() > 1 {
-            bail!("{}.platforms: por enquanto só uma por vez", at.path);
-        }
         Ok(BuildOptions {
             dockerfile: file.map(|f| if address.is_some() { f.into() } else { local(&f, &context) }),
             dockerfile_text: text,
@@ -772,7 +769,7 @@ impl Reader<'_> {
             labels: at.labels("labels")?,
             no_cache: at.one("no_cache", At::yes)?.unwrap_or(false),
             pull: at.one("pull", At::yes)?.unwrap_or(false),
-            platform: platforms.into_iter().next(),
+            platform: Some(platforms.join(",")).filter(|p| !p.is_empty()),
             tags: at.one("tags", At::texts)?.unwrap_or_default(),
             ..Default::default()
         })

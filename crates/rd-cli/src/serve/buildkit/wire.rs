@@ -140,6 +140,8 @@ pub struct Platform {
     pub architecture: String,
     #[prost(string, tag = "2")]
     pub os: String,
+    #[prost(string, tag = "3")]
+    pub variant: String,
 }
 
 #[derive(Clone, PartialEq, Message)]

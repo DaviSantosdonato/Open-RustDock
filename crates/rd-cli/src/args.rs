@@ -594,7 +594,7 @@ pub struct BuildArgs {
     /// Sempre consulta o registro para as imagens base
     #[arg(long)]
     pub pull: bool,
-    /// Plataforma da imagem (padrão: a deste computador)
+    /// Uma ou várias plataformas, como linux/amd64,linux/arm64 (padrão: a deste computador)
     #[arg(long, value_name = "PLATAFORMA")]
     pub platform: Option<String>,
     /// Rótulo aplicado à imagem final (CHAVE=VALOR); pode repetir

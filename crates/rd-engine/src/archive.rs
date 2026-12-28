@@ -104,6 +104,11 @@ impl Engine {
                 names.insert(reference.display());
             }
         }
+        self.write_images(images.into_values(), out)
+    }
+
+    /// Escreve estas imagens, cada uma com os nomes que vai ter no arquivo.
+    pub fn write_images(&self, images: impl IntoIterator<Item = (Digest, BTreeSet<String>)>, out: impl Write) -> Result<()> {
         let mut tar = Builder::new(out);
         let bad = |e: io::Error| Error::other(format!("gravar o arquivo de imagens: {e}"));
         let mut put = |name: &str, bytes: &[u8]| {
@@ -113,13 +118,21 @@ impl Engine {
         };
         let (mut index, mut docker, mut blobs) = (Vec::new(), Vec::new(), BTreeMap::new());
         let path_of = |d: &Digest| format!("blobs/sha256/{}", d.hex());
-        for (digest, names) in images.values() {
+        for (digest, names) in images {
+            let (digest, names) = (&self.store.whole(&digest)?, &names);
             let manifest = self.store.load_manifest(digest)?;
             let size = self.store.read_blob(digest)?.len() as u64;
-            for part in manifest.layers.iter().chain([&manifest.config]).map(|d| &d.digest).chain([digest]) {
-                blobs.insert(path_of(part), self.store.blob_path(part));
+            blobs.insert(path_of(digest), self.store.blob_path(digest));
+            let list = self.store.load_index(digest)?;
+            let children = list.as_ref().map(|i| i.manifests.iter().map(|d| d.digest.clone()).collect());
+            for one in children.unwrap_or_else(|| vec![digest.clone()]) {
+                let version = self.store.load_manifest(&one)?;
+                for part in version.layers.iter().chain([&version.config]).map(|d| &d.digest).chain([&one]) {
+                    blobs.insert(path_of(part), self.store.blob_path(part));
+                }
             }
-            let mut entry = descriptor(manifest.media_type_or_default(), digest.clone(), size);
+            let kind = list.map_or_else(|| manifest.media_type_or_default().to_string(), |i| i.media_type.unwrap_or_else(|| MEDIA_TYPE_OCI_INDEX.into()));
+            let mut entry = descriptor(&kind, digest.clone(), size);
             if names.is_empty() {
                 index.push(entry.clone());
             }
@@ -188,7 +201,8 @@ impl Engine {
                 let names = entry.repo_tags.iter().flatten().map(|t| Reference::parse(t)).collect::<Result<Vec<_>>>()?;
                 let config = Digest::sha256_bytes(&read(&entry.config)?);
                 // A mesma imagem do outro índice: só faltam os nomes.
-                let known = found.iter_mut().find(|(d, _)| self.store.load_manifest(d).is_ok_and(|m| m.config.digest == config));
+                let has = |d: &Digest| self.store.load_manifest(d).is_ok_and(|m| m.config.digest == config);
+                let known = found.iter_mut().find(|(d, _)| self.store.versions(d).is_ok_and(|all| all.iter().any(|(_, one)| has(one))));
                 match known {
                     Some((_, list)) => list.extend(names),
                     None => found.push((self.load_docker(&entry, &read, &inside)?, names)),
@@ -230,6 +244,17 @@ impl Engine {
         }
         match parse_manifest_or_index(&bytes, Some(&entry.media_type))? {
             ManifestOrIndex::Index(index) if depth < 3 => {
+                // Com todas as versões no arquivo, a imagem entra inteira.
+                let here = |d: &Descriptor| inside(&path(&d.digest)).is_ok_and(|p| p.is_file()) || self.store.has_blob(&d.digest);
+                let real = index.manifests.iter().filter(|d| d.platform.as_ref().is_some_and(|p| p.os != "unknown")).count();
+                if real > 1 && index.manifests.iter().all(here) {
+                    for entry in &index.manifests {
+                        if self.load_oci(entry, read, inside, 3)?.is_none() {
+                            return Ok(None);
+                        }
+                    }
+                    return Ok(Some(self.store.put_blob_bytes(&bytes)?));
+                }
                 let host = Platform::host();
                 let fits = |d: &&Descriptor| d.platform.as_ref().is_none_or(|p| host.matches(&p.os, &p.architecture, p.variant.as_deref()));
                 for entry in index.manifests.iter().filter(fits).filter(|d| inside(&path(&d.digest)).is_ok_and(|p| p.is_file())) {

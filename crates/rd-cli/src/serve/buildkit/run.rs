@@ -1,7 +1,7 @@
 //! Um pedido do BuildKit feito pelo nosso construtor, com o andamento contado
 //! do jeito que o cliente do Docker desenha.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -252,6 +252,8 @@ const UPLOAD: &str = "http://buildkit-session/";
 #[derive(Default)]
 struct Goal {
     outputs: Vec<Output>,
+    /// Imagens em arquivo: a posição no pedido e os nomes delas.
+    files: Vec<(usize, Vec<String>)>,
     image: bool,
     names: Vec<String>,
     push: bool,
@@ -261,15 +263,19 @@ fn goal(build: &Build) -> Result<Goal> {
     let r = &build.request;
     let old = Exporter { kind: r.old_exporter.clone(), attrs: r.old_exporter_attrs.clone() };
     let mut goal = Goal::default();
+    let names = |e: &Exporter| e.attrs.get("name").into_iter().flat_map(|n| n.split(',')).filter(|n| !n.is_empty()).map(String::from).collect::<Vec<_>>();
     for (id, exporter) in r.exporters.iter().chain(Some(&old).filter(|_| r.exporters.is_empty())).enumerate() {
         match exporter.kind.as_str() {
             "" => {}
             "local" => goal.outputs.push(Output::Folder(id)),
             "tar" => goal.outputs.push(Output::Tar(id)),
+            "oci" | "docker" if exporter.attrs.get("tar").is_some_and(|v| v == "false") => {
+                return Err(Error::other(format!("type={} só entrega um arquivo .tar; tire o tar=false", exporter.kind)));
+            }
+            "oci" | "docker" => goal.files.push((id, names(exporter))),
             "moby" | "image" => {
                 goal.image = true;
-                let names = exporter.attrs.get("name").into_iter().flat_map(|n| n.split(','));
-                goal.names.extend(names.filter(|n| !n.is_empty()).map(String::from));
+                goal.names.extend(names(exporter));
                 goal.push |= exporter.attrs.get("push").is_some_and(|v| v == "true");
             }
             other => return Err(Error::other(format!("a saída type={other} ainda não funciona; use a imagem com `docker save`"))),
@@ -284,9 +290,6 @@ fn options(attrs: &HashMap<String, String>) -> Result<(BuildOptions, Vec<String>
     let list = |name: &str| get(name).map(|v| v.split(',').map(String::from).collect::<Vec<_>>()).unwrap_or_default();
     if let Some(what) = get("requestid") {
         return Err(Error::other(format!("esta consulta ainda não funciona: {what}")));
-    }
-    if list("platform").len() > 1 {
-        return Err(Error::other("uma plataforma por vez: faça um build para cada uma"));
     }
     let with = |prefix: &str| attrs.iter().filter_map(|(k, v)| Some((k.strip_prefix(prefix)?.to_string(), v.clone()))).collect();
     let mut options = BuildOptions {
@@ -347,7 +350,10 @@ pub fn run(engine: &Engine, session: Arc<Session>, build: &Arc<Build>, attrs: &H
         None => options.dockerfile = Some(remote.definition(file)?),
     }
     options.client = Some(remote.clone());
-    options.only_files = !goal.image;
+    options.only_files = !goal.image && goal.files.is_empty();
+    options.nameless = !goal.image;
+    // Até tudo ser entregue a limpeza não leva a imagem embora.
+    let _in_use = engine.store.in_use()?;
     options.tags = goal.names.clone();
 
     let mut now: Option<Step> = None;
@@ -397,9 +403,20 @@ pub fn run(engine: &Engine, session: Arc<Session>, build: &Arc<Build>, attrs: &H
             step.log(build, format!("imagem {name}\n").into_bytes());
         }
         step.end(build, false, None);
-        exported.insert("containerimage.config.digest".to_string(), format!("sha256:{}", report.image_id));
-        exported.insert("containerimage.digest".to_string(), format!("sha256:{}", report.image_id));
+        if report.platforms.is_empty() {
+            exported.insert("containerimage.config.digest".to_string(), format!("sha256:{}", report.image_id));
+            exported.insert("containerimage.digest".to_string(), format!("sha256:{}", report.image_id));
+        } else {
+            exported.insert("containerimage.digest".to_string(), report.manifest_digest.clone());
+        }
         exported.insert("image.name".to_string(), goal.names.join(","));
+    }
+    for (id, names) in &goal.files {
+        let step = Step::start(build, "exporting to image file");
+        let result = image_file(engine, &remote, *id, &report.manifest_digest, names);
+        step.end(build, false, result.as_ref().err().map(ToString::to_string));
+        result?;
+        exported.entry("containerimage.digest".to_string()).or_insert_with(|| report.manifest_digest.clone());
     }
     for name in report.tags.iter().filter(|_| goal.push) {
         let step = Step::start(build, &format!("pushing {name}"));
@@ -408,6 +425,19 @@ pub fn run(engine: &Engine, session: Arc<Session>, build: &Arc<Build>, attrs: &H
         exported.insert("containerimage.digest".to_string(), result?.to_string());
     }
     Ok(exported)
+}
+
+/// `type=oci` e `type=docker`: o mesmo arquivo do `save`, que serve aos dois.
+fn image_file(engine: &Engine, remote: &Remote, id: usize, digest: &str, names: &[String]) -> Result<()> {
+    let full = |name: &String| -> Result<String> {
+        let name = rd_core::Reference::parse(name)?;
+        Ok(if name.tag.is_none() { name.with_tag("latest") } else { name }.display())
+    };
+    let names = names.iter().map(full).collect::<Result<BTreeSet<_>>>()?;
+    let path = remote.folder()?.join("imagem.tar");
+    let file = fs::File::create(&path).map_err(|e| Error::io(&path, e))?;
+    engine.write_images([(digest.parse()?, names)], std::io::BufWriter::new(file))?;
+    Ok(runtime().block_on(remote.session.send_file(id, &path))?)
 }
 
 fn push(engine: &Engine, remote: &Remote, name: &str, step: &Step) -> Result<Digest> {
@@ -443,7 +473,7 @@ mod tests {
         assert!(matches!(&o.contexts["base"], Context::Image(i) if i == "alpine") && matches!(o.contexts["src"], Context::Client));
         let (o, _) = options(&attrs(&[("no-cache", "um,dois")])).unwrap();
         assert!(!o.no_cache && o.no_cache_for == ["um", "dois"]);
-        for bad in [("platform", "linux/amd64,linux/arm64"), ("requestid", "x"), ("context:x", "/etc")] {
+        for bad in [("requestid", "x"), ("context:x", "/etc")] {
             assert!(options(&attrs(&[bad])).is_err(), "{bad:?}");
         }
     }

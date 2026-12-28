@@ -18,10 +18,10 @@ use std::fs;
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use rd_core::error::{Error, Result};
-use rd_core::oci::{Descriptor, ImageConfig, ImageManifest, MEDIA_TYPE_OCI_CONFIG, MEDIA_TYPE_OCI_LAYER_GZIP, MEDIA_TYPE_OCI_MANIFEST};
+use rd_core::oci::{Descriptor, ImageConfig, ImageIndex, ImageManifest, MEDIA_TYPE_OCI_CONFIG, MEDIA_TYPE_OCI_INDEX, MEDIA_TYPE_OCI_LAYER_GZIP, MEDIA_TYPE_OCI_MANIFEST};
 use rd_core::reference::Reference;
 use rd_core::registry::ProgressEvent;
 use rd_core::store::{random_hex, write_atomic};
@@ -54,6 +54,7 @@ pub struct BuildOptions {
     pub target: Option<String>,
     /// Confere no registro se a imagem de base tem versão nova.
     pub pull: bool,
+    /// Uma ou várias, separadas por vírgula. O padrão é a deste computador.
     pub platform: Option<String>,
     pub labels: BTreeMap<String, String>,
     pub client: Option<Arc<dyn Client>>,
@@ -66,6 +67,8 @@ pub struct BuildOptions {
     pub no_cache_for: Vec<String>,
     /// Não cria imagem.
     pub only_files: bool,
+    /// Cria a imagem sem dar nome a ela: quem pediu cuida disso.
+    pub nameless: bool,
     /// O que os comandos escrevem vira `BuildEvent::Log`, em vez de ir à tela.
     pub capture: bool,
     /// `nome:ip` a mais no `/etc/hosts` dos comandos.
@@ -98,6 +101,8 @@ pub struct BuildReport {
     pub image_id: String,
     pub manifest_digest: String,
     pub tags: Vec<String>,
+    /// As plataformas, quando são várias.
+    pub platforms: Vec<String>,
     pub layers: usize,
     /// Tamanho compactado.
     pub size: u64,
@@ -123,6 +128,9 @@ struct Plan {
 
 struct Builder<'a> {
     engine: &'a Engine,
+    /// `linux/arm64 `, antes de cada passo, quando há várias plataformas.
+    prefix: String,
+    ours: Option<(SystemTime, SystemTime)>,
     opts: &'a BuildOptions,
     on_event: &'a mut dyn FnMut(BuildEvent),
     context: PathBuf,
@@ -164,7 +172,7 @@ fn expand(stage: &Stage, ins: &Instr, text: &str) -> Result<String> {
 }
 
 pub fn build(engine: &Engine, opts: &BuildOptions, on_event: &mut dyn FnMut(BuildEvent)) -> Result<BuildReport> {
-    let started = Instant::now();
+    let (started, since) = (Instant::now(), SystemTime::now());
     let names = opts.tags.iter().map(|t| image_name(t)).collect::<Result<Vec<_>>>()?;
     // Enquanto isto existir a limpeza não apaga nada que o build usa.
     let _in_use = engine.store.in_use()?;
@@ -184,54 +192,92 @@ pub fn build(engine: &Engine, opts: &BuildOptions, on_event: &mut dyn FnMut(Buil
         return Err(Error::other(format!("{} não é uma pasta", context.display())));
     }
     let (text, path) = read_dockerfile(opts, &context)?;
-    let target_platform = opts.platform.as_deref().map_or_else(|| Ok(Platform::host()), Platform::parse)?;
+    let mut platforms = Platform::parse_list(opts.platform.as_deref().unwrap_or_default())?;
+    if platforms.is_empty() {
+        platforms.push(Platform::host());
+    }
+    let instructions = parse(&text)?;
+    let ignore = path.as_deref().and_then(|p| p.parent()).filter(|_| opts.remote).unwrap_or(&context);
+    let filter = Filter::load(ignore, path.as_deref())?;
 
-    let mut builder = Builder {
-        filter: Filter::load(path.as_deref().and_then(|p| p.parent()).filter(|_| opts.remote).unwrap_or(&context), path.as_deref())?,
-        cache_dir: engine.store.root().join("buildcache"),
-        engine,
-        opts,
-        on_event,
-        context,
-        fetched: None,
-        cited: None,
-        work: work.0.clone(),
-        folders: HashMap::new(),
-        plans: Vec::new(),
-        done: Vec::new(),
-        fresh: false,
-        images: HashMap::new(),
-        global_args: platform_args(&target_platform),
-        used_args: BTreeSet::new(),
-        warnings: Vec::new(),
-        number: 0,
-        total: 0,
-        cached: 0,
-    };
-    builder.read(parse(&text)?, &target_platform)?;
-    let target = builder.target()?;
-    let needed = builder.needed(target);
-    builder.total = needed.iter().map(|i| builder.plans[*i].steps.len() + 1).sum();
-    builder.cited = builder.cited_paths(&needed);
-    for index in needed {
-        let stage = builder.stage(index)?;
-        builder.done[index] = Some(stage);
+    let mut report = BuildReport::default();
+    let mut made = Vec::new();
+    // O que uma plataforma trouxe serve para a próxima.
+    let (mut context, mut fetched, mut folders) = (context.clone(), None, HashMap::new());
+    let all_files = work.0.join("saida");
+    let many = platforms.len() > 1;
+    let client = opts.client.as_ref().filter(|c| c.wants_files());
+    for (n, platform) in platforms.iter().enumerate() {
+        let folder = work.0.join(n.to_string());
+        fs::create_dir_all(&folder).map_err(|e| Error::io(&folder, e))?;
+        let mut builder = Builder {
+            filter: filter.clone(),
+            cache_dir: engine.store.root().join("buildcache"),
+            engine,
+            prefix: if many { format!("{platform} ") } else { String::new() },
+            ours: (n > 0).then(|| (since, SystemTime::now())),
+            opts,
+            on_event: &mut *on_event,
+            context,
+            fetched,
+            cited: None,
+            work: folder,
+            folders,
+            plans: Vec::new(),
+            done: Vec::new(),
+            fresh: false,
+            images: HashMap::new(),
+            global_args: platform_args(platform),
+            used_args: BTreeSet::new(),
+            warnings: Vec::new(),
+            number: 0,
+            total: 0,
+            cached: 0,
+        };
+        builder.read(instructions.clone(), platform)?;
+        let target = builder.target()?;
+        let needed = builder.needed(target);
+        builder.total = needed.iter().map(|i| builder.plans[*i].steps.len() + 1).sum();
+        builder.cited = builder.cited_paths(&needed);
+        for index in needed {
+            let stage = builder.stage(index)?;
+            builder.done[index] = Some(stage);
+        }
+        let unused: Vec<&String> = opts.build_args.keys().filter(|k| !builder.used_args.contains(*k) && !run::PROXY_ARGS.contains(&k.as_str())).collect();
+        if !unused.is_empty() {
+            let list = unused.into_iter().cloned().collect::<Vec<_>>().join(", ");
+            builder.warn(format!("nenhum ARG do Dockerfile usa: {list}"));
+        }
+        let mut stage = builder.done[target].take().ok_or_else(|| Error::other("a etapa final não foi feita"))?;
+        builder.check()?;
+        if let Some(client) = client {
+            let root = stage.look(&engine.store)?;
+            if many {
+                // Uma pasta para cada, como `linux_arm64`.
+                let to = all_files.join(platform.to_string().replace('/', "_"));
+                fs::create_dir_all(&to).map_err(|e| Error::io(&to, e))?;
+                rd_core::layer::copy_tree(&root, &to)?;
+            } else {
+                client.export(&root)?;
+            }
+        }
+        if !opts.only_files {
+            made.push((platform.clone(), builder.finish(stage)?));
+        }
+        report.cached_steps += builder.cached;
+        for warning in std::mem::take(&mut builder.warnings) {
+            if !report.warnings.contains(&warning) {
+                report.warnings.push(warning);
+            }
+        }
+        (context, fetched, folders) = (builder.context, builder.fetched, builder.folders);
     }
-    let unused: Vec<&String> = opts.build_args.keys().filter(|k| !builder.used_args.contains(*k) && !run::PROXY_ARGS.contains(&k.as_str())).collect();
-    if !unused.is_empty() {
-        let list = unused.into_iter().cloned().collect::<Vec<_>>().join(", ");
-        builder.warn(format!("nenhum ARG do Dockerfile usa: {list}"));
+    if let Some(client) = client.filter(|_| many) {
+        client.export(&all_files)?;
     }
-    let mut stage = builder.done[target].take().ok_or_else(|| Error::other("a etapa final não foi feita"))?;
-    builder.check()?;
-    if let Some(client) = opts.client.as_ref().filter(|c| c.wants_files()) {
-        client.export(&stage.look(&engine.store)?)?;
+    if !opts.only_files {
+        name_result(engine, opts, made, &names, &mut report)?;
     }
-    let mut report = if opts.only_files {
-        BuildReport { cached_steps: builder.cached, warnings: std::mem::take(&mut builder.warnings), ..Default::default() }
-    } else {
-        builder.finish(stage, &names)?
-    };
     report.duration_ms = started.elapsed().as_millis();
     Ok(report)
 }
@@ -286,7 +332,7 @@ impl Builder<'_> {
     }
 
     fn cache(&self) -> Cache {
-        Cache { store: self.engine.store.clone(), dir: self.cache_dir.clone(), read: !self.opts.no_cache && !self.fresh }
+        Cache { store: self.engine.store.clone(), dir: self.cache_dir.clone(), read: !self.opts.no_cache && !self.fresh, ours: self.ours }
     }
 
     fn new_folder(&self) -> Result<PathBuf> {
@@ -453,7 +499,7 @@ impl Builder<'_> {
 
     fn begin(&mut self, text: String) -> Instant {
         self.number += 1;
-        (self.on_event)(BuildEvent::Step { number: self.number, total: self.total, text });
+        (self.on_event)(BuildEvent::Step { number: self.number, total: self.total, text: format!("{}{text}", self.prefix) });
         Instant::now()
     }
 
@@ -576,7 +622,7 @@ impl Builder<'_> {
 
     /// Grava a imagem. Um build igual a outro dá a mesma imagem, com a data
     /// do primeiro.
-    fn finish(&mut self, mut stage: Stage, names: &[Reference]) -> Result<BuildReport> {
+    fn finish(&self, mut stage: Stage) -> Result<Digest> {
         let store = &self.engine.store;
         if !self.opts.labels.is_empty() {
             stage.config.config.labels.get_or_insert_default().extend(self.opts.labels.clone());
@@ -615,32 +661,45 @@ impl Builder<'_> {
                 digest
             }
         };
-        let manifest = store.load_manifest(&digest)?;
-        let id = manifest.config.digest.hex().to_string();
-
-        // Sem nome a limpeza levaria a imagem embora.
-        if names.is_empty() {
-            store.set_name(&Reference::parse(&format!("{}{}", crate::archive::UNNAMED, &id[..12]))?, &digest)?;
-        }
-        for name in names {
-            store.set_name(name, &digest)?;
-        }
         // A pasta já montada serve para o primeiro contêiner não esperar.
-        let ready = store.rootfs_dir().join(&id);
+        let ready = store.rootfs_dir().join(store.load_manifest(&digest)?.config.digest.hex());
         if let Some(dir) = stage.ready().filter(|_| !ready.exists()) {
             let _ = fs::rename(dir, &ready);
         }
-        Ok(BuildReport {
-            image_id: id,
-            manifest_digest: digest.encoded(),
-            tags: names.iter().map(Reference::display).collect(),
-            layers: manifest.layers.len(),
-            size: manifest.config.size + manifest.layers.iter().map(|l| l.size).sum::<u64>(),
-            cached_steps: self.cached,
-            duration_ms: 0,
-            warnings: std::mem::take(&mut self.warnings),
-        })
+        Ok(digest)
     }
+}
+
+/// Junta as versões, se forem várias, e dá os nomes.
+fn name_result(engine: &Engine, opts: &BuildOptions, made: Vec<(Platform, Digest)>, names: &[Reference], report: &mut BuildReport) -> Result<()> {
+    let store = &engine.store;
+    let digest = if let [(_, digest)] = &made[..] {
+        digest.clone()
+    } else {
+        report.platforms = made.iter().map(|(p, _)| p.to_string()).collect();
+        let entry = |(platform, digest): (Platform, Digest)| -> Result<Descriptor> {
+            let size = store.read_blob(&digest)?.len() as u64;
+            Ok(Descriptor { media_type: MEDIA_TYPE_OCI_MANIFEST.into(), digest, size, platform: Some(platform), annotations: None, artifact_type: None })
+        };
+        let manifests = made.into_iter().map(entry).collect::<Result<Vec<_>>>()?;
+        let index = ImageIndex { schema_version: 2, media_type: Some(MEDIA_TYPE_OCI_INDEX.into()), manifests, annotations: None };
+        store.put_blob_bytes(&serde_json::to_vec(&index)?)?
+    };
+    let manifest = store.load_manifest(&digest)?;
+    let id = manifest.config.digest.hex().to_string();
+    // Sem nome a limpeza levaria a imagem embora.
+    if names.is_empty() && !opts.nameless {
+        store.set_name(&Reference::parse(&format!("{}{}", crate::archive::UNNAMED, &id[..12]))?, &digest)?;
+    }
+    for name in names {
+        store.set_name(name, &digest)?;
+    }
+    report.image_id = id;
+    report.manifest_digest = digest.encoded();
+    report.tags = names.iter().map(Reference::display).collect();
+    report.layers = manifest.layers.len();
+    report.size = manifest.config.size + manifest.layers.iter().map(|l| l.size).sum::<u64>();
+    Ok(())
 }
 
 /// O caminho dentro do contexto, sem a barra da frente. Vazio é tudo.

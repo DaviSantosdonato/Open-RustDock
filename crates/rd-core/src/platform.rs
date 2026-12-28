@@ -34,17 +34,60 @@ impl Platform {
         if self.os != os || self.architecture != arch {
             return false;
         }
-        match (&self.variant, variant) {
-            (Some(a), Some(b)) => a == b,
-            // arm64 sem variante e arm64/v8 são a mesma coisa na prática
-            (None, _) | (_, None) => {
-                let norm = |v: Option<&str>| match v {
-                    None => "v8".to_string(),
-                    Some(x) => x.to_string(),
-                };
-                self.architecture == "arm64" || norm(self.variant.as_deref()) == norm(variant)
+        // Sem variante vale a de sempre: arm64 é v8, arm é v7 e amd64 é v1.
+        let usual = match arch {
+            "arm64" => "v8",
+            "arm" => "v7",
+            "amd64" => "v1",
+            _ => "",
+        };
+        self.variant.as_deref().unwrap_or(usual) == variant.unwrap_or(usual)
+    }
+
+    pub fn same(&self, other: &Platform) -> bool {
+        self.matches(&other.os, &other.architecture, other.variant.as_deref())
+    }
+
+    /// As plataformas que rodam aqui: a do computador e as que têm um emulador
+    /// registrado no Linux (`qemu-aarch64` e parecidos).
+    pub fn runnable() -> Vec<Platform> {
+        let mut all = vec![Platform::host()];
+        if all[0].architecture == "amd64" {
+            all.push(Platform::new("linux", "386", None));
+        }
+        let names = std::fs::read_dir("/proc/sys/fs/binfmt_misc").into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned());
+        let on = |name: &String| std::fs::read_to_string(format!("/proc/sys/fs/binfmt_misc/{name}")).is_ok_and(|t| t.starts_with("enabled"));
+        for name in names.filter(|n| n.starts_with("qemu-")).filter(on) {
+            let list: &[(&str, Option<&str>)] = match &name[5..] {
+                "aarch64" => &[("arm64", None)],
+                "arm" => &[("arm", Some("v7")), ("arm", Some("v6"))],
+                "x86_64" => &[("amd64", None)],
+                "i386" => &[("386", None)],
+                "riscv64" => &[("riscv64", None)],
+                "ppc64le" => &[("ppc64le", None)],
+                "s390x" => &[("s390x", None)],
+                "loongarch64" => &[("loong64", None)],
+                "mips64el" => &[("mips64le", None)],
+                _ => &[],
+            };
+            all.extend(list.iter().map(|(arch, variant)| Platform::new("linux", arch, *variant)));
+        }
+        let mut seen = std::collections::HashSet::new();
+        all.retain(|p| seen.insert(p.clone()));
+        all[1..].sort_by_key(Platform::to_string);
+        all
+    }
+
+    /// `linux/amd64,linux/arm64`, sem repetir.
+    pub fn parse_list(text: &str) -> Result<Vec<Platform>> {
+        let mut all: Vec<Platform> = Vec::new();
+        for one in text.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            let one = Platform::parse(one)?;
+            if !all.iter().any(|p| p.same(&one)) {
+                all.push(one);
             }
         }
+        Ok(all)
     }
 
     pub fn parse(s: &str) -> Result<Self> {
@@ -55,6 +98,12 @@ impl Platform {
         if os.is_empty() || arch.is_empty() || parts.next().is_some() {
             return Err(Error::InvalidPlatform(s.to_string()));
         }
+        let arch = match arch {
+            "x86_64" | "x86-64" => "amd64",
+            "aarch64" => "arm64",
+            "i386" | "i686" => "386",
+            other => other,
+        };
         Ok(Platform::new(os, arch, variant))
     }
 }
@@ -109,5 +158,15 @@ mod tests {
         let v7 = Platform::new("linux", "arm", Some("v7"));
         assert!(v7.matches("linux", "arm", Some("v7")));
         assert!(!v7.matches("linux", "arm", Some("v6")));
+        assert!(Platform::new("linux", "arm", None).same(&v7));
+        assert!(!Platform::host().same(&v7));
+    }
+
+    #[test]
+    fn reads_lists() {
+        let list = |t| Platform::parse_list(t).map(|l| l.iter().map(Platform::to_string).collect::<Vec<_>>());
+        assert_eq!(list("linux/amd64, linux/aarch64,linux/arm64/v8").unwrap(), ["linux/amd64", "linux/arm64"]);
+        assert!(list("linux/amd64,arm").is_err() && list("").unwrap().is_empty());
+        assert_eq!(Platform::runnable()[0], Platform::host());
     }
 }

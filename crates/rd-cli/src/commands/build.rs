@@ -73,6 +73,9 @@ pub fn build(engine: &Engine, a: BuildArgs) -> Result<i32> {
     report.tags.iter().for_each(|tag| println!("imagem construída: {tag}"));
     println!("id: {}", report.short_id());
     println!("manifesto: {}", report.manifest_digest);
+    if !report.platforms.is_empty() {
+        println!("plataformas: {}", report.platforms.join(", "));
+    }
     println!(
         "camadas: {}   tamanho: {}   tempo: {:.1} s   passos do cache: {}",
         report.layers,

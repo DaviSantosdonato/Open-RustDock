@@ -24,7 +24,8 @@ use crate::auth::{default_home, AuthConfig};
 use crate::digest::Digest;
 use crate::error::{Error, Result};
 use crate::layer::extract_layer;
-use crate::oci::{parse_manifest_or_index, ImageConfig, ImageManifest, ManifestOrIndex};
+use crate::oci::{parse_manifest_or_index, ImageConfig, ImageIndex, ImageManifest, ManifestOrIndex};
+use crate::platform::Platform;
 use crate::reference::Reference;
 
 type Repositories = BTreeMap<String, BTreeMap<String, Digest>>;
@@ -59,6 +60,8 @@ pub struct ImageSummary {
     pub size: u64,
     pub created: Option<String>,
     pub platform: Option<String>,
+    /// Todas, quando a imagem tem uma versão para cada tipo de computador.
+    pub platforms: Vec<String>,
     pub layers: usize,
 }
 
@@ -254,10 +257,62 @@ impl Store {
 
     // ---------- imagens ----------
 
+    /// A lista de versões, se for uma imagem para vários tipos de computador.
+    pub fn load_index(&self, digest: &Digest) -> Result<Option<ImageIndex>> {
+        match parse_manifest_or_index(&self.read_blob(digest)?, None)? {
+            ManifestOrIndex::Manifest(_) => Ok(None),
+            ManifestOrIndex::Index(index) => Ok(Some(index)),
+        }
+    }
+
+    /// As versões da imagem que estão no computador. Uma imagem comum só tem ela.
+    pub fn versions(&self, digest: &Digest) -> Result<Vec<(Platform, Digest)>> {
+        let Some(index) = self.load_index(digest)? else {
+            return Ok(vec![(self.load_image(digest)?.1.platform(), digest.clone())]);
+        };
+        let here = index.manifests.into_iter().filter(|d| self.has_blob(&d.digest));
+        Ok(here.filter_map(|d| Some((d.platform.filter(|p| p.os != "unknown")?, d.digest))).collect())
+    }
+
+    /// A versão para esta plataforma. Sem dizer qual, a deste computador ou,
+    /// se ela não existe, a primeira. Nada se é preciso baixar.
+    pub fn version(&self, digest: &Digest, platform: Option<&Platform>) -> Result<Option<Digest>> {
+        let all = self.versions(digest)?;
+        let host = Platform::host();
+        let wanted = platform.unwrap_or(&host);
+        if let Some((_, one)) = all.iter().find(|(p, _)| p.same(wanted)) {
+            return Ok(Some(one.clone()));
+        }
+        let exists = self.load_index(digest)?.is_some_and(|i| i.manifests.iter().any(|d| d.platform.as_ref().is_some_and(|p| p.same(wanted))));
+        Ok(all.into_iter().next().filter(|_| platform.is_none() && !exists).map(|(_, d)| d))
+    }
+
+    /// A imagem só com as versões que estão aqui: a lista de um registro cita
+    /// todas, e o comum é ter baixado uma.
+    pub fn whole(&self, digest: &Digest) -> Result<Digest> {
+        let Some(mut index) = self.load_index(digest)? else { return Ok(digest.clone()) };
+        let all = index.manifests.len();
+        index.manifests.retain(|d| self.has_blob(&d.digest));
+        match &index.manifests[..] {
+            [] => Err(Error::Corrupt(format!("nenhuma versão de {digest} está no computador"))),
+            [one] => Ok(one.digest.clone()),
+            some if some.len() == all => Ok(digest.clone()),
+            _ => self.put_blob_bytes(&serde_json::to_vec(&index)?),
+        }
+    }
+
+    /// O manifesto; numa imagem com várias versões, o da que roda aqui.
     pub fn load_manifest(&self, digest: &Digest) -> Result<ImageManifest> {
         match parse_manifest_or_index(&self.read_blob(digest)?, None)? {
             ManifestOrIndex::Manifest(m) => Ok(m),
-            ManifestOrIndex::Index(_) => Err(Error::UnsupportedImageFormat("esperava uma imagem e veio uma lista delas".into())),
+            ManifestOrIndex::Index(_) => {
+                let first = || Ok::<_, Error>(self.versions(digest)?.into_iter().next().map(|(_, d)| d));
+                let one = self.version(digest, None)?.map_or_else(first, |d| Ok(Some(d)))?.ok_or_else(|| Error::Corrupt(format!("nenhuma versão de {digest} está no computador")))?;
+                match parse_manifest_or_index(&self.read_blob(&one)?, None)? {
+                    ManifestOrIndex::Manifest(m) => Ok(m),
+                    ManifestOrIndex::Index(_) => Err(Error::UnsupportedImageFormat("lista de imagens dentro de outra".into())),
+                }
+            }
         }
     }
 
@@ -284,6 +339,7 @@ impl Store {
             id: manifest.config.digest.hex().to_string(),
             size: manifest.config.size + manifest.layers.iter().map(|l| l.size).sum::<u64>(),
             platform: cfg.os.zip(cfg.architecture).map(|(os, arch)| format!("{os}/{arch}")),
+            platforms: self.versions(digest)?.iter().map(|(p, _)| p.to_string()).collect(),
             created: cfg.created.or_else(|| cfg.history.into_iter().rev().find_map(|h| h.created)),
             layers: manifest.layers.len(),
         })
@@ -319,9 +375,13 @@ impl Store {
         for (_, digest) in self.names()? {
             blobs.insert(digest.hex().to_string());
             // Um manifesto que não abre não diz o que usa: melhor não apagar nada.
-            let manifest = self.load_manifest(&digest)?;
-            blobs.extend(manifest.layers.iter().chain([&manifest.config]).map(|d| d.digest.hex().to_string()));
-            rootfs.insert(manifest.config.digest.hex().to_string());
+            let children = self.load_index(&digest)?.map(|i| i.manifests.into_iter().map(|d| d.digest).filter(|d| self.has_blob(d)).collect());
+            for one in children.unwrap_or_else(|| vec![digest]) {
+                let manifest = self.load_manifest(&one)?;
+                blobs.insert(one.hex().to_string());
+                blobs.extend(manifest.layers.iter().chain([&manifest.config]).map(|d| d.digest.hex().to_string()));
+                rootfs.insert(manifest.config.digest.hex().to_string());
+            }
         }
         let blobs_removed = keep_only(&self.blobs_dir(), |name, _| blobs.contains(name));
         keep_only(&self.rootfs_dir(), |name, _| rootfs.contains(name));
@@ -413,6 +473,26 @@ mod tests {
         assert!(store.read_blob(&d).is_err());
         store.put_blob_bytes(b"ola").unwrap();
         assert_eq!(store.read_blob(&d).unwrap(), b"ola");
+        let _ = fs::remove_dir_all(store.root());
+    }
+
+    #[test]
+    fn an_image_with_two_versions() {
+        let store = tmp_store();
+        let entry = |id: &str, platform: &str| {
+            let digest = image(&store, id);
+            let platform = Platform::parse(platform).unwrap();
+            format!(r#"{{"mediaType":"m","digest":"{digest}","size":1,"platform":{}}}"#, serde_json::to_string(&platform).unwrap())
+        };
+        let list = [entry("riscv", "linux/riscv64"), entry("daqui", &Platform::host().to_string()), entry("prova", "unknown/unknown")];
+        let index = store.put_blob_bytes(format!(r#"{{"schemaVersion":2,"manifests":[{}]}}"#, list.join(",")).as_bytes()).unwrap();
+        store.set_name(&Reference::parse("x:1").unwrap(), &index).unwrap();
+        assert_eq!(store.gc_unused(BTreeSet::new()).unwrap().blobs_removed, 0);
+        assert_eq!(store.load_image(&index).unwrap().1.author.as_deref(), Some("daqui"));
+        assert_eq!(store.list_images().unwrap()[0].platforms.len(), 2);
+        let other = store.version(&index, Some(&Platform::new("linux", "riscv64", None))).unwrap().unwrap();
+        assert_eq!(store.load_image(&other).unwrap().1.author.as_deref(), Some("riscv"));
+        assert!(store.version(&index, Some(&Platform::new("linux", "s390x", None))).unwrap().is_none());
         let _ = fs::remove_dir_all(store.root());
     }
 

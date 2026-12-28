@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use filetime::FileTime;
 use rd_core::error::{Error, Result};
@@ -158,6 +159,9 @@ pub struct Cache {
     pub dir: PathBuf,
     /// Com `--no-cache` os passos são refeitos, mas o resultado fica guardado.
     pub read: bool,
+    /// Nesse caso ainda vale o que este mesmo build fez, entre estas horas,
+    /// para as plataformas anteriores.
+    pub ours: Option<(SystemTime, SystemTime)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -178,7 +182,14 @@ impl Cache {
     }
 
     pub fn find(&self, key: &str) -> Option<Option<LayerDiff>> {
-        let bytes = fs::read(self.path(key)).ok().filter(|_| self.read)?;
+        let ours = || {
+            let made = fs::metadata(self.path(key)).ok()?.modified().ok()?;
+            self.ours.map(|(from, to)| from <= made && made < to)
+        };
+        if !self.read && ours() != Some(true) {
+            return None;
+        }
+        let bytes = fs::read(self.path(key)).ok()?;
         let entry: Entry = serde_json::from_slice(&bytes).ok()?;
         let whole = |l: &LayerDiff| fs::metadata(self.store.blob_path(&l.digest)).is_ok_and(|m| m.len() == l.size);
         let good = entry.layer.as_ref().is_none_or(whole);

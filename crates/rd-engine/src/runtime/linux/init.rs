@@ -134,7 +134,7 @@ pub fn run(program: &Program) -> std::result::Result<Infallible, Failure> {
     Err(match error.raw_os_error() {
         // O arquivo existe: o que falta é quem o interpreta.
         Some(libc::ENOENT) => Failure::new(127, format!("{shown} precisa de um interpretador que a imagem não tem")),
-        Some(libc::ENOEXEC) => Failure::new(126, format!("{shown} não é um programa para este tipo de processador")),
+        Some(libc::ENOEXEC) => Failure::new(126, format!("{shown} é um programa para outro tipo de processador; para rodar assim mesmo, falta um emulador: rustdock run --rm --privileged tonistiigi/binfmt --install all")),
         Some(libc::EACCES) => Failure::new(126, format!("sem permissão para executar {shown}")),
         _ => Failure::new(126, format!("executar {shown}: {error}")),
     })

@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::auth::AuthConfig;
 use crate::digest::{Digest, Hashing};
 use crate::error::{Error, Result};
-use crate::oci::{parse_manifest_or_index, Descriptor, ImageConfig, ImageManifest, ManifestOrIndex, ACCEPT_MANIFESTS};
+use crate::oci::{parse_manifest_or_index, Descriptor, ImageConfig, ImageManifest, ManifestOrIndex, ACCEPT_MANIFESTS, MEDIA_TYPE_OCI_INDEX};
 use crate::platform::Platform;
 use crate::reference::Reference;
 use crate::store::Store;
@@ -182,15 +182,24 @@ impl RegistryClient {
     }
 
     /// O manifesto da imagem para a plataforma, passando pela lista de
-    /// plataformas quando o registro devolve uma.
-    fn manifest(&self, r: &Reference, platform: &Platform) -> Result<(Digest, Vec<u8>, ImageManifest)> {
+    /// plataformas quando o registro devolve uma. O primeiro digest é o que
+    /// fica com o nome da imagem: o da lista, para caber outra versão depois.
+    fn manifest(&self, r: &Reference, platform: &Platform) -> Result<(Digest, ImageManifest)> {
         let mut wanted = r.digest.clone();
+        let mut lists: Vec<Vec<u8>> = Vec::new();
         for _ in 0..3 {
             let name = wanted.as_ref().map_or_else(|| r.reference_or_tag(), Digest::encoded);
             let (bytes, kind) = self.document(r, &format!("manifests/{name}"), "manifesto")?;
             let digest = checked(&bytes, wanted.as_ref(), "manifesto")?;
             match parse_manifest_or_index(&bytes, kind.as_deref())? {
-                ManifestOrIndex::Manifest(manifest) => return Ok((digest, bytes, manifest)),
+                ManifestOrIndex::Manifest(manifest) => {
+                    self.store.put_blob_bytes(&bytes)?;
+                    let named = match &lists[..] {
+                        [list] => self.store.put_blob_bytes(list)?,
+                        _ => digest,
+                    };
+                    return Ok((named, manifest));
+                }
                 ManifestOrIndex::Index(index) => {
                     let fits = |d: &&Descriptor| {
                         d.platform.as_ref().is_some_and(|p| p.matches(&platform.os, &platform.architecture, platform.variant.as_deref()))
@@ -203,6 +212,7 @@ impl RegistryClient {
                         return Err(Error::Registry(format!("{} não tem versão para {platform}; tem para {}", r.display(), others.join(", "))));
                     };
                     wanted = Some(found.digest.clone());
+                    lists.push(bytes);
                 }
             }
         }
@@ -213,8 +223,7 @@ impl RegistryClient {
     pub fn pull(&self, r: &Reference, platform: &Platform, on_event: &mut dyn FnMut(ProgressEvent)) -> Result<PulledImage> {
         let _in_use = self.store.in_use()?;
         on_event(ProgressEvent::Resolving { reference: r.display() });
-        let (manifest_digest, bytes, manifest) = self.manifest(r, platform)?;
-        self.store.put_blob_bytes(&bytes)?;
+        let (manifest_digest, manifest) = self.manifest(r, platform)?;
 
         let config_digest = manifest.config.digest.clone();
         let bytes = match self.store.read_blob(&config_digest) {
@@ -317,21 +326,39 @@ impl RegistryClient {
     pub fn push(&self, r: &Reference, on_event: &mut dyn FnMut(ProgressEvent)) -> Result<Digest> {
         let _in_use = self.store.in_use()?;
         on_event(ProgressEvent::Resolving { reference: r.display() });
-        let digest = self.store.resolve(r)?;
-        let manifest = self.store.load_manifest(&digest)?;
-        let parts: Vec<&Descriptor> = manifest.layers.iter().chain([&manifest.config]).collect();
+        let digest = self.store.whole(&self.store.resolve(r)?)?;
+        // Uma imagem com várias versões vai inteira, e a lista por último.
+        let index = self.store.load_index(&digest)?;
+        let versions = index.as_ref().map_or_else(|| vec![digest.clone()], |i| i.manifests.iter().map(|d| d.digest.clone()).collect());
+        let manifests = versions.iter().map(|d| self.store.load_manifest(d)).collect::<Result<Vec<_>>>()?;
+        let mut parts: Vec<&Descriptor> = Vec::new();
+        for part in manifests.iter().flat_map(|m| m.layers.iter().chain([&m.config])) {
+            if !parts.iter().any(|p| p.digest == part.digest) {
+                parts.push(part);
+            }
+        }
         let total = parts.iter().map(|p| p.size).sum();
         in_parallel(&parts, |part, meter| self.upload(r, part, meter), &mut |done| {
             on_event(ProgressEvent::Uploading { done: done.min(total), total })
         })?;
 
-        let url = self.repo_url(r, &format!("manifests/{}", r.reference_or_tag()));
-        let bytes = self.store.read_blob(&digest)?;
-        let kind = manifest.media_type_or_default();
-        let response = self.send(r, "pull,push", |c| Ok(c.put(&url).header(CONTENT_TYPE, kind).body(bytes.clone())))?;
-        self.expect_ok(r, response, "envio do manifesto")?;
+        if let Some(index) = &index {
+            for (one, manifest) in versions.iter().zip(&manifests) {
+                self.put_manifest(r, &one.encoded(), one, manifest.media_type_or_default())?;
+            }
+            self.put_manifest(r, &r.reference_or_tag(), &digest, index.media_type.as_deref().unwrap_or(MEDIA_TYPE_OCI_INDEX))?;
+        } else {
+            self.put_manifest(r, &r.reference_or_tag(), &digest, manifests[0].media_type_or_default())?;
+        }
         on_event(ProgressEvent::Done);
         Ok(digest)
+    }
+
+    fn put_manifest(&self, r: &Reference, name: &str, digest: &Digest, kind: &str) -> Result<()> {
+        let url = self.repo_url(r, &format!("manifests/{name}"));
+        let bytes = self.store.read_blob(digest)?;
+        let response = self.send(r, "pull,push", |c| Ok(c.put(&url).header(CONTENT_TYPE, kind).body(bytes.clone())))?;
+        self.expect_ok(r, response, "envio do manifesto").map(drop)
     }
 
     fn upload(&self, r: &Reference, part: &Descriptor, meter: &Meter) -> Result<()> {

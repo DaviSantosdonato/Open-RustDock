@@ -46,7 +46,7 @@ fn pattern(glob: &str, deep: bool) -> Result<Regex> {
 
 /// O `.dockerignore`: vale a última regra que combina com o caminho ou com uma
 /// das pastas dele. Diferente do git, `nome` só combina na raiz.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Filter(Vec<(Regex, bool)>);
 
 impl Filter {

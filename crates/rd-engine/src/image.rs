@@ -76,10 +76,19 @@ impl Engine {
         }
         let (mut found, mut ids) = (Vec::new(), BTreeSet::new());
         for (reference, digest) in self.store.names()? {
-            let Ok(manifest) = self.store.load_manifest(&digest) else { continue };
-            if manifest.config.digest.hex().starts_with(&start) {
-                ids.insert(manifest.config.digest);
+            // A imagem que tem várias versões também atende pelo ID de cada uma.
+            let Ok(first) = self.store.load_manifest(&digest) else { continue };
+            if first.config.digest.hex().starts_with(&start) || digest.hex().starts_with(&start) {
+                ids.insert(first.config.digest);
                 found.push((reference, digest));
+                continue;
+            }
+            for (_, one) in self.store.versions(&digest)? {
+                let Ok(manifest) = self.store.load_manifest(&one) else { continue };
+                if manifest.config.digest.hex().starts_with(&start) || one.hex().starts_with(&start) {
+                    ids.insert(manifest.config.digest);
+                    found.push((reference.clone(), one));
+                }
             }
         }
         if ids.len() > 1 {
@@ -106,22 +115,20 @@ impl Engine {
         policy: PullPolicy,
         on_event: Option<&mut dyn FnMut(ProgressEvent)>,
     ) -> Result<ResolvedImage> {
-        let right_kind = |digest: &Digest| -> Result<bool> {
-            let Some(platform) = platform else { return Ok(true) };
-            let (_, cfg) = self.store.load_image(digest)?;
-            let (os, arch) = (cfg.os.unwrap_or_default(), cfg.architecture.unwrap_or_default());
-            Ok(Platform::parse(platform)?.matches(&os, &arch, cfg.variant.as_deref()))
-        };
+        let wanted = platform.map(Platform::parse).transpose()?;
+        let version = |digest: &Digest| self.store.version(digest, wanted.as_ref());
         let local = match policy {
             PullPolicy::Always => None,
             _ => self.find_image(key).ok(),
         };
+        let local = local.map(|(r, d)| version(&d).map(|v| v.map(|v| (r, v)))).transpose()?.flatten();
         let (reference, manifest_digest) = match local {
-            Some((r, d)) if right_kind(&d)? => (r, d),
+            Some(found) => found,
             _ if policy == PullPolicy::Never => return Err(Error::ImageNotFound(key.to_string())),
             _ => {
                 self.pull(key, platform, on_event.unwrap_or(&mut |_| {}))?;
-                self.find_image(key)?
+                let (reference, digest) = self.find_image(key)?;
+                (reference, version(&digest)?.unwrap_or(digest))
             }
         };
         let (manifest, config) = self.store.load_image(&manifest_digest)?;
@@ -133,13 +140,14 @@ impl Engine {
     pub fn remove_image(&self, key: &str, force: bool) -> Result<Vec<String>> {
         let (reference, digest) = self.find_image(key)?;
         let id = self.store.load_manifest(&digest)?.config.digest.hex().to_string();
+        let ids = self.store.versions(&digest)?.iter().map(|(_, d)| Ok(self.store.load_manifest(d)?.config.digest.hex().to_string())).collect::<Result<BTreeSet<_>>>()?;
         let names: Vec<Reference> = self.names_by_id(&id)?.into_iter().map(|(r, _)| r).collect();
         // Pelo nome sai só aquele nome; pelo ID, a imagem toda.
         let by_name = Reference::parse(key).is_ok_and(|r| r == reference && names.contains(&r));
         let (go, stay): (Vec<_>, Vec<_>) = names.into_iter().partition(|r| !by_name || *r == reference);
 
         if stay.is_empty() && !force {
-            let users: Vec<String> = self.list_containers(true)?.into_iter().filter(|c| c.config.image_id == id).map(|c| c.config.name).collect();
+            let users: Vec<String> = self.list_containers(true)?.into_iter().filter(|c| ids.contains(&c.config.image_id)).map(|c| c.config.name).collect();
             if !users.is_empty() {
                 return Err(Error::other(format!(
                     "a imagem está em uso por: {} (use -f para remover mesmo assim)",
@@ -208,6 +216,7 @@ impl Engine {
             "Layers": manifest.layers.iter().map(|l| l.digest.encoded()).collect::<Vec<_>>(),
             "History": config.history,
             "ManifestDigest": digest.encoded(),
+            "Platforms": summary.platforms,
         }))
     }
 

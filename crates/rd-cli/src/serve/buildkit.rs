@@ -348,10 +348,14 @@ fn about() -> Version {
 }
 
 fn worker(api: &Api) -> Worker {
-    let host = rd_core::Platform::host();
+    let platform = |p: rd_core::Platform| Platform { architecture: p.architecture, os: p.os, variant: p.variant.unwrap_or_default() };
+    let platforms = rd_core::Platform::runnable().into_iter().map(platform).collect();
     let gateway = ("org.mobyproject.buildkit.worker.moby.host-gateway-ip".to_string(), "127.0.0.1".to_string());
+    // É por este rótulo que o buildx sabe que guardamos imagens com várias
+    // plataformas e que entregamos `type=oci` e `type=docker`.
+    let many = ("org.mobyproject.buildkit.worker.snapshotter".to_string(), "overlayfs".to_string());
     let id = rd_core::Digest::sha256_bytes(api.engine.store.root().to_string_lossy().as_bytes()).hex()[..25].to_string();
-    Worker { id, labels: [gateway].into(), platforms: vec![Platform { architecture: host.architecture, os: host.os }], version: Some(about()) }
+    Worker { id, labels: [gateway, many].into(), platforms, version: Some(about()) }
 }
 
 fn usage(c: rd_engine::build::Cached) -> Usage {

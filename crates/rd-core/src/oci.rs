@@ -179,6 +179,11 @@ impl ImageConfig {
     pub fn user(&self) -> Option<String> {
         self.config.user.clone().filter(|u| !u.is_empty())
     }
+
+    pub fn platform(&self) -> Platform {
+        let text = |t: &Option<String>| t.clone().unwrap_or_default();
+        Platform::new(&text(&self.os), &text(&self.architecture), self.variant.as_deref().filter(|v| !v.is_empty()))
+    }
 }
 
 impl ImageManifest {
