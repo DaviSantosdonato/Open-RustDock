@@ -2697,7 +2697,7 @@ dependencies = [
 
 [[package]]
 name = "rd-cli"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -2728,7 +2728,7 @@ dependencies = [
 
 [[package]]
 name = "rd-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "bzip2",
@@ -2751,7 +2751,7 @@ dependencies = [
 
 [[package]]
 name = "rd-desktop"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "eframe",
  "egui-phosphor",
@@ -2768,7 +2768,7 @@ dependencies = [
 
 [[package]]
 name = "rd-engine"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "filetime",
@@ -2787,7 +2787,7 @@ dependencies = [
 
 [[package]]
 name = "rd-update"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "flate2",
