@@ -224,7 +224,7 @@ fn health(a: &CommonRunArgs) -> Result<HealthOptions> {
 
 pub fn resolve(engine: &Engine, mount: Mount) -> Result<MountSpec> {
     let (kind, source) = match mount.source {
-        Source::Path(path) => ("bind", full_path(&path)?),
+        Source::Path(path) => ("bind", parse::engine_socket(&path)?.map_or_else(|| full_path(&path), Ok)?),
         Source::Memory(options) => ("tmpfs", options),
         Source::Volume(name) => ("volume", engine.ensure_volume(name.as_deref(), name.is_none())?.name),
     };

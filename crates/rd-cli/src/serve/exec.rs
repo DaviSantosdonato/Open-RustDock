@@ -179,7 +179,14 @@ pub fn start(api: &Api, id: &str, r: &Request, c: &mut Conn) -> Result<()> {
     std::thread::scope(|scope| {
         if let Some(mut to) = stdin {
             scope.spawn(move || {
-                let _ = std::io::copy(reader, &mut to);
+                // Não com `io::copy`: ele trava o cano enquanto espera mais, e o
+                // programa só veria o que já chegou quando a entrada fechasse.
+                let mut buffer = [0; 16 * 1024];
+                while let Ok(n @ 1..) = reader.read(&mut buffer) {
+                    if to.write_all(&buffer[..n]).is_err() {
+                        break;
+                    }
+                }
             });
         }
         let copies = [(1, stdout.map(|s| Box::new(s) as Box<dyn Read + Send>)), (2, stderr.map(|s| Box::new(s) as Box<dyn Read + Send>))].map(|(stream, from)| {

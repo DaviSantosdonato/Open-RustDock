@@ -62,6 +62,7 @@ pub fn serve(socket: Option<PathBuf>, restore: bool, while_stdin: bool) -> Resul
     unsafe { libc::umask(before) };
     let listener = listener?;
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+    let _ = crate::parse::SOCKET.set(std::path::absolute(&socket)?);
     println!("atendendo em unix://{}", socket.display());
     if restore {
         let api = api.clone();

@@ -45,6 +45,26 @@ pub fn port(text: &str) -> Result<PortSpec> {
     Ok(PortSpec { host_ip, host_port: number(host)?, container_port: number(container)?, protocol })
 }
 
+/// Onde este motor atende, quando não é no lugar de sempre.
+#[cfg(target_os = "linux")]
+pub static SOCKET: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Quem monta `/var/run/docker.sock` quer falar com o motor que criou o
+/// contêiner: recebe o nosso socket no lugar.
+pub fn engine_socket(path: &str) -> Result<Option<String>> {
+    if !matches!(format!("/{}", path.trim_start_matches('/')).as_str(), "/var/run/docker.sock" | "/run/docker.sock") {
+        return Ok(None);
+    }
+    #[cfg(target_os = "linux")]
+    let socket = SOCKET.get().cloned().unwrap_or_else(crate::serve::default_socket);
+    #[cfg(not(target_os = "linux"))]
+    let socket = std::path::PathBuf::from("/run/rustdock.sock");
+    if !socket.exists() {
+        bail!("para um contêiner usar o motor, ele precisa estar atendendo; ligue com: rustdock service install");
+    }
+    Ok(Some(socket.to_string_lossy().into_owned()))
+}
+
 /// `-v [origem:]destino[:ro]`. A origem com barra ou começando com ponto é um
 /// caminho do computador; as outras são nomes de volume.
 pub fn volume(text: &str) -> Result<Mount> {

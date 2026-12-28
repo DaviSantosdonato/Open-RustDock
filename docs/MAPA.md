@@ -36,7 +36,9 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 
 - [x] API compatível com a do Docker, testada com o `docker` e o `docker compose` oficiais, no Linux e no Windows.
 - [x] BuildKit pela API, para o `docker build` novo e o `buildx`.
-- [ ] API testada com VS Code (Dev Containers), Testcontainers e ferramentas de CI.
+- [x] API testada com o programa que o VS Code usa para abrir projetos em contêiner (Dev Containers).
+- [x] `/var/run/docker.sock` dentro de um contêiner fala com o nosso motor, para programas que criam e limpam outros contêineres. Testado com os mesmos pedidos que o Testcontainers faz.
+- [ ] API testada com as bibliotecas do Testcontainers e com ferramentas de CI.
 - [x] Segredos e SSH no build, `ADD` de repositório git e de `.tar.xz`, contextos com nome, `COPY --parents` e `--exclude`, limpeza do cache de build.
 - [ ] Construir para várias arquiteturas de uma vez.
 - [ ] Controlar outro computador pela rede (contextos).

@@ -79,6 +79,8 @@ Ao ligar com o computador, o motor religa os contêineres com `--restart always`
 
 Só você, no Windows, ou o root, no Linux, pode usar esse endereço, e nenhuma porta é aberta na rede. O `docker build` de hoje (BuildKit), o `docker buildx build` e o `bake` também funcionam, com segredos, SSH, repositórios git, `--build-context` e `-o pasta`; várias plataformas de uma vez, ainda não. Swarm e GPU também não.
 
+O **VS Code** abre projetos em contêiner (extensão Dev Containers) pelo mesmo endereço: com o programa `docker` instalado e a `DOCKER_HOST` acima definida no Windows, use **Reopen in Container** como sempre. Funciona com imagem, Dockerfile e Compose. Programas que montam `/var/run/docker.sock` dentro de um contêiner também recebem o nosso motor.
+
 ## No terminal
 
 Quem usa o Docker troca `docker` por `rustdock`. Os nomes e as opções são os mesmos:

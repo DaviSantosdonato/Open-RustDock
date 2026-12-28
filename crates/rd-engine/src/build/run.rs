@@ -145,22 +145,22 @@ impl Builder<'_> {
             files::adjust(&source, (0, 0), 0o755)?;
             binds.push(BindMount { source, target: argv[0].clone(), read_only: true, in_memory: false });
         }
-        let mut hosts = PathBuf::from("/etc/hosts");
+        // O passo usa a rede do computador, então os nomes também. Vão cópias:
+        // o sistema pode trocar os arquivos dele no meio do passo.
+        let mut names = Vec::from(["/etc/resolv.conf", "/etc/hosts"].map(|path| (path, crate::util::read_system_file(path))));
         if !self.opts.hosts.is_empty() {
-            let mut text = fs::read_to_string(&hosts).unwrap_or_default();
+            let text = names[1].1.get_or_insert_default();
             for (name, ip) in self.opts.hosts.iter().filter_map(|h| h.split_once([':', '='])) {
                 let gateway = if ip == "host-gateway" { "127.0.0.1" } else { ip.trim_matches(['[', ']']) };
                 text.push_str(&format!("\n{gateway}\t{name}\n"));
             }
-            hosts = self.work.join(random_hex(6));
-            fs::write(&hosts, text).map_err(|e| Error::io(&hosts, e))?;
-            files::adjust(&hosts, (0, 0), 0o644)?;
         }
-        for (target, file) in [("/etc/resolv.conf", PathBuf::from("/etc/resolv.conf")), ("/etc/hosts", hosts)] {
-            // O passo usa a rede do computador, então os nomes também.
-            if file.exists() {
-                binds.push(BindMount { target: target.into(), source: file, read_only: true, in_memory: false });
-            }
+        for (target, text) in names {
+            let Some(text) = text else { continue };
+            let source = self.work.join(random_hex(6));
+            fs::write(&source, text).map_err(|e| Error::io(&source, e))?;
+            files::adjust(&source, (0, 0), 0o644)?;
+            binds.push(BindMount { target: target.into(), source, read_only: true, in_memory: false });
         }
         // Dois builds não usam o mesmo cache juntos. Na mesma ordem sempre,
         // um não fica esperando o outro para sempre.

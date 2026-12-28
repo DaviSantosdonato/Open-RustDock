@@ -5,6 +5,7 @@
 mod grpc;
 mod run;
 mod session;
+mod windows;
 mod wire;
 
 use std::collections::HashMap;
@@ -166,7 +167,14 @@ async fn inner_session(hub: &Hub, id: String, input: &mut Input, output: &mut Ou
 pub fn control(api: &Arc<Api>, r: &Request, c: &mut Conn) -> anyhow::Result<()> {
     let stream = upgrade(r, c)?;
     runtime().block_on(async move {
-        let stream = tokio::net::UnixStream::from_std(stream)?;
+        let (from, mut to) = tokio::net::UnixStream::from_std(stream)?.into_split();
+        let (stream, near) = tokio::net::UnixStream::pair()?;
+        let (mut answers, requests) = near.into_split();
+        tokio::spawn(windows::fix(from, requests));
+        tokio::spawn(async move {
+            let _ = tokio::io::copy(&mut answers, &mut to).await;
+            let _ = to.shutdown().await;
+        });
         let mut builder = h2::server::Builder::new();
         builder.initial_window_size(1 << 20).initial_connection_window_size(4 << 20);
         let Ok(mut conn) = builder.handshake::<_, Bytes>(stream).await else { return Ok(()) };

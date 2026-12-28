@@ -246,6 +246,18 @@ pub fn parse_duration(text: &str) -> Option<Duration> {
     Duration::try_from_secs_f64(total).ok().filter(|_| !text.is_empty())
 }
 
+/// Um arquivo de `/etc` que o sistema refaz de vez em quando. O WSL apaga e
+/// cria o `resolv.conf` a cada programa que abre: por um instante, ele some.
+pub fn read_system_file(path: &str) -> Option<String> {
+    for _ in 0..10 {
+        match std::fs::read_to_string(path) {
+            Ok(text) if !text.is_empty() => return Some(text),
+            _ => std::thread::sleep(std::time::Duration::from_millis(10)),
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

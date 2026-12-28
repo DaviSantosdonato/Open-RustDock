@@ -394,6 +394,7 @@ impl Up<'_> {
                     // Com o nome do projeto, um `down -v` feito depois ainda o acha.
                     None => ("volume", self.engine.ensure_labeled_volume(None, true, self.labels(VOLUME, &m.target, &BTreeMap::new()))?.name),
                 },
+                Source::Path(path) if crate::parse::engine_socket(path)?.is_some() => ("bind", crate::parse::engine_socket(path)?.unwrap_or_default()),
                 Source::Path(path) => {
                     if !Path::new(path).exists() {
                         std::fs::create_dir_all(path).with_context(|| format!("criar a pasta {path}"))?;

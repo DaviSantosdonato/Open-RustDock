@@ -58,6 +58,9 @@ pub fn restart(v: &Value) -> Option<String> {
 
 /// `C:\pasta` de um cliente do Windows é `/mnt/c/pasta` aqui.
 fn from_windows(path: &str) -> String {
+    if let Ok(Some(socket)) = parse::engine_socket(path) {
+        return socket;
+    }
     let bytes = path.as_bytes();
     if bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/') {
         return format!("/mnt/{}{}", path[..1].to_ascii_lowercase(), path[2..].replace('\\', "/"));

@@ -28,6 +28,7 @@ quero "só leitura e /t" "$($D exec a sh -c 'touch /x 2>/dev/null || echo nao; t
 # exec
 quero "exec" "$($D exec -e Y=2 -w / a sh -c 'echo $X$Y; pwd; echo mal >&2' 2>/dev/null | xargs)" "12 /"
 $D exec a sh -c 'exit 5'; quero "exec: código" $? 5
+quero "exec -i responde antes de a entrada fechar" "$( (echo 'echo um'; sleep 1.5) | $D exec -i a sh | { read -r -t 1 x; echo "$x"; } )" um
 quero "exec -i" "$(echo oi | $D exec -i a cat)" oi
 quero "exec -t" "$(script -qec "stty rows 33 cols 77; $D exec -it a sh -c 'sleep 0.3; stty size'" /dev/null < /dev/null | grep -o '33 77')" "33 77"
 $D exec -d a sh -c 'echo feito > /t/d'; sleep 0.5; quero "exec -d" "$($D exec a cat /t/d)" feito

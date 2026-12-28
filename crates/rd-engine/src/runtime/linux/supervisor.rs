@@ -414,7 +414,7 @@ fn own_resolvers(net: &Network) -> String {
     };
     ["/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"]
         .iter()
-        .filter_map(|path| fs::read_to_string(path).ok().map(own))
+        .filter_map(|path| crate::util::read_system_file(path).map(own))
         .find(|text| text.contains("nameserver"))
         .unwrap_or_else(|| "nameserver 1.1.1.1\nnameserver 8.8.8.8\n".into())
 }
