@@ -3,6 +3,11 @@
 use super::*;
 use theme::Column;
 
+/// O que é do cluster se mexe na página dele.
+fn of_cluster(v: &Value) -> bool {
+    ["openworld.rustdock.kube", "openworld.rustdock.kube.claim"].iter().any(|k| v["labels"][k].is_string())
+}
+
 const IMAGES: [Column; 7] = [
     Column("", 18.0, 0.0, 9),
     Column("Nome", 180.0, 2.0, 9),
@@ -79,7 +84,7 @@ impl App {
         ui.vertical_centered(|ui| ui.label(theme::muted(&self.palette, "Nada encontrado.")));
     }
 
-    fn nothing_yet(&self, ui: &mut egui::Ui, icon: &str, about: &str) {
+    pub fn nothing_yet(&self, ui: &mut egui::Ui, icon: &str, about: &str) {
         ui.add_space(60.0);
         ui.vertical_centered(|ui| {
             ui.label(RichText::new(icon).size(40.0).color(self.palette.text3));
@@ -169,9 +174,10 @@ impl App {
             return self.nothing_yet(ui, ph::HARD_DRIVES, "Um volume guarda dados que continuam existindo quando o contêiner é removido.");
         }
         let shown: Vec<&Value> = items.iter().filter(|v| self.matches(&[text(v, "name")])).collect();
+        let own: Vec<&Value> = shown.iter().filter(|v| !of_cluster(v)).copied().collect();
         ui.horizontal(|ui| {
             theme::search(ui, &p, &mut self.search, "Buscar", 260.0);
-            self.selection(ui, &shown, "name", "volume", "volumes", WARNING, |name| json!({"action": "remove_volume", "name": name}));
+            self.selection(ui, &own, "name", "volume", "volumes", WARNING, |name| json!({"action": "remove_volume", "name": name}));
         });
         ui.add_space(4.0);
         if shown.is_empty() {
@@ -180,13 +186,16 @@ impl App {
         theme::Table::show(ui, &p, &VOLUMES, |ui, table| {
             for v in &shown {
                 let (name, used) = (text(v, "name"), v["in_use"].as_u64().unwrap_or(0));
+                let kube = of_cluster(v);
                 table.row(ui, &p, name, self.selected.contains(name), |ui, column| match column {
+                    0 | 5 if kube => {}
                     0 => self.tick(ui, name),
                     1 => {
                         theme::dot(ui, if used > 0 { p.success } else { p.text3 }, used > 0, if used > 0 { "Em uso" } else { "Sem uso" });
                         ui.add_space(2.0);
                         ui.add(egui::Label::new(theme::strong(name, 14.0)).truncate());
                     }
+                    2 if kube => theme::cell(ui, &p, format!("Kubernetes: {}", text(&v["labels"], "openworld.rustdock.kube.claim"))),
                     2 => theme::cell(ui, &p, match used {
                         0 => "sem uso".to_string(),
                         1 => "1 contêiner".to_string(),
@@ -220,7 +229,7 @@ impl App {
         }
         theme::Table::show(ui, &p, &NETWORKS, |ui, table| {
             for v in &shown {
-                let (name, builtin) = (text(v, "name"), v["builtin"].as_bool().unwrap_or(false));
+                let (name, builtin) = (text(v, "name"), v["builtin"].as_bool().unwrap_or(false) || of_cluster(v));
                 table.row(ui, &p, name, self.selected.contains(name), |ui, column| match column {
                     0 if !builtin => self.tick(ui, name),
                     1 => {
@@ -229,6 +238,7 @@ impl App {
                     2 => theme::cell(ui, &p, match name {
                         "host" => "usa a rede do computador",
                         "none" => "sem rede",
+                        _ if of_cluster(v) => "do Kubernetes",
                         _ if builtin => "padrão",
                         _ => "criada por você",
                     }),

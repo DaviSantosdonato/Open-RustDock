@@ -142,6 +142,30 @@ enum Request {
     ComposeDown {
         project: String,
     },
+    KubeOn {},
+    KubeOff {},
+    /// Apaga tudo do cluster, com os volumes.
+    KubeReset {},
+    KubeApply {
+        file: String,
+    },
+    KubeDelete {
+        kind: String,
+        ns: String,
+        name: String,
+    },
+    KubeScale {
+        kind: String,
+        ns: String,
+        name: String,
+        replicas: u32,
+    },
+    /// Troca os pods, um depois do outro.
+    KubeRestart {
+        kind: String,
+        ns: String,
+        name: String,
+    },
 }
 
 fn required(value: &str, field: &str) -> Result<()> {
@@ -220,15 +244,54 @@ fn project_containers(engine: &Engine, name: &str) -> Result<Vec<rd_engine::Cont
     Ok(list)
 }
 
+#[cfg(target_os = "linux")]
+use crate::kube::{command as kube, view::view as cluster};
+
+#[cfg(not(target_os = "linux"))]
+mod kube {
+    use super::*;
+    const WHY: &str = "o Kubernetes precisa do Linux";
+    pub fn turn_on(_: &Engine, _: Option<u16>, _: Option<String>, _: Option<String>) -> Result<String> {
+        bail!(WHY)
+    }
+    pub fn turn_off(_: &Engine) -> Result<()> {
+        bail!(WHY)
+    }
+    pub fn reset(_: &Engine) -> Result<()> {
+        bail!(WHY)
+    }
+    pub fn apply(_: &Engine, _: &str, _: &str, _: impl FnMut(String)) -> Result<()> {
+        bail!(WHY)
+    }
+    pub fn delete(_: &Engine, _: &str, _: &str, _: &str) -> Result<()> {
+        bail!(WHY)
+    }
+    pub fn change(_: &Engine, _: &str, _: &str, _: &str, _: &Value) -> Result<()> {
+        bail!(WHY)
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn cluster(_: &Engine, _: &[rd_engine::ContainerRecord]) -> Value {
+    json!({"state": "off", "error": ""})
+}
+
 fn snapshot(engine: &Engine) -> Result<Value> {
     let containers = engine.list_containers(true)?;
+    let shown = containers.iter().map(|c| {
+        let mut v = state_view(c);
+        // Os do cluster têm uma página só deles.
+        v["kube"] = json!(c.config.labels.contains_key(rd_engine::KUBE));
+        v
+    });
     Ok(json!({
         "info": engine.info()?,
         "runtime_supported": rd_engine::runtime::is_supported(),
-        "containers": containers.iter().map(state_view).collect::<Vec<_>>(),
+        "containers": shown.collect::<Vec<_>>(),
         "images": engine.list_images()?,
         "volumes": engine.list_volumes()?,
         "networks": engine.list_networks()?,
+        "kube": cluster(engine, &containers),
     }))
 }
 
@@ -493,6 +556,33 @@ fn execute(request: Request) -> Result<Value> {
         Request::ComposeRestart { project: name } => {
             let list = project_containers(&engine, &name)?;
             project(format!("Projeto {name} reiniciado"), |tell| compose::restart(&engine, list, None, tell))?
+        }
+        Request::KubeOn {} => json!({"message": kube::turn_on(&engine, None, None, None)?}),
+        Request::KubeOff {} => {
+            kube::turn_off(&engine)?;
+            json!({"message": "Kubernetes desligado. O que você criou continua guardado"})
+        }
+        Request::KubeReset {} => {
+            kube::reset(&engine)?;
+            json!({"message": "O cluster voltou a ser novo"})
+        }
+        Request::KubeApply { file } => {
+            let mut done = 0;
+            kube::apply(&engine, &file, "default", |_| done += 1)?;
+            json!({"message": if done == 1 { "1 objeto aplicado".to_string() } else { format!("{done} objetos aplicados") }})
+        }
+        Request::KubeDelete { kind, ns, name } => {
+            kube::delete(&engine, &kind, &ns, &name)?;
+            json!({"message": format!("{name} removido")})
+        }
+        Request::KubeScale { kind, ns, name, replicas } => {
+            kube::change(&engine, &kind, &ns, &name, &json!({"spec": {"replicas": replicas}}))?;
+            json!({"message": format!("{name} com {replicas} {}", if replicas == 1 { "cópia" } else { "cópias" })})
+        }
+        Request::KubeRestart { kind, ns, name } => {
+            let now = chrono::Utc::now().to_rfc3339();
+            kube::change(&engine, &kind, &ns, &name, &json!({"spec": {"template": {"metadata": {"annotations": {"kubectl.kubernetes.io/restartedAt": now}}}}}))?;
+            json!({"message": format!("Trocando os pods de {name}")})
         }
         Request::ComposeDown { project: name } => {
             project_containers(&engine, &name)?;

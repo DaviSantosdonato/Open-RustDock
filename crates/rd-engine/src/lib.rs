@@ -30,6 +30,8 @@ mod nft;
 /// Etiquetas do Compose, as mesmas do Docker.
 /// Marca o que faz parte do Kubernetes: contêineres, redes e volumes.
 pub const KUBE: &str = "openworld.rustdock.kube";
+/// De qual PersistentVolumeClaim é o volume.
+pub const KUBE_CLAIM: &str = "openworld.rustdock.kube.claim";
 pub const PROJECT: &str = "com.docker.compose.project";
 pub const SERVICE: &str = "com.docker.compose.service";
 

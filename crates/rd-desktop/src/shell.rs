@@ -37,6 +37,7 @@ impl App {
                 Page::Images => self.images(ui),
                 Page::Volumes => self.volumes(ui),
                 Page::Networks => self.networks(ui),
+                Page::Kubernetes => self.kubernetes(ui, ctx),
                 Page::Settings => self.settings(ui, ctx),
             });
         });
@@ -88,13 +89,16 @@ impl App {
             (Page::Volumes, "volumes", "volume", ph::HARD_DRIVES),
             (Page::Networks, "networks", "rede", ph::SHARE_NETWORK),
         ] {
-            for v in self.list(key) {
+            for v in self.list(key).iter().filter(|v| v["kube"] != true) {
                 let name = if page == Page::Images { image_name(v) } else { text(v, "name").to_string() };
                 if name.to_lowercase().contains(&wanted) {
                     let id = if page == Page::Containers { text(v, "id").to_string() } else { String::new() };
                     hits.push(Hit { icon, kind, name, page, id });
                 }
             }
+        }
+        for v in self.data["kube"]["pods"].as_array().into_iter().flatten().filter(|v| text(v, "name").contains(&wanted)) {
+            hits.push(Hit { icon: ph::STEERING_WHEEL, kind: "pod", name: text(v, "name").into(), page: Page::Kubernetes, id: text(v, "container").into() });
         }
         hits.truncate(8);
         let p = self.palette;
@@ -140,6 +144,7 @@ impl App {
             (Page::Images, ph::STACK, "Imagens"),
             (Page::Volumes, ph::HARD_DRIVES, "Volumes"),
             (Page::Networks, ph::SHARE_NETWORK, "Redes"),
+            (Page::Kubernetes, ph::STEERING_WHEEL, "Kubernetes"),
         ] {
             if theme::nav(ui, &p, icon, name, self.page == page, narrow).clicked() {
                 self.go(page);

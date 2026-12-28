@@ -95,6 +95,7 @@ impl App {
                     match *action {
                         "pull" => "Baixar",
                         "compose_up" => "Subir",
+                        "kube_apply" => "Aplicar",
                         _ => "Criar",
                     }
                 }
@@ -185,6 +186,7 @@ impl App {
                 let (field, doing) = match *action {
                     "pull" => ("image", format!("Baixando {value}")),
                     "compose_up" => ("file", "Lendo o projeto".to_string()),
+                    "kube_apply" => ("file", "Aplicando o arquivo".to_string()),
                     _ => ("name", format!("Criando {value}")),
                 };
                 self.act(ctx, value, &doing, json!({"action": action, field: value}));
@@ -192,7 +194,7 @@ impl App {
             Dialog::Confirm { payloads, .. } => {
                 self.selected.clear();
                 for payload in payloads {
-                    let target = ["id", "image", "name", "project"].iter().find_map(|k| payload[k].as_str()).unwrap_or("").to_string();
+                    let target = ["id", "image", "name", "project"].iter().find_map(|k| payload[k].as_str()).unwrap_or(if payload["action"] == "kube_reset" { "kube" } else { "" }).to_string();
                     self.act(ctx, &target, "Removendo", payload.clone());
                 }
             }

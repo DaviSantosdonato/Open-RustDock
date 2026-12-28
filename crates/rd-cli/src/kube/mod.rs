@@ -24,7 +24,9 @@ mod tls;
 mod volumes;
 
 pub mod command;
+pub mod view;
 
+use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, TcpListener};
 use std::os::unix::net::UnixStream;
@@ -218,14 +220,20 @@ fn tar_of(name: &str, bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Alguém pode ter limpado as imagens.
+fn ensure_pause(engine: &Engine) -> Result<()> {
+    if engine.ensure_image(PAUSE, None, PullPolicy::Never, None).is_err() {
+        engine.import_image(&tar_of("pause", &pause_program())[..], Some(PAUSE), None, &["ENTRYPOINT [\"/pause\"]".into()]).context("preparar a imagem que segura a rede")?;
+    }
+    Ok(())
+}
+
 impl Cluster {
     fn start(root: &Path, config: Config) -> Result<Arc<Cluster>> {
         config.check()?;
         let engine = Engine::open_at(root)?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port)).with_context(|| format!("a porta {} do computador já está em uso; escolha outra com --porta", config.port))?;
-        if engine.ensure_image(PAUSE, None, PullPolicy::Never, None).is_err() {
-            engine.import_image(&tar_of("pause", &pause_program())[..], Some(PAUSE), None, &["ENTRYPOINT [\"/pause\"]".into()]).context("preparar a imagem que segura a rede")?;
-        }
+        ensure_pause(&engine)?;
         let (authority, key) = tls::own_authority(&folder(&engine))?;
         let store = Store::open(folder(&engine).join("objects.json"))?;
         let net = Net::new(&config.pods, &config.services)?;
@@ -320,6 +328,9 @@ impl Cluster {
 
     /// Cria e liga um contêiner descrito como na API do Docker.
     fn launch(&self, name: &str, body: &Value) -> std::result::Result<ContainerRecord, Trouble> {
+        if text(body, "/Image") == PAUSE {
+            ensure_pause(&self.engine).map_err(|e| Trouble("CreateContainerError", crate::output::explain(&e)))?;
+        }
         let mut warnings = Vec::new();
         let made = crate::serve::create::options(&self.engine, Some(name.into()), None, body, &mut warnings).and_then(|o| Ok(self.engine.create_container(o)?));
         let made = made.map_err(|e| Trouble("CreateContainerError", crate::output::explain(&e)))?;
@@ -371,12 +382,15 @@ impl Cluster {
         // O roteador e quem segura a rede saem depois de quem usa.
         let all = pods::containers(&self, "");
         let (users, holders): (Vec<_>, Vec<_>) = all.iter().partition(|r| r.config.network.starts_with("container:"));
+        // Cada um tem o tempo que o pod dele pede, até o limite de sempre.
+        let waits: HashMap<String, u64> = self.store.list("Pod", "").iter().map(|p| (store::uid(p).to_string(), number(p, "/spec/terminationGracePeriodSeconds").unwrap_or(30).clamp(0, 10) as u64)).collect();
+        let patience = |r: &ContainerRecord| r.config.labels.get(pods::POD_UID).and_then(|u| waits.get(u)).copied().unwrap_or(10);
         // Quem só segura a rede não tem o que terminar.
-        for (part, wait) in [(users, 10), (holders, 0)] {
+        for (part, last) in [(users, false), (holders, true)] {
             // Todos juntos: quem demora para sair não atrasa os outros.
             std::thread::scope(|scope| {
                 for r in part {
-                    let engine = &self.engine;
+                    let (engine, wait) = (&self.engine, if last { 0 } else { patience(r) });
                     scope.spawn(move || {
                         let _ = engine.stop_container(&r.config.id, Some(wait));
                         let _ = engine.remove_container(&r.config.id, true, true);

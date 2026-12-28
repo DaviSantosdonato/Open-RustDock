@@ -8,6 +8,7 @@ mod dialogs;
 mod docker;
 mod engine;
 mod install;
+mod kube;
 mod lists;
 #[cfg(feature = "roteiro")]
 mod script;
@@ -37,7 +38,15 @@ enum Page {
     Images,
     Volumes,
     Networks,
+    Kubernetes,
     Settings,
+}
+
+/// O que fazer com o arquivo que a pessoa escolher.
+#[derive(Clone, Copy)]
+enum Choice {
+    Compose,
+    Kube,
 }
 
 /// Um pedido em andamento.
@@ -61,9 +70,8 @@ enum Message {
     Prepared(u64, Result<Watch, Problem>),
     Changed(u64, News),
     Progress(u64, String, Option<f32>),
-    /// O arquivo de projeto escolhido.
     #[cfg(windows)]
-    Picked(std::path::PathBuf),
+    Picked(std::path::PathBuf, Choice),
     Done(u64, Result<Value, String>),
     /// Algo para o contêiner que está aberto na tela.
     Heard(u64, Heard),
@@ -91,6 +99,8 @@ struct App {
     usage: Value,
     history: HashMap<String, VecDeque<(Instant, Value)>>,
     page: Page,
+    /// A aba aberta na página do Kubernetes.
+    view: kube::View,
     search: String,
     /// A busca do topo, que procura em tudo.
     find: String,
@@ -166,6 +176,7 @@ impl App {
             usage: Value::Null,
             history: HashMap::new(),
             page: Page::Containers,
+            view: kube::View::Pods,
             search: String::new(),
             find: String::new(),
             finding: false,
@@ -245,21 +256,28 @@ impl App {
         self.toast = Some((message.into(), error, Instant::now()));
     }
 
-    /// Escolhe o arquivo do Compose e sobe o que ele descreve.
-    fn open_project(&mut self, _ctx: &egui::Context) {
+    /// Escolhe o arquivo e sobe o que ele descreve.
+    fn pick(&mut self, _ctx: &egui::Context, choice: Choice) {
         #[cfg(windows)]
         {
             let (tx, ctx) = (self.tx.clone(), _ctx.clone());
             std::thread::spawn(move || {
-                let picker = rfd::FileDialog::new().set_title("Escolha o arquivo do projeto").add_filter("Compose (compose.yaml)", &["yaml", "yml"]);
+                let (title, kind) = match choice {
+                    Choice::Compose => ("Escolha o arquivo do projeto", "Compose (compose.yaml)"),
+                    Choice::Kube => ("Escolha o arquivo do Kubernetes", "Kubernetes (yaml)"),
+                };
+                let picker = rfd::FileDialog::new().set_title(title).add_filter(kind, &["yaml", "yml"]);
                 if let Some(path) = picker.pick_file() {
-                    let _ = tx.send(Message::Picked(path));
+                    let _ = tx.send(Message::Picked(path, choice));
                     ctx.request_repaint();
                 }
             });
         }
         #[cfg(not(windows))]
-        self.open(Dialog::Name { title: "Abrir projeto", label: "Arquivo do projeto", hint: "/home/eu/loja/compose.yaml", action: "compose_up", value: String::new() });
+        self.open(match choice {
+            Choice::Compose => Dialog::Name { title: "Abrir projeto", label: "Arquivo do projeto", hint: "/home/eu/loja/compose.yaml", action: "compose_up", value: String::new() },
+            Choice::Kube => Dialog::Name { title: "Aplicar arquivo", label: "Arquivo do Kubernetes", hint: "/home/eu/loja/web.yaml", action: "kube_apply", value: String::new() },
+        });
     }
 
     fn receive(&mut self, _ctx: &egui::Context) {
@@ -270,6 +288,12 @@ impl App {
                 Message::Prepared(_, Err(problem)) => self.status = Status::Failed(problem),
                 Message::Changed(_, News::Usage(usage)) => self.measure(usage),
                 Message::Changed(_, News::State(Ok(data))) => {
+                    let config = text(&data["kube"], "config");
+                    if !config.is_empty() && config != text(&self.data["kube"], "config") {
+                        if let Err(e) = backend::save_kubeconfig(config) {
+                            self.say(format!("Não deu para guardar o arquivo do kubectl: {e}"), true);
+                        }
+                    }
                     self.data = data;
                     self.status = Status::Ready;
                     let gone = |d: &Detail| !self.list("containers").iter().any(|c| text(c, "id") == d.id);
@@ -289,9 +313,13 @@ impl App {
                     }
                 }
                 #[cfg(windows)]
-                Message::Picked(path) => {
+                Message::Picked(path, choice) => {
                     let file = backend::linux_path(&path.to_string_lossy());
-                    self.act(_ctx, "", "Lendo o projeto", json!({"action": "compose_up", "file": file}));
+                    let (doing, action) = match choice {
+                        Choice::Compose => ("Lendo o projeto", "compose_up"),
+                        Choice::Kube => ("Aplicando o arquivo", "kube_apply"),
+                    };
+                    self.act(_ctx, "", doing, json!({"action": action, "file": file}));
                 }
                 Message::Done(id, result) => {
                     self.jobs.retain(|j| j.id != id);
@@ -584,17 +612,33 @@ mod tests {
             "images": [{"name": "nginx", "tag": "alpine", "size": 5}],
             "volumes": [{"name": "dados", "size": 5, "in_use": 1, "created": "2026-01-01T00:00:00Z"}],
             "networks": [{"name": "bridge", "builtin": true, "subnet": "172.17.0.0/16"}, {"name": "loja"}],
+            "kube": {
+                "state": "on", "address": "https://127.0.0.1:6443",
+                "pods": [{"name": "web-1", "ns": "default", "status": "Running", "ready": 1, "wanted": 1, "restarts": 0, "container": "a"}, {"name": "x", "ns": "a", "status": "CrashLoopBackOff"}],
+                "loads": [{"kind": "Deployment", "name": "web", "ns": "default", "ready": 1, "wanted": 2, "images": "nginx"}, {"kind": "CronJob", "name": "copia", "ns": "a", "schedule": "0 3 * * *"}],
+                "services": [{"name": "web", "ns": "default", "type": "NodePort", "ip": "10.96.0.9", "ports": [{"port": 80, "node": 30080, "protocol": "TCP"}, {"port": 53, "protocol": "UDP"}]}],
+            },
         });
         let usage = |n: u64| json!({"cpus": 4, "memory": 8_000_000_000u64, "containers": {"a": {"cpu": 1.5, "memory": n, "limit": 9, "received": n}}});
         app.measure(usage(1));
         app.measure(usage(2));
         for data in [Value::Null, full] {
             app.data = data;
-            for page in [Page::Containers, Page::Images, Page::Volumes, Page::Networks, Page::Settings] {
+            for page in [Page::Containers, Page::Images, Page::Volumes, Page::Networks, Page::Kubernetes, Page::Settings] {
                 app.go(page);
                 show(&mut app);
             }
         }
+        app.page = Page::Kubernetes;
+        for view in [kube::View::Pods, kube::View::Loads, kube::View::Services] {
+            app.view = view;
+            show(&mut app);
+        }
+        for state in ["off", "starting", "stopping", "waiting", "error"] {
+            app.data["kube"]["state"] = json!(state);
+            show(&mut app);
+        }
+        app.page = Page::Containers;
         app.selected.insert("a".into());
         app.closed.insert("loja".into());
         show(&mut app);

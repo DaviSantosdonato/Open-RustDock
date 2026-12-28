@@ -77,7 +77,12 @@ impl Engine {
     /// Nomes dos contêineres que usam o volume.
     fn volume_users(&self, name: &str) -> Result<Vec<String>> {
         let uses = |c: &crate::ContainerRecord| c.config.mounts.iter().any(|m| m.kind == "volume" && m.source == name);
-        Ok(self.list_containers(true)?.into_iter().filter(uses).map(|c| c.config.name).collect())
+        let mut users: Vec<String> = self.list_containers(true)?.into_iter().filter(uses).map(|c| c.config.name).collect();
+        // O cluster guarda os dados mesmo desligado e sem pod nenhum.
+        if let Some(claim) = self.get_volume(name)?.labels.get(crate::KUBE_CLAIM) {
+            users.push(format!("Kubernetes ({claim})"));
+        }
+        Ok(users)
     }
 
     pub fn list_volumes(&self) -> Result<Vec<Volume>> {
@@ -91,7 +96,7 @@ impl Engine {
                 Volume {
                     mountpoint: data.display().to_string(),
                     size: self.recent_size(&data),
-                    in_use: mounts.iter().filter(|m| m.source == meta.name).count(),
+                    in_use: mounts.iter().filter(|m| m.source == meta.name).count() + usize::from(meta.labels.contains_key(crate::KUBE_CLAIM)),
                     name: meta.name,
                     created: meta.created,
                     anonymous: meta.anonymous,

@@ -23,10 +23,10 @@ impl App {
                 app.open(Dialog::New(Box::default()));
             }
             if theme::secondary(ui, &p, ph::FOLDER_OPEN, "Abrir projeto").on_hover_text("Sobe os contêineres de um compose.yaml").clicked() {
-                app.open_project(ctx);
+                app.pick(ctx, Choice::Compose);
             }
         });
-        let items = self.list("containers").to_vec();
+        let items: Vec<Value> = self.list("containers").iter().filter(|c| c["kube"] != true).cloned().collect();
         if items.is_empty() {
             return self.welcome(ui);
         }

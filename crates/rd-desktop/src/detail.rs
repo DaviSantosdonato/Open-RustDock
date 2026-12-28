@@ -164,7 +164,9 @@ impl App {
             d.tab = tab;
             return;
         }
-        self.page = Page::Containers;
+        // Quem veio de um pod volta para os pods.
+        let of_cluster = self.list("containers").iter().any(|c| text(c, "id") == id && c["kube"] == true);
+        self.page = if of_cluster { Page::Kubernetes } else { Page::Containers };
         self.next_job += 1;
         self.detail = Some(Detail {
             id: id.into(),
@@ -203,7 +205,8 @@ impl App {
         let (color, about) = condition(&p, &c);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            if theme::link(ui, &p, "Contêineres", egui::FontId::proportional(13.0), p.primary_ink).clicked() && !self.unsaved() {
+            let above = if c["kube"] == true { "Kubernetes" } else { "Contêineres" };
+            if theme::link(ui, &p, above, egui::FontId::proportional(13.0), p.primary_ink).clicked() && !self.unsaved() {
                 self.detail = None;
             }
             ui.label(theme::note(&p, "/"));

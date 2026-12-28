@@ -43,6 +43,7 @@ struct Api {
 impl Api {
     fn open(engine: &Engine) -> Result<Api> {
         let config = Config::read(engine).filter(|c| c.on).ok_or_else(|| anyhow!("o Kubernetes está desligado; ligue com `rustdock kube on`"))?;
+        ensure!(State::read(engine).alive(), "o Kubernetes está ligado, mas o motor não está atendendo; abra o aplicativo ou use `rustdock serve`");
         let http = Client::builder().no_proxy().timeout(None).add_root_certificate(reqwest::Certificate::from_pem(authority(engine)?.as_bytes())?).build()?;
         Ok(Api { http, base: format!("https://127.0.0.1:{}", config.port), token: config.token })
     }
@@ -123,40 +124,94 @@ fn print_table(table: &Value, with_space: bool) {
     }
 }
 
+/// Liga e espera. Sem motor atendendo, fica anotado para quando houver.
+pub fn turn_on(engine: &Engine, port: Option<u16>, pods: Option<String>, services: Option<String>) -> Result<String> {
+    let mut config = Config::read(engine).unwrap_or_default();
+    let before = config.clone();
+    config.on = true;
+    config.port = port.unwrap_or(config.port);
+    config.pods = pods.unwrap_or(config.pods);
+    config.services = services.unwrap_or(config.services);
+    config.check()?;
+    let state = State::read(engine);
+    if config != before || state.state != "on" {
+        config.asked = random_hex(8);
+        // O que estava escrito não vale para agora.
+        State { state: "starting".into(), error: String::new(), engine: state.engine }.save(engine);
+        config.write(engine)?;
+    }
+    if !state.alive() {
+        return Ok("Kubernetes ligado; ele começa quando o motor estiver atendendo (`rustdock serve` ou `rustdock service install`)".into());
+    }
+    wait_for(engine, "on", 90)?;
+    Ok(format!("Kubernetes ligado em https://127.0.0.1:{}", config.port))
+}
+
+pub fn turn_off(engine: &Engine) -> Result<()> {
+    if let Some(config) = Config::read(engine) {
+        Config { on: false, ..config }.write(engine)?;
+    }
+    if State::read(engine).alive() {
+        wait_for(engine, "off", 120)?;
+    }
+    Ok(())
+}
+
+/// Apaga tudo o que o cluster guarda, com os volumes.
+pub fn reset(engine: &Engine) -> Result<()> {
+    let before = Config::read(engine).ok_or_else(|| anyhow!("o Kubernetes nunca foi ligado aqui"))?;
+    turn_off(engine)?;
+    for v in engine.list_volumes()? {
+        if v.labels.contains_key(rd_engine::KUBE_CLAIM) {
+            engine.remove_volume(&v.name, true)?;
+        }
+    }
+    for old in ["objects.json", "pods"] {
+        let old = folder(engine).join(old);
+        let _ = if old.is_dir() { std::fs::remove_dir_all(old) } else { std::fs::remove_file(old) };
+    }
+    if before.on {
+        turn_on(engine, None, None, None)?;
+    }
+    Ok(())
+}
+
+/// Cria ou muda o que está no arquivo, na ordem dele. Diz o que houve com cada um.
+pub fn apply(engine: &Engine, file: &str, ns: &str, mut say: impl FnMut(String)) -> Result<()> {
+    let api = Api::open(engine)?;
+    for (kind, o) in objects(file, ns)? {
+        let at = path(kind, space(&o), name(&o));
+        let before = api.ask("GET", &at, "", "application/json", None).ok().and_then(|r| r.json::<Value>().ok());
+        let after: Value = api.ask("PATCH", &format!("{at}?fieldManager=rustdock&force=true&fieldValidation=Strict"), "application/apply-patch+yaml", "application/json", Some(&o))?.json()?;
+        let what = match before {
+            None => "criado",
+            Some(b) if b["metadata"]["resourceVersion"] == after["metadata"]["resourceVersion"] => "sem mudança",
+            Some(_) => "mudado",
+        };
+        say(format!("{}/{} {what}", kind.full_name(), name(&o)));
+    }
+    Ok(())
+}
+
+pub fn delete(engine: &Engine, kind: &str, ns: &str, name: &str) -> Result<()> {
+    Api::open(engine)?.ask("DELETE", &path(kind_named(kind)?, ns, name), "", "application/json", None).map(drop)
+}
+
+/// Uma mudança pequena, que só diz os campos que mudam.
+pub fn change(engine: &Engine, kind: &str, ns: &str, name: &str, fields: &Value) -> Result<()> {
+    Api::open(engine)?.ask("PATCH", &path(kind_named(kind)?, ns, name), "application/merge-patch+json", "application/json", Some(fields)).map(drop)
+}
+
 pub fn run(engine: &Engine, command: KubeCmd) -> Result<i32> {
     match command {
         KubeCmd::On { porta, rede, servicos } => {
-            let mut config = Config::read(engine).unwrap_or_default();
-            let before = config.clone();
-            config.on = true;
-            if let Some(port) = porta {
-                config.port = port;
+            println!("{}", turn_on(engine, porta, rede, servicos)?);
+            if State::read(engine).alive() {
+                println!("Para o kubectl: export KUBECONFIG={}", folder(engine).join("config").display());
             }
-            config.pods = rede.unwrap_or(config.pods);
-            config.services = servicos.unwrap_or(config.services);
-            config.check()?;
-            let state = State::read(engine);
-            if config != before || state.state != "on" {
-                config.asked = random_hex(8);
-                // O que estava escrito não vale para agora.
-                State { state: "starting".into(), error: String::new(), engine: state.engine }.save(engine);
-                config.write(engine)?;
-            }
-            if !state.alive() {
-                println!("Kubernetes ligado; ele começa quando o motor estiver atendendo (`rustdock serve` ou `rustdock service install`).");
-                return Ok(0);
-            }
-            wait_for(engine, "on", 90)?;
-            println!("Kubernetes ligado em https://127.0.0.1:{}", config.port);
-            println!("Para o kubectl: export KUBECONFIG={}", folder(engine).join("config").display());
         }
         KubeCmd::Off => {
-            if let Some(config) = Config::read(engine) {
-                Config { on: false, ..config }.write(engine)?;
-            }
-            if State::read(engine).alive() {
-                wait_for(engine, "off", 120)?;
-            }
+            turn_off(engine)?;
             println!("Kubernetes desligado. O que você criou continua guardado.");
         }
         KubeCmd::Status => {
@@ -180,41 +235,11 @@ pub fn run(engine: &Engine, command: KubeCmd) -> Result<i32> {
         }
         KubeCmd::Reset { sim } => {
             ensure!(sim, "isto apaga tudo do cluster, até os volumes; confirme com `rustdock kube reset --sim`");
-            let before = Config::read(engine).ok_or_else(|| anyhow!("o Kubernetes nunca foi ligado aqui"))?;
-            Config { on: false, ..before.clone() }.write(engine)?;
-            if State::read(engine).alive() {
-                wait_for(engine, "off", 120)?;
-            }
-            for v in engine.list_volumes()? {
-                if v.labels.contains_key("openworld.rustdock.kube.claim") {
-                    engine.remove_volume(&v.name, true)?;
-                }
-            }
-            for old in ["objects.json", "pods"] {
-                let old = folder(engine).join(old);
-                let _ = if old.is_dir() { std::fs::remove_dir_all(old) } else { std::fs::remove_file(old) };
-            }
-            Config { asked: random_hex(8), ..before.clone() }.write(engine)?;
-            if before.on && State::read(engine).alive() {
-                wait_for(engine, "on", 90)?;
-            }
+            reset(engine)?;
             println!("O cluster voltou a ser novo.");
         }
         KubeCmd::Config => print!("{}", Config::read(engine).ok_or_else(|| anyhow!("ligue primeiro com `rustdock kube on`"))?.kubeconfig(&authority(engine)?)),
-        KubeCmd::Apply { file, namespace } => {
-            let api = Api::open(engine)?;
-            for (kind, o) in objects(&file, &namespace)? {
-                let at = path(kind, space(&o), name(&o));
-                let before = api.ask("GET", &at, "", "application/json", None).ok().and_then(|r| r.json::<Value>().ok());
-                let after: Value = api.ask("PATCH", &format!("{at}?fieldManager=rustdock&force=true&fieldValidation=Strict"), "application/apply-patch+yaml", "application/json", Some(&o))?.json()?;
-                let what = match before {
-                    None => "criado",
-                    Some(b) if b["metadata"]["resourceVersion"] == after["metadata"]["resourceVersion"] => "sem mudança",
-                    Some(_) => "mudado",
-                };
-                println!("{}/{} {what}", kind.full_name(), name(&o));
-            }
-        }
+        KubeCmd::Apply { file, namespace } => apply(engine, &file, &namespace, |line| println!("{line}"))?,
         KubeCmd::Delete { file, what, namespace } => {
             let api = Api::open(engine)?;
             let targets: Vec<(&Kind, String, String)> = match (&file, what.as_slice()) {

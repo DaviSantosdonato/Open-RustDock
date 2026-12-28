@@ -64,6 +64,40 @@ pub fn save(c: &Connection) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
+/// O arquivo que o `kubectl` lê para chegar no nosso cluster.
+pub fn kubeconfig() -> Option<PathBuf> {
+    settings_path().map(|p| p.with_file_name("kubeconfig"))
+}
+
+/// A chave do cluster está dentro: só o dono lê.
+fn private(file: &std::path::Path, text: &str) -> std::io::Result<()> {
+    std::fs::write(file, text)?;
+    #[cfg(unix)]
+    std::fs::set_permissions(file, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    Ok(())
+}
+
+/// Guarda o nosso e, se a pessoa não tem nenhum, põe também no lugar em que o
+/// `kubectl` procura sozinho. O que já existe lá não é nosso para mexer.
+pub fn save_kubeconfig(text: &str) -> std::io::Result<()> {
+    let Some(ours) = kubeconfig() else { return Ok(()) };
+    let before = std::fs::read(&ours).ok();
+    std::fs::create_dir_all(ours.parent().unwrap_or(&ours))?;
+    private(&ours, text)?;
+    // O roteiro de teste não mexe na pasta da pessoa.
+    if cfg!(feature = "roteiro") {
+        return Ok(());
+    }
+    let Some(usual) = ours.parent().and_then(|p| p.parent()).map(|home| home.join(".kube").join("config")) else { return Ok(()) };
+    let now = std::fs::read(&usual);
+    let missing = now.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    if missing || now.is_ok_and(|now| Some(now) == before) {
+        std::fs::create_dir_all(usual.parent().unwrap_or(&usual))?;
+        private(&usual, text)?;
+    }
+    Ok(())
+}
+
 /// Não deixa piscar uma janela preta a cada pedido.
 pub fn hidden(cmd: &mut Command) -> &mut Command {
     #[cfg(windows)]

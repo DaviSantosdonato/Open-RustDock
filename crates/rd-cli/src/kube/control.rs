@@ -614,7 +614,7 @@ fn claims(c: &Cluster) {
         if claim["status"]["phase"] == "Bound" {
             continue;
         }
-        let mark = [("openworld.rustdock.kube.claim".to_string(), format!("{}/{}", space(&claim), name(&claim)))];
+        let mark = [(rd_engine::KUBE_CLAIM.to_string(), format!("{}/{}", space(&claim), name(&claim)))];
         if let Err(e) = c.engine.ensure_labeled_volume(Some(&volume), false, mark.into()) {
             c.event(&claim, "Warning", "ProvisioningFailed", &e.to_string(), "rustdock", String::new());
             continue;

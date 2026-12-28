@@ -45,8 +45,10 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 
 ## Etapa 4: o pacote completo do Docker Desktop
 
-- [ ] Kubernetes local: ligar um cluster com um botão e ver pods, serviços e deployments no aplicativo. O caminho é o motor falar CRI, a interface que o Kubernetes usa com qualquer motor. O Kubernetes em si é um projeto aberto escrito em Go; o que é nosso, em Rust, é o motor por baixo, a instalação e a tela.
-- [ ] Aplicar arquivos do Kubernetes (`apply`, `get`, `logs`, `delete`) e gerar esses arquivos a partir de um Compose.
+- [x] Kubernetes local: ligar um cluster de um nó com um botão e ver pods, Services e cargas no aplicativo. O cluster é nosso, escrito em Rust dentro do motor, e é testado com o `kubectl` oficial.
+- [x] Aplicar arquivos do Kubernetes pela tela, pelo `kubectl` e pelo `rustdock kube` (`apply`, `get`, `logs`, `delete`).
+- [ ] Kubernetes: Ingress, tipos novos (CRD), escala automática, NetworkPolicy e teste com o Helm.
+- [ ] Gerar arquivos do Kubernetes a partir de um Compose.
 - [x] Terminal dentro do contêiner e navegação pelos arquivos dele, no próprio aplicativo.
 - [ ] Busca de falhas conhecidas nas imagens, com a lista do que vem dentro (SBOM).
 - [ ] Extensões, ambientes de desenvolvimento e modelos de IA em contêiner, ligados ao Open LLMs.
@@ -54,7 +56,7 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 
 ## Etapa 5: Enterprise, larga escala
 
-- [ ] Kubernetes com vários servidores usando o nosso motor, para quem já trabalha com ele.
+- [ ] Kubernetes com vários servidores.
 - [ ] Vários servidores como um só: nós, serviços, réplicas e rede entre máquinas.
 - [ ] Atualização sem parar o serviço e volta automática quando dá errado.
 - [ ] Continua funcionando se um servidor gerente cair (consenso Raft).
