@@ -379,25 +379,7 @@ impl Cluster {
             std::thread::sleep(Duration::from_millis(50));
         }
         self.net.close();
-        // O roteador e quem segura a rede saem depois de quem usa.
-        let all = pods::containers(&self, "");
-        let (users, holders): (Vec<_>, Vec<_>) = all.iter().partition(|r| r.config.network.starts_with("container:"));
-        // Cada um tem o tempo que o pod dele pede, até o limite de sempre.
-        let waits: HashMap<String, u64> = self.store.list("Pod", "").iter().map(|p| (store::uid(p).to_string(), number(p, "/spec/terminationGracePeriodSeconds").unwrap_or(30).clamp(0, 10) as u64)).collect();
-        let patience = |r: &ContainerRecord| r.config.labels.get(pods::POD_UID).and_then(|u| waits.get(u)).copied().unwrap_or(10);
-        // Quem só segura a rede não tem o que terminar.
-        for (part, last) in [(users, false), (holders, true)] {
-            // Todos juntos: quem demora para sair não atrasa os outros.
-            std::thread::scope(|scope| {
-                for r in part {
-                    let (engine, wait) = (&self.engine, if last { 0 } else { patience(r) });
-                    scope.spawn(move || {
-                        let _ = engine.stop_container(&r.config.id, Some(wait));
-                        let _ = engine.remove_container(&r.config.id, true, true);
-                    });
-                }
-            });
-        }
+        let _ = sweep(&self.engine, &self.store.list("Pod", ""));
         // Ninguém mais está de pé, e a próxima vez precisa saber.
         for p in self.store.list("Pod", "") {
             self.store.change("Pod", space(&p), name(&p), |p| {
@@ -408,9 +390,41 @@ impl Cluster {
                 }
             });
         }
-        let _ = self.engine.remove_network(&self.config.network());
         let _ = self.store.save();
     }
+}
+
+/// Tira os contêineres e as redes do cluster. O que foi criado e os volumes ficam.
+fn sweep(engine: &Engine, pods: &[Value]) -> Result<()> {
+    // Cada um tem o tempo que o pod dele pede, até o limite de sempre.
+    let waits: HashMap<&str, u64> = pods.iter().map(|p| (uid(p), number(p, "/spec/terminationGracePeriodSeconds").unwrap_or(30).clamp(0, 10) as u64)).collect();
+    let patience = |r: &ContainerRecord| r.config.labels.get(pods::POD_UID).and_then(|u| waits.get(u.as_str())).copied().unwrap_or(10);
+    let mut all = engine.list_containers(true)?;
+    all.retain(|r| r.config.labels.contains_key(KUBE));
+    // O roteador e quem segura a rede saem depois de quem usa, e não têm o que terminar.
+    let (users, holders): (Vec<_>, Vec<_>) = all.iter().partition(|r| r.config.network.starts_with("container:"));
+    for (part, last) in [(users, false), (holders, true)] {
+        // Todos juntos: quem demora para sair não atrasa os outros.
+        std::thread::scope(|scope| {
+            for r in part {
+                let wait = if last { 0 } else { patience(r) };
+                scope.spawn(move || {
+                    let _ = engine.stop_container(&r.config.id, Some(wait));
+                    let _ = engine.remove_container(&r.config.id, true, true);
+                });
+            }
+        });
+    }
+    for n in engine.list_networks()?.iter().filter(|n| n.labels.contains_key(KUBE)) {
+        engine.remove_network(&n.name)?;
+    }
+    Ok(())
+}
+
+/// Desliga sem o motor: ele pode ter saído e deixado os pods rodando.
+fn sweep_saved(engine: &Engine) -> Result<()> {
+    let store = Store::open(folder(engine).join("objects.json"))?;
+    sweep(engine, &store.list("Pod", ""))
 }
 
 /// Fica de olho na configuração e liga ou desliga o cluster.
@@ -418,6 +432,9 @@ pub fn watch(root: PathBuf) {
     let Ok(engine) = Engine::open_at(&root) else { return };
     let mut running: Option<Arc<Cluster>> = None;
     let mut failed: Option<Config> = None;
+    if Config::read(&engine).is_some_and(|c| !c.on) {
+        let _ = sweep_saved(&engine);
+    }
     State::write(&engine, "off", "");
     loop {
         let wanted = Config::read(&engine).filter(|c| c.on);

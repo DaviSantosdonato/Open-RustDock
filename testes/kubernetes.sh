@@ -131,6 +131,11 @@ k delete pod banco-0 >/dev/null; ate "o pod volta com o mesmo nome" 'k get pod b
 $R kube off < /dev/null >/dev/null; quero "desligado não sobra contêiner" "$($R ps -aq | wc -l)" 0; quero "nem rede" "$($R network ls | grep -c kube)" 0
 $R kube on < /dev/null >/dev/null; ate "ligado de novo, tudo volta" 'k get pod banco-0 -o "jsonpath={.status.containerStatuses[0].ready}"' true; quero "com os dados" "$(k exec banco-0 -- cat /d/x)" guardado
 
+# Com o motor parado também desliga de verdade.
+kill $W; wait $W 2>/dev/null; quero "sem o motor os pods continuam" "$([ $($R ps -q | wc -l) -gt 4 ] && echo sim)" sim
+$R kube off < /dev/null >/dev/null; quero "e desligar sem ele não deixa nada" "$($R ps -aq | wc -l) $($R network ls | grep -c kube)" "0 0"
+$R kube on < /dev/null >/dev/null; liga; ate "volta quando o motor abre" 'k get pod banco-0 -o "jsonpath={.status.containerStatuses[0].ready}"' true; quero "ainda com os dados" "$(k exec banco-0 -- cat /d/x)" guardado
+
 # Sem o kubectl também dá.
 tem "rustdock kube get" "$($R kube get deploy < /dev/null)" web; quero "rustdock kube apply" "$($R kube apply -f cx-kt/tudo.yaml 2>&1 < /dev/null | grep -v 'sem mudança')" ""
 k rollout status deploy/web --timeout=35s >/dev/null; tem "rustdock kube logs" "$($R kube logs $(k get pod -l app=web -o 'jsonpath={.items[0].metadata.name}') -c web < /dev/null)" "subiu"

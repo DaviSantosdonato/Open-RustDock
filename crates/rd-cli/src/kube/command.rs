@@ -152,9 +152,9 @@ pub fn turn_off(engine: &Engine) -> Result<()> {
         Config { on: false, ..config }.write(engine)?;
     }
     if State::read(engine).alive() {
-        wait_for(engine, "off", 120)?;
+        return wait_for(engine, "off", 120).map(drop);
     }
-    Ok(())
+    super::sweep_saved(engine)
 }
 
 /// Apaga tudo o que o cluster guarda, com os volumes.
