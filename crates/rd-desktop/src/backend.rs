@@ -81,19 +81,21 @@ fn private(file: &std::path::Path, text: &str) -> std::io::Result<()> {
 /// `kubectl` procura sozinho. O que já existe lá não é nosso para mexer.
 pub fn save_kubeconfig(text: &str) -> std::io::Result<()> {
     let Some(ours) = kubeconfig() else { return Ok(()) };
-    let before = std::fs::read(&ours).ok();
-    std::fs::create_dir_all(ours.parent().unwrap_or(&ours))?;
-    private(&ours, text)?;
     // O roteiro de teste não mexe na pasta da pessoa.
-    if cfg!(feature = "roteiro") {
-        return Ok(());
-    }
-    let Some(usual) = ours.parent().and_then(|p| p.parent()).map(|home| home.join(".kube").join("config")) else { return Ok(()) };
-    let now = std::fs::read(&usual);
+    let home = ours.parent().and_then(|p| p.parent()).filter(|_| !cfg!(feature = "roteiro"));
+    place_kubeconfig(&ours, home.map(|h| h.join(".kube").join("config")).as_deref(), text)
+}
+
+fn place_kubeconfig(ours: &std::path::Path, usual: Option<&std::path::Path>, text: &str) -> std::io::Result<()> {
+    let before = std::fs::read(ours).ok();
+    std::fs::create_dir_all(ours.parent().unwrap_or(ours))?;
+    private(ours, text)?;
+    let Some(usual) = usual else { return Ok(()) };
+    let now = std::fs::read(usual);
     let missing = now.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
     if missing || now.is_ok_and(|now| Some(now) == before) {
-        std::fs::create_dir_all(usual.parent().unwrap_or(&usual))?;
-        private(&usual, text)?;
+        std::fs::create_dir_all(usual.parent().unwrap_or(usual))?;
+        private(usual, text)?;
     }
     Ok(())
 }
@@ -333,5 +335,21 @@ mod tests {
             .unwrap_err()
             .contains("falhou"));
         assert!(decode(b"", b"not found").unwrap_err().contains("not found"));
+    }
+
+    #[test]
+    fn never_touches_the_kubectl_file_of_the_person() {
+        let home = std::env::temp_dir().join(format!("rustdock-kube-{}", std::process::id()));
+        let (ours, usual) = (home.join("a").join("kubeconfig"), home.join("b").join("config"));
+        let read = || std::fs::read_to_string(&usual).unwrap();
+        place_kubeconfig(&ours, Some(&usual), "um").unwrap();
+        assert_eq!(read(), "um");
+        // Este ainda é o nosso: acompanha a chave nova.
+        place_kubeconfig(&ours, Some(&usual), "dois").unwrap();
+        assert_eq!(read(), "dois");
+        std::fs::write(&usual, "da pessoa").unwrap();
+        place_kubeconfig(&ours, Some(&usual), "tres").unwrap();
+        assert_eq!((read().as_str(), std::fs::read_to_string(&ours).unwrap().as_str()), ("da pessoa", "tres"));
+        std::fs::remove_dir_all(home).unwrap();
     }
 }
