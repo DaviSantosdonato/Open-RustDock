@@ -25,10 +25,10 @@ sha2.workspace = true
 yaml-rust2.workspace = true
 reqwest.workspace = true
 hex.workspace = true
+chrono.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
-chrono.workspace = true
 miniz_oxide = "0.8"
 sha1.workspace = true
 # O BuildKit conversa por gRPC, que é HTTP/2 com mensagens em protobuf.

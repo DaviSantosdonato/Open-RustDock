@@ -358,8 +358,8 @@ impl Project {
 
         for service in services.values() {
             let at = format!("services.{}", service.name);
-            for dependency in service.depends_on.iter().filter(|(d, how)| how.required && !services.contains_key(*d)) {
-                bail!("{at}.depends_on: o serviço {} não existe", dependency.0);
+            if let Some((missing, _)) = service.depends_on.iter().find(|(d, how)| how.required && !services.contains_key(*d)) {
+                bail!("{at}.depends_on: o serviço {missing} não existe");
             }
             for network in service.networks.keys() {
                 if network == "default" {
