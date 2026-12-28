@@ -24,6 +24,7 @@ pub mod stats;
 
 pub use control::Changes;
 pub use files::{add_text, pack, tar_to, unpack, CommitOptions, FileStat};
+pub use tar::Builder;
 pub use health::{Health, Healthcheck, HealthOptions};
 pub use lifecycle::ExecOptions;
 pub use logs::{LogOptions, LogPiece};

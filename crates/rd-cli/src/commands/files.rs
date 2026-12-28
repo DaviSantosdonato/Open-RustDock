@@ -11,14 +11,14 @@ use rd_engine::Engine;
 
 use crate::args::{CommitArgs, CpArgs, ExportArgs, ImportArgs, LoadArgs, OneContainer, SaveArgs};
 
-enum Place<'a> {
+pub enum Place<'a> {
     Here(&'a str),
     Inside(&'a str, &'a str),
     /// `-`: um tar pela entrada ou pela saída.
     Stream,
 }
 
-fn place(text: &str) -> Place<'_> {
+pub fn place(text: &str) -> Place<'_> {
     if text == "-" {
         return Place::Stream;
     }

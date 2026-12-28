@@ -14,6 +14,12 @@ use rd_engine::PullPolicy;
     long_about = "Open RustDock: contêineres Linux com motor próprio em Rust, sem Docker, containerd ou runc por baixo.\n\nOs dados ficam em ~/.rustdock, ou na pasta indicada em RUSTDOCK_HOME. Contêineres rodam no Linux. No Windows este programa cuida de imagens e registros, e o aplicativo Open RustDock roda os contêineres pelo WSL 2."
 )]
 pub struct Cli {
+    /// Usa outro computador, só neste comando (ssh://usuário@computador)
+    #[arg(short = 'H', long, value_name = "ENDEREÇO")]
+    pub host: Option<String>,
+    /// Usa este contexto, só neste comando (veja rustdock context)
+    #[arg(short = 'c', long, value_name = "NOME", conflicts_with = "host")]
+    pub context: Option<String>,
     #[command(subcommand)]
     pub command: Cmd,
 }
@@ -142,6 +148,12 @@ pub enum Cmd {
     /// Kubernetes neste computador: liga, desliga e mexe no cluster
     #[command(subcommand)]
     Kube(KubeCmd),
+    /// Outros computadores: guarda o endereço e escolhe onde os comandos valem
+    #[command(subcommand)]
+    Context(ContextCmd),
+    /// O outro lado de um comando feito por SSH
+    #[command(name = "__remote", hide = true, subcommand)]
+    Remote(RemoteCmd),
     /// Deixa o motor ligado junto com o Linux
     Service {
         #[command(subcommand)]
@@ -178,6 +190,99 @@ pub enum Cmd {
     Init,
     #[command(name = "__exec", hide = true)]
     ExecInternal,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ContextCmd {
+    /// Guarda outro computador, que precisa ter SSH e o Open RustDock
+    Create {
+        #[arg(value_name = "NOME")]
+        name: String,
+        /// ssh://usuário@computador[:porta]
+        #[arg(value_name = "ENDEREÇO")]
+        host: Option<String>,
+        /// O endereço como no Docker: host=ssh://usuário@computador
+        #[arg(long, value_name = "OPÇÕES", conflicts_with = "host")]
+        docker: Option<String>,
+        /// Um lembrete, que aparece na lista
+        #[arg(long, value_name = "TEXTO")]
+        description: Option<String>,
+        /// Onde está o rustdock no outro computador, se não estiver no PATH
+        #[arg(long, value_name = "CAMINHO")]
+        program: Option<String>,
+    },
+    /// Muda o endereço, o lembrete ou o caminho do programa
+    Update {
+        #[arg(value_name = "NOME")]
+        name: String,
+        /// ssh://usuário@computador[:porta]
+        #[arg(value_name = "ENDEREÇO")]
+        host: Option<String>,
+        /// O endereço como no Docker: host=ssh://usuário@computador
+        #[arg(long, value_name = "OPÇÕES", conflicts_with = "host")]
+        docker: Option<String>,
+        /// Um lembrete, que aparece na lista
+        #[arg(long, value_name = "TEXTO")]
+        description: Option<String>,
+        /// Onde está o rustdock no outro computador, se não estiver no PATH
+        #[arg(long, value_name = "CAMINHO")]
+        program: Option<String>,
+    },
+    /// Lista os contextos
+    #[command(alias = "list")]
+    Ls {
+        /// Mostra só os nomes
+        #[arg(short = 'q', long)]
+        quiet: bool,
+    },
+    /// Passa a usar este contexto (default é este computador)
+    Use {
+        #[arg(value_name = "NOME")]
+        name: String,
+    },
+    /// Mostra o nome do contexto de agora
+    Show,
+    /// Mostra os detalhes de contextos (JSON)
+    Inspect {
+        #[arg(value_name = "NOME")]
+        names: Vec<String>,
+    },
+    /// Esquece contextos; nada muda no outro computador
+    #[command(alias = "remove")]
+    Rm {
+        /// Mesmo que esteja em uso
+        #[arg(short = 'f', long)]
+        force: bool,
+        #[arg(required = true, value_name = "NOME")]
+        names: Vec<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RemoteCmd {
+    Version,
+    Mark {
+        folder: String,
+    },
+    Receive {
+        folder: String,
+    },
+    Run {
+        folder: String,
+        #[arg(long)]
+        inside: Option<String>,
+        #[arg(long)]
+        keep: bool,
+        #[arg(last = true)]
+        words: Vec<String>,
+    },
+    Send {
+        folder: String,
+        name: String,
+    },
+    Forget {
+        folder: String,
+    },
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -576,6 +681,9 @@ pub enum ServiceCmd {
 
 #[derive(Args, Debug)]
 pub struct BuildArgs {
+    /// Mostra só o ID da imagem, ou o que deu errado
+    #[arg(short = 'q', long)]
+    pub quiet: bool,
     /// Nome e tag da imagem (ex.: -t minha/app:1.0); pode repetir
     #[arg(short = 't', long = "tag", value_name = "NOME:TAG")]
     pub tags: Vec<String>,

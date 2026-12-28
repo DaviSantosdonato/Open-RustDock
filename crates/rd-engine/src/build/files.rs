@@ -86,6 +86,12 @@ impl Filter {
         Ok(Filter(rules))
     }
 
+    /// Dá para nem levar isto? Uma pasta de fora pode ter algo de dentro, por
+    /// causa das regras com `!`.
+    pub fn drops(&self, path: &str, is_dir: bool) -> bool {
+        self.ignores(path) && !(is_dir && self.0.iter().any(|(_, ignore)| !ignore))
+    }
+
     pub fn ignores(&self, path: &str) -> bool {
         let parents = path.match_indices('/').map(|(i, _)| &path[..i]);
         let all: Vec<&str> = parents.chain([path]).collect();

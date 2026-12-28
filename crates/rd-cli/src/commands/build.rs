@@ -52,12 +52,24 @@ pub fn build(engine: &Engine, a: BuildArgs) -> Result<i32> {
         target: a.target,
         pull: a.pull,
         platform: a.platform,
+        capture: a.quiet,
         ..Default::default()
     };
     let mut progress = Progress::default();
-    let report = build::build(engine, &options, &mut |event| show(event, &mut progress))?;
+    // Em silêncio, o que os comandos escreveram só interessa se der errado.
+    let mut log = Vec::new();
+    let report = build::build(engine, &options, &mut |event| match event {
+        BuildEvent::Log(text) => log.extend(text),
+        event @ BuildEvent::Warning(_) => show(event, &mut progress),
+        _ if a.quiet => {}
+        event => show(event, &mut progress),
+    })
+    .inspect_err(|_| eprint!("{}", String::from_utf8_lossy(&log)))?;
 
-    if let Some(output) = output {
+    if let Some(output) = output.filter(|_| !a.quiet || options.only_files) {
+        if options.only_files && a.quiet {
+            return Ok(0);
+        }
         println!("\narquivos entregues: {output}");
         if options.only_files {
             return Ok(0);
@@ -65,6 +77,10 @@ pub fn build(engine: &Engine, a: BuildArgs) -> Result<i32> {
     }
     if let Some(file) = &a.iidfile {
         std::fs::write(file, format!("sha256:{}", report.image_id)).with_context(|| format!("gravar {}", file.display()))?;
+    }
+    if a.quiet {
+        println!("sha256:{}", report.image_id);
+        return Ok(0);
     }
     println!();
     if report.tags.is_empty() {

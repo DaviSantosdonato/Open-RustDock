@@ -64,7 +64,7 @@ impl Where {
         self.name.clone().or_else(|| std::env::var("COMPOSE_PROJECT_NAME").ok()).filter(|n| !n.is_empty())
     }
 
-    fn files(&self) -> Result<Option<Vec<PathBuf>>> {
+    pub fn files(&self) -> Result<Option<Vec<PathBuf>>> {
         let here = std::env::current_dir().context("não deu para descobrir a pasta atual")?;
         if !self.files.is_empty() {
             return Ok(Some(self.files.iter().map(|f| if f == Path::new("-") { f.clone() } else { here.join(f) }).collect()));
@@ -74,6 +74,15 @@ impl Where {
             return Ok(Some(list.split(separator).filter(|f| !f.is_empty()).map(|f| here.join(f)).collect()));
         }
         Ok(file::find(&self.folder.as_ref().map_or(here.clone(), |f| here.join(f))))
+    }
+
+    /// A pasta do projeto.
+    pub fn dir(&self, files: &[PathBuf]) -> Result<PathBuf> {
+        let here = std::env::current_dir()?;
+        Ok(match &self.folder {
+            Some(folder) => here.join(folder),
+            None => files[0].parent().filter(|p| !p.as_os_str().is_empty()).map_or(here, Path::to_path_buf),
+        })
     }
 
     /// Lê e confere os arquivos.
@@ -86,10 +95,7 @@ impl Where {
     pub fn whole(&self) -> Result<(Value, PathBuf, Vec<PathBuf>, vars::Vars)> {
         let files = self.files()?.ok_or_else(|| anyhow!("não achei um compose.yaml nesta pasta nem nas de cima; indique o arquivo com -f"))?;
         let here = std::env::current_dir()?;
-        let dir = match &self.folder {
-            Some(folder) => here.join(folder),
-            None => files[0].parent().filter(|p| !p.as_os_str().is_empty()).map_or(here.clone(), Path::to_path_buf),
-        };
+        let dir = self.dir(&files)?;
         let dir = std::fs::canonicalize(&dir).map_err(|e| anyhow!("a pasta {} não abriu: {e}", dir.display()))?;
         let dir = PathBuf::from(dir.to_string_lossy().trim_start_matches(r"\\?\"));
         let mut vars = vars::Vars::default();

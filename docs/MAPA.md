@@ -40,8 +40,10 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 - [x] `/var/run/docker.sock` dentro de um contêiner fala com o nosso motor, para programas que criam e limpam outros contêineres. Testado com os mesmos pedidos que o Testcontainers faz.
 - [ ] API testada com as bibliotecas do Testcontainers e com ferramentas de CI.
 - [x] Segredos e SSH no build, `ADD` de repositório git e de `.tar.xz`, contextos com nome, `COPY --parents` e `--exclude`, limpeza do cache de build.
-- [ ] Construir para várias arquiteturas de uma vez.
-- [ ] Controlar outro computador pela rede (contextos).
+- [x] Construir para várias arquiteturas de uma vez, guardar, enviar e escolher com `--platform`.
+- [ ] Rodar programas de outro processador: testar com um emulador (QEMU) de verdade.
+- [x] Controlar outro computador por SSH, no terminal (contextos). Testado com um SSH imitado; falta testar entre dois computadores.
+- [ ] Contextos na tela do aplicativo.
 
 ## Etapa 4: o pacote completo do Docker Desktop
 

@@ -5,12 +5,14 @@
 mod args;
 mod commands;
 mod compose;
+mod context;
 mod desktop_api;
 #[cfg(target_os = "linux")]
 mod kube;
 mod motor;
 mod output;
 mod parse;
+mod remote;
 #[cfg(target_os = "linux")]
 mod serve;
 mod template;
@@ -36,11 +38,30 @@ fn run() -> Result<i32> {
     if let Some(code) = motor::as_mount() {
         return Ok(code);
     }
-    let command = match Cli::parse().command {
+    act(std::env::args().skip(1).collect())
+}
+
+/// As opções que vêm antes do comando, para tirar delas o próprio comando.
+fn after_globals(args: &[String]) -> &[String] {
+    let mut at = 0;
+    while let Some(word) = args.get(at).filter(|w| w.starts_with('-')) {
+        at += if ["-H", "--host", "-c", "--context"].contains(&word.as_str()) { 2 } else { 1 };
+    }
+    args.get(at..).unwrap_or_default()
+}
+
+fn act(args: Vec<String>) -> Result<i32> {
+    let cli = Cli::parse_from(std::iter::once("rustdock".to_string()).chain(args.iter().cloned()));
+    let command = match cli.command {
         Cmd::Container(c) => c.into(),
         Cmd::Image(c) => c.into(),
         other => other,
     };
+    if !remote::stays_here(&command) {
+        if let Some((_, host)) = context::choose(cli.host, cli.context.clone())? {
+            return remote::run(&host, command, after_globals(&args).to_vec());
+        }
+    }
     if only_prints(&command) {
         output::end_quietly_when_nobody_reads();
     }
@@ -62,6 +83,8 @@ fn run() -> Result<i32> {
             runtime::ensure_supported()?;
             Ok(1)
         }
+        Cmd::Context(c) => context::run(c, cli.context),
+        Cmd::Remote(c) => remote::there::run(c, |words| act(["--context".into(), context::HERE.into()].into_iter().chain(words).collect())),
         Cmd::Service { command } => service::run(command),
         Cmd::EngineReplace => motor::replace(),
 
