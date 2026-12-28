@@ -166,8 +166,14 @@ impl Conn {
             204 => "No Content",
             304 => "Not Modified",
             400 => "Bad Request",
+            401 => "Unauthorized",
+            403 => "Forbidden",
             404 => "Not Found",
+            405 => "Method Not Allowed",
             409 => "Conflict",
+            410 => "Gone",
+            415 => "Unsupported Media Type",
+            422 => "Unprocessable Entity",
             503 => "Service Unavailable",
             _ => "Internal Server Error",
         };
@@ -205,6 +211,19 @@ impl Conn {
     pub fn stream(&mut self, headers: &[(&str, &str)]) -> io::Result<Chunks> {
         self.head(200, &[headers, &[("Transfer-Encoding", "chunked")]].concat())?;
         Ok(Chunks { to: self.stream.try_clone()? })
+    }
+
+    /// Outro nome para a conexão, para ver se ela ainda está de pé.
+    pub fn peer(&self) -> io::Result<UnixStream> {
+        self.stream.try_clone()
+    }
+
+    /// Passa a falar WebSocket.
+    pub fn websocket(&mut self, headers: &[(&str, &str)]) -> io::Result<UnixStream> {
+        self.keep = false;
+        self.body = Body::Exact(0);
+        self.head(101, &[headers, &[("Connection", "Upgrade"), ("Upgrade", "websocket")]].concat())?;
+        self.stream.try_clone()
     }
 
     /// Daqui para a frente a conexão é só bytes, nos dois sentidos.

@@ -431,7 +431,8 @@ fn hosts(rec: &ContainerRecord, running: &[ContainerRecord], nets: &[Network]) -
     rec.state.ips6.values().next().into_iter().for_each(|ip| add(ip, rec));
     for c in running.iter().filter(|c| c.config.id != rec.config.id) {
         // Em mais de uma rede em comum, um endereço basta.
-        let shared = || nets.iter().filter(|n| n.is_bridged());
+        // No Kubernetes quem dá os nomes é o DNS do cluster.
+        let shared = || nets.iter().filter(|n| n.is_bridged() && !n.labels.contains_key(crate::KUBE));
         for ip in [shared().find_map(|n| c.address(&n.name)), shared().find_map(|n| c.address6(&n.name))].into_iter().flatten() {
             add(ip, c);
         }

@@ -4,9 +4,9 @@
 
 mod buildkit;
 mod containers;
-mod create;
+pub mod create;
 pub mod exec;
-mod http;
+pub mod http;
 mod images;
 mod system;
 mod wait;
@@ -75,6 +75,8 @@ pub fn serve(socket: Option<PathBuf>, restore: bool, while_stdin: bool) -> Resul
             }
         });
     }
+    let root = api.engine.store.root().to_path_buf();
+    std::thread::spawn(move || crate::kube::watch(root));
     if while_stdin {
         std::thread::spawn(|| {
             let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());

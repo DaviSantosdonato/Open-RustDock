@@ -6,6 +6,8 @@ mod args;
 mod commands;
 mod compose;
 mod desktop_api;
+#[cfg(target_os = "linux")]
+mod kube;
 mod motor;
 mod output;
 mod parse;
@@ -53,8 +55,10 @@ fn run() -> Result<i32> {
         Cmd::Serve { socket, no_restart, while_stdin } => serve::serve(socket, !no_restart, while_stdin),
         #[cfg(target_os = "linux")]
         Cmd::Dial { socket } => serve::dial(socket),
+        #[cfg(target_os = "linux")]
+        Cmd::Kube(c) => kube::command::run(&engine()?, c),
         #[cfg(not(target_os = "linux"))]
-        Cmd::Serve { .. } | Cmd::Dial { .. } => {
+        Cmd::Serve { .. } | Cmd::Dial { .. } | Cmd::Kube(_) => {
             runtime::ensure_supported()?;
             Ok(1)
         }

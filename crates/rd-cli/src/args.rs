@@ -139,6 +139,9 @@ pub enum Cmd {
         #[arg(long = "while-stdin", hide = true)]
         while_stdin: bool,
     },
+    /// Kubernetes neste computador: liga, desliga e mexe no cluster
+    #[command(subcommand)]
+    Kube(KubeCmd),
     /// Deixa o motor ligado junto com o Linux
     Service {
         #[command(subcommand)]
@@ -1641,4 +1644,71 @@ mod tests {
     fn no_option_is_repeated() {
         <Cli as clap::CommandFactory>::command().debug_assert();
     }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum KubeCmd {
+    /// Liga o cluster
+    On {
+        /// Porta da API neste computador (padrão: 6443)
+        #[arg(long, value_name = "PORTA")]
+        porta: Option<u16>,
+        /// Faixa de endereços dos pods (padrão: 10.244.0.0/16)
+        #[arg(long, value_name = "FAIXA")]
+        rede: Option<String>,
+        /// Faixa de endereços dos Services (padrão: 10.96.0.0/16)
+        #[arg(long, value_name = "FAIXA")]
+        servicos: Option<String>,
+    },
+    /// Desliga o cluster e guarda o que você criou
+    Off,
+    /// Diz como o cluster está
+    Status,
+    /// Apaga tudo do cluster e começa de novo
+    Reset {
+        /// Confirma que é para apagar
+        #[arg(long)]
+        sim: bool,
+    },
+    /// Mostra o arquivo que o kubectl usa para chegar no cluster
+    Config,
+    /// Cria ou muda o que está em um arquivo YAML
+    Apply {
+        #[arg(short, long, value_name = "ARQUIVO")]
+        file: String,
+        #[arg(short, long, default_value = "default")]
+        namespace: String,
+    },
+    /// Apaga objetos do cluster
+    Delete {
+        #[arg(short, long, value_name = "ARQUIVO")]
+        file: Option<String>,
+        /// O tipo e os nomes: `pod web banco`
+        #[arg(value_name = "TIPO NOME")]
+        what: Vec<String>,
+        #[arg(short, long, default_value = "default")]
+        namespace: String,
+    },
+    /// Lista objetos: pods, services, deployments, all...
+    Get {
+        kind: String,
+        name: Option<String>,
+        #[arg(short, long, default_value = "default")]
+        namespace: String,
+        /// De todos os namespaces
+        #[arg(short = 'A', long = "all-namespaces")]
+        all: bool,
+    },
+    /// Mostra o que um pod escreveu
+    Logs {
+        pod: String,
+        #[arg(short, long)]
+        container: Option<String>,
+        #[arg(short, long)]
+        follow: bool,
+        #[arg(long)]
+        tail: Option<usize>,
+        #[arg(short, long, default_value = "default")]
+        namespace: String,
+    },
 }

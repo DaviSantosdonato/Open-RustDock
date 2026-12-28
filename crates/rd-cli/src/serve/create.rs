@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use rd_core::Reference;
 use rd_engine::container::{Device, Extra, HealthOptions, MountSpec, Ulimit};
 use rd_engine::network::Fixed;
-use rd_engine::{create_options_from_image, CreateOptions, PullPolicy};
+use rd_engine::{create_options_from_image, CreateOptions, Engine, PullPolicy};
 use serde_json::{json, Value};
 
 use super::http::{Conn, Request};
@@ -142,10 +142,9 @@ fn extra(body: &Value, host: &Value, warnings: &mut Vec<String>) -> Result<Extra
     Ok(extra)
 }
 
-fn options(api: &Api, r: &Request, body: &Value, warnings: &mut Vec<String>) -> Result<CreateOptions> {
-    let (engine, host) = (&api.engine, &body["HostConfig"]);
+pub fn options(engine: &Engine, name: Option<String>, platform: Option<String>, body: &Value, warnings: &mut Vec<String>) -> Result<CreateOptions> {
+    let host = &body["HostConfig"];
     let image_name = text(body, "Image").ok_or_else(|| wrong(400, "falta a imagem"))?;
-    let platform = r.some("platform");
     let image = engine.ensure_image(&image_name, platform.as_deref(), PullPolicy::Never, None)?;
 
     let mut wanted = Vec::new();
@@ -201,7 +200,7 @@ fn options(api: &Api, r: &Request, body: &Value, warnings: &mut Vec<String>) -> 
     let entrypoint = Some(texts(body, "Entrypoint")).filter(|e| !e.is_empty()).map(|e| if e == [""] { Vec::new() } else { e });
     let shown = Reference::parse(&image_name).map_or(image_name.clone(), |r| if r.digest.is_some() { image_name.clone() } else { r.display() });
     Ok(CreateOptions {
-        name: r.some("name").map(|n| n.trim_start_matches('/').to_string()),
+        name: name.map(|n| n.trim_start_matches('/').to_string()),
         command: texts(body, "Cmd"),
         entrypoint,
         env: texts(body, "Env"),
@@ -235,7 +234,7 @@ fn options(api: &Api, r: &Request, body: &Value, warnings: &mut Vec<String>) -> 
 pub fn create(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
     let body = c.body()?;
     let mut warnings = Vec::new();
-    let made = api.engine.create_container(options(api, r, &body, &mut warnings)?)?;
+    let made = api.engine.create_container(options(&api.engine, r.some("name"), r.some("platform"), &body, &mut warnings)?)?;
     warnings.extend(made.state.warnings);
     Ok(c.json(201, &json!({"Id": made.config.id, "Warnings": warnings}))?)
 }

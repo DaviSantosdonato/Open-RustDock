@@ -4,8 +4,10 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::os::fd::{AsFd, AsRawFd};
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -44,10 +46,10 @@ impl Cable {
 }
 
 /// Roda `act` dentro da rede do processo, sem mexer na deste programa.
-fn in_net<T: Send>(pid: i32, act: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {
+pub fn in_net<T: Send>(pid: i32, act: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {
     let space = std::fs::File::open(format!("/proc/{pid}/ns/net"))?;
     let run = || {
-        super::sys::check(unsafe { libc::setns(std::os::fd::AsRawFd::as_raw_fd(&space), libc::CLONE_NEWNET) })?;
+        super::sys::check(unsafe { libc::setns(space.as_raw_fd(), libc::CLONE_NEWNET) })?;
         act()
     };
     std::thread::scope(|scope| scope.spawn(run).join()).unwrap_or_else(|_| Err(super::sys::invalid("a rede parou no meio")))
@@ -207,20 +209,66 @@ pub fn publish(ports: &[PortSpec], address: impl Fn() -> Option<Ipv4Addr> + Send
         open.push((bound, move || address().map(|ip| SocketAddr::from((ip, port)))));
     }
     for (socket, to) in open {
-        std::thread::spawn(move || match socket {
-            Open::Tcp(listener) => relay_tcp(&listener, Arc::new(to)),
-            Open::Udp(socket) => relay_udp(Arc::new(socket), &to),
+        // Ficam abertas até o processo acabar.
+        std::mem::forget(match socket {
+            Open::Tcp(listener) => Relay::tcp(listener, move |_| to())?,
+            Open::Udp(socket) => Relay::udp(socket, move |_| to())?,
         });
     }
     Ok(())
 }
 
-fn relay_tcp(listener: &TcpListener, to: Arc<impl Fn() -> Option<SocketAddr> + Send + Sync + 'static>) {
-    for client in listener.incoming() {
-        match client {
-            Ok(client) => {
+/// Uma porta que repassa tudo o que chega. Fecha quando sai de uso.
+pub struct Relay {
+    socket: std::os::fd::OwnedFd,
+    stop: Arc<AtomicBool>,
+}
+
+impl Relay {
+    /// `to` escolhe o destino, sabendo quem chamou.
+    pub fn tcp(listener: TcpListener, to: impl Fn(SocketAddr) -> Option<SocketAddr> + Send + Sync + 'static) -> io::Result<Relay> {
+        let relay = Relay { socket: listener.as_fd().try_clone_to_owned()?, stop: Arc::default() };
+        let stop = relay.stop.clone();
+        std::thread::spawn(move || relay_tcp(&listener, &stop, Arc::new(to)));
+        Ok(relay)
+    }
+
+    pub fn udp(socket: UdpSocket, to: impl Fn(SocketAddr) -> Option<SocketAddr> + Send + Sync + 'static) -> io::Result<Relay> {
+        let relay = Relay { socket: socket.as_fd().try_clone_to_owned()?, stop: Arc::default() };
+        let stop = relay.stop.clone();
+        std::thread::spawn(move || relay_udp(Arc::new(socket), &stop, &to));
+        Ok(relay)
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // Acorda quem espera nela.
+        unsafe { libc::shutdown(self.socket.as_raw_fd(), libc::SHUT_RDWR) };
+    }
+}
+
+/// Faz o processo responder também por este endereço.
+pub fn answer_for(pid: i32, ip: Ipv4Addr) -> io::Result<()> {
+    in_net(pid, move || unless_exists(Links::open()?.add_address(index_of("lo")?, ip.into(), 32)))
+}
+
+/// Do computador para `to`, passando por um contêiner desta rede.
+pub fn route_through(net: &Network, to: (IpAddr, u8), via: Ipv4Addr) -> io::Result<()> {
+    unless_exists(Links::open()?.add_route(index_of(&net.bridge_name())?, via.into(), Some(to)))
+}
+
+fn relay_tcp(listener: &TcpListener, stop: &AtomicBool, to: Arc<impl Fn(SocketAddr) -> Option<SocketAddr> + Send + Sync + 'static>) {
+    while !stop.load(Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((client, from)) => {
                 let to = to.clone();
-                std::thread::spawn(move || to().map(|to| join(client, to)));
+                std::thread::spawn(move || {
+                    // Um destino que não atende dá a vez ao próximo.
+                    let server = (0..3).find_map(|_| TcpStream::connect_timeout(&to(from)?, Duration::from_secs(5)).ok());
+                    server.map(|server| join(client, server))
+                });
             }
             // Sem arquivos livres, por exemplo: tenta de novo sem girar à toa.
             Err(_) => std::thread::sleep(Duration::from_millis(50)),
@@ -228,8 +276,7 @@ fn relay_tcp(listener: &TcpListener, to: Arc<impl Fn() -> Option<SocketAddr> + S
     }
 }
 
-fn join(client: TcpStream, to: SocketAddr) -> io::Result<()> {
-    let server = TcpStream::connect_timeout(&to, Duration::from_secs(5))?;
+fn join(client: TcpStream, server: TcpStream) -> io::Result<()> {
     client.set_nodelay(true)?;
     server.set_nodelay(true)?;
     let copy = |mut from: TcpStream, mut to: TcpStream| {
@@ -245,16 +292,18 @@ fn join(client: TcpStream, to: SocketAddr) -> io::Result<()> {
 
 /// UDP não tem conexão: cada cliente ganha um canal próprio, que fecha depois
 /// de um tempo sem uso.
-fn relay_udp(socket: Arc<UdpSocket>, to: &impl Fn() -> Option<SocketAddr>) {
+fn relay_udp(socket: Arc<UdpSocket>, stop: &AtomicBool, to: &impl Fn(SocketAddr) -> Option<SocketAddr>) {
     const IDLE: Duration = Duration::from_secs(90);
     let clients: Arc<Mutex<HashMap<SocketAddr, Arc<UdpSocket>>>> = Arc::default();
     let mut buf = vec![0u8; 65536];
-    loop {
+    // Fechar a porta nem sempre acorda quem espera em UDP.
+    let _ = socket.set_read_timeout(Some(Duration::from_secs(5)));
+    while !stop.load(Ordering::SeqCst) {
         let Ok((n, client)) = socket.recv_from(&mut buf) else { continue };
         let known = clients.lock().unwrap().get(&client).cloned();
         let channel = known.or_else(|| {
             let channel = Arc::new(UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?);
-            channel.connect(to()?).ok()?;
+            channel.connect(to(client)?).ok()?;
             channel.set_read_timeout(Some(IDLE)).ok()?;
             clients.lock().unwrap().insert(client, channel.clone());
             let (socket, clients, answers) = (socket.clone(), clients.clone(), channel.clone());

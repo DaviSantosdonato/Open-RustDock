@@ -1,0 +1,292 @@
+//! `rustdock kube`: liga e desliga o cluster e faz o básico sem o `kubectl`.
+
+use std::io::{Read, Write};
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use rd_core::store::random_hex;
+use reqwest::blocking::{Client, Response};
+use rd_engine::Engine;
+use serde_json::{json, Value};
+
+use super::kinds::{self, Kind};
+use super::store::{list, name, space, text};
+use super::{folder, Config, State};
+use crate::args::KubeCmd;
+
+fn authority(engine: &Engine) -> Result<String> {
+    std::fs::read_to_string(folder(engine).join("ca.crt")).context("o cluster ainda não começou nenhuma vez")
+}
+
+fn wait_for(engine: &Engine, wanted: &str, limit: u64) -> Result<()> {
+    let until = Instant::now() + Duration::from_secs(limit);
+    loop {
+        let now = State::read(engine);
+        if now.state == wanted {
+            return Ok(());
+        }
+        if now.state == "error" && wanted == "on" {
+            bail!("{}", now.error);
+        }
+        ensure!(Instant::now() < until, "o cluster não respondeu a tempo; veja `rustdock kube status`");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Uma conversa com a API do cluster.
+struct Api {
+    http: Client,
+    base: String,
+    token: String,
+}
+
+impl Api {
+    fn open(engine: &Engine) -> Result<Api> {
+        let config = Config::read(engine).filter(|c| c.on).ok_or_else(|| anyhow!("o Kubernetes está desligado; ligue com `rustdock kube on`"))?;
+        let http = Client::builder().no_proxy().timeout(None).add_root_certificate(reqwest::Certificate::from_pem(authority(engine)?.as_bytes())?).build()?;
+        Ok(Api { http, base: format!("https://127.0.0.1:{}", config.port), token: config.token })
+    }
+
+    fn ask(&self, method: &str, path: &str, kind: &str, accept: &str, body: Option<&Value>) -> Result<Response> {
+        let mut request = self.http.request(method.parse()?, format!("{}{path}", self.base)).bearer_auth(&self.token).header("Accept", accept);
+        if let Some(body) = body {
+            request = request.header("Content-Type", kind).body(body.to_string());
+        }
+        let answer = request.send().context("falar com o cluster")?;
+        if !answer.status().is_success() {
+            let why: Value = serde_json::from_str(&answer.text()?).unwrap_or_default();
+            bail!("{}", Some(text(&why, "/message")).filter(|m| !m.is_empty()).unwrap_or("o cluster recusou o pedido"));
+        }
+        Ok(answer)
+    }
+}
+
+/// Texto que vai no meio de um endereço, sem poder mudar o caminho.
+fn safe(part: &str) -> String {
+    part.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+fn path(kind: &Kind, ns: &str, name: &str) -> String {
+    let base = if kind.group.is_empty() { "/api/v1".to_string() } else { format!("/apis/{}/{}", kind.group, kind.version) };
+    let ns = if kind.namespaced && !ns.is_empty() { format!("/namespaces/{}", safe(ns)) } else { String::new() };
+    let name = if name.is_empty() { String::new() } else { format!("/{}", safe(name)) };
+    format!("{base}{ns}/{}{name}", kind.plural)
+}
+
+fn kind_named(word: &str) -> Result<&'static Kind> {
+    kinds::spoken(word).ok_or_else(|| anyhow!("não conheço o tipo '{word}'"))
+}
+
+/// Os objetos de um arquivo YAML, ou da entrada com `-`.
+fn objects(file: &str, ns: &str) -> Result<Vec<(&'static Kind, Value)>> {
+    let mut source = String::new();
+    if file == "-" {
+        std::io::stdin().read_to_string(&mut source)?;
+    } else {
+        source = std::fs::read_to_string(file).with_context(|| format!("ler {file}"))?;
+    }
+    let mut out = Vec::new();
+    for document in crate::compose::yaml::read(&source).map_err(|e| anyhow!("{file}: {e}"))? {
+        let several = if text(&document, "/kind") == "List" { list(&document, "/items").to_vec() } else { vec![document] };
+        for mut o in several.into_iter().filter(|o| !o.is_null()) {
+            let word = text(&o, "/kind");
+            ensure!(!word.is_empty(), "{file}: falta dizer o tipo (kind) de um objeto");
+            let kind = kind_named(word)?;
+            ensure!(text(&o, "/apiVersion") == kind.api_version(), "{file}: {word} existe em {}, não em {}", kind.api_version(), text(&o, "/apiVersion"));
+            ensure!(!name(&o).is_empty(), "{file}: falta o nome de um {word}");
+            if kind.namespaced && space(&o).is_empty() {
+                o["metadata"]["namespace"] = json!(ns);
+            }
+            out.push((kind, o));
+        }
+    }
+    ensure!(!out.is_empty(), "{file}: não há nenhum objeto");
+    Ok(out)
+}
+
+/// A tabela que o cluster monta, com as colunas alinhadas.
+fn print_table(table: &Value, with_space: bool) {
+    let shown: Vec<usize> = list(table, "/columnDefinitions").iter().enumerate().filter(|(_, c)| c["priority"] == 0).map(|(i, _)| i).collect();
+    let mut rows = vec![shown.iter().map(|i| text(&table["columnDefinitions"][*i], "/name").to_uppercase()).collect::<Vec<_>>()];
+    for r in list(table, "/rows") {
+        rows.push(shown.iter().map(|i| r["cells"][*i].as_str().map_or_else(|| r["cells"][*i].to_string(), String::from)).collect());
+    }
+    if with_space {
+        for (i, row) in rows.iter_mut().enumerate() {
+            row.insert(0, if i == 0 { "NAMESPACE".into() } else { space(&table["rows"][i - 1]["object"]).into() });
+        }
+    }
+    let wide: Vec<usize> = (0..rows[0].len()).map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0)).collect();
+    for r in rows {
+        let line: String = r.iter().zip(&wide).map(|(c, w)| format!("{c}{}", " ".repeat(w + 3 - c.chars().count()))).collect();
+        println!("{}", line.trim_end());
+    }
+}
+
+pub fn run(engine: &Engine, command: KubeCmd) -> Result<i32> {
+    match command {
+        KubeCmd::On { porta, rede, servicos } => {
+            let mut config = Config::read(engine).unwrap_or_default();
+            let before = config.clone();
+            config.on = true;
+            if let Some(port) = porta {
+                config.port = port;
+            }
+            config.pods = rede.unwrap_or(config.pods);
+            config.services = servicos.unwrap_or(config.services);
+            config.check()?;
+            let state = State::read(engine);
+            if config != before || state.state != "on" {
+                config.asked = random_hex(8);
+                // O que estava escrito não vale para agora.
+                State { state: "starting".into(), error: String::new(), engine: state.engine }.save(engine);
+                config.write(engine)?;
+            }
+            if !state.alive() {
+                println!("Kubernetes ligado; ele começa quando o motor estiver atendendo (`rustdock serve` ou `rustdock service install`).");
+                return Ok(0);
+            }
+            wait_for(engine, "on", 90)?;
+            println!("Kubernetes ligado em https://127.0.0.1:{}", config.port);
+            println!("Para o kubectl: export KUBECONFIG={}", folder(engine).join("config").display());
+        }
+        KubeCmd::Off => {
+            if let Some(config) = Config::read(engine) {
+                Config { on: false, ..config }.write(engine)?;
+            }
+            if State::read(engine).alive() {
+                wait_for(engine, "off", 120)?;
+            }
+            println!("Kubernetes desligado. O que você criou continua guardado.");
+        }
+        KubeCmd::Status => {
+            let (state, config) = (State::read(engine), Config::read(engine));
+            let shown = match state.state.as_str() {
+                _ if !state.alive() => "o motor não está atendendo",
+                "on" => "ligado",
+                "starting" => "ligando",
+                "stopping" => "desligando",
+                "error" => "com problema",
+                _ => "desligado",
+            };
+            println!("Kubernetes: {shown}");
+            if !state.error.is_empty() {
+                println!("  {}", state.error);
+            }
+            if let Some(c) = config.filter(|_| state.state == "on") {
+                println!("  Endereço:  https://127.0.0.1:{}\n  Pods:      {}\n  Services:  {}\n  Kubectl:   {}", c.port, c.pods, c.services, folder(engine).join("config").display());
+            }
+            return Ok(i32::from(state.state != "on"));
+        }
+        KubeCmd::Reset { sim } => {
+            ensure!(sim, "isto apaga tudo do cluster, até os volumes; confirme com `rustdock kube reset --sim`");
+            let before = Config::read(engine).ok_or_else(|| anyhow!("o Kubernetes nunca foi ligado aqui"))?;
+            Config { on: false, ..before.clone() }.write(engine)?;
+            if State::read(engine).alive() {
+                wait_for(engine, "off", 120)?;
+            }
+            for v in engine.list_volumes()? {
+                if v.labels.contains_key("openworld.rustdock.kube.claim") {
+                    engine.remove_volume(&v.name, true)?;
+                }
+            }
+            for old in ["objects.json", "pods"] {
+                let old = folder(engine).join(old);
+                let _ = if old.is_dir() { std::fs::remove_dir_all(old) } else { std::fs::remove_file(old) };
+            }
+            Config { asked: random_hex(8), ..before.clone() }.write(engine)?;
+            if before.on && State::read(engine).alive() {
+                wait_for(engine, "on", 90)?;
+            }
+            println!("O cluster voltou a ser novo.");
+        }
+        KubeCmd::Config => print!("{}", Config::read(engine).ok_or_else(|| anyhow!("ligue primeiro com `rustdock kube on`"))?.kubeconfig(&authority(engine)?)),
+        KubeCmd::Apply { file, namespace } => {
+            let api = Api::open(engine)?;
+            for (kind, o) in objects(&file, &namespace)? {
+                let at = path(kind, space(&o), name(&o));
+                let before = api.ask("GET", &at, "", "application/json", None).ok().and_then(|r| r.json::<Value>().ok());
+                let after: Value = api.ask("PATCH", &format!("{at}?fieldManager=rustdock&force=true&fieldValidation=Strict"), "application/apply-patch+yaml", "application/json", Some(&o))?.json()?;
+                let what = match before {
+                    None => "criado",
+                    Some(b) if b["metadata"]["resourceVersion"] == after["metadata"]["resourceVersion"] => "sem mudança",
+                    Some(_) => "mudado",
+                };
+                println!("{}/{} {what}", kind.full_name(), name(&o));
+            }
+        }
+        KubeCmd::Delete { file, what, namespace } => {
+            let api = Api::open(engine)?;
+            let targets: Vec<(&Kind, String, String)> = match (&file, what.as_slice()) {
+                (Some(file), []) => objects(file, &namespace)?.into_iter().rev().map(|(k, o)| (k, space(&o).to_string(), name(&o).to_string())).collect(),
+                (None, [kind, names @ ..]) if !names.is_empty() => {
+                    let kind = kind_named(kind)?;
+                    names.iter().map(|n| (kind, namespace.clone(), n.clone())).collect()
+                }
+                _ => bail!("diga o tipo e o nome (`rustdock kube delete pod web`) ou um arquivo com -f"),
+            };
+            let mut code = 0;
+            for (kind, ns, name) in targets {
+                match api.ask("DELETE", &path(kind, &ns, &name), "", "application/json", None) {
+                    Ok(_) => println!("{}/{name} apagado", kind.full_name()),
+                    Err(e) => {
+                        eprintln!("erro: {e:#}");
+                        code = 1;
+                    }
+                }
+            }
+            return Ok(code);
+        }
+        KubeCmd::Get { kind, name, namespace, all } => {
+            let api = Api::open(engine)?;
+            let kinds: Vec<&Kind> = if kind == "all" { kinds::KINDS.iter().filter(|k| k.in_all).collect() } else { kind.split(',').map(kind_named).collect::<Result<_>>()? };
+            let mut some = false;
+            for k in &kinds {
+                let at = path(k, if all { "" } else { &namespace }, name.as_deref().unwrap_or(""));
+                let table: Value = api.ask("GET", &at, "", "application/json;as=Table;v=v1;g=meta.k8s.io", None)?.json()?;
+                if list(&table, "/rows").is_empty() {
+                    continue;
+                }
+                if some {
+                    println!();
+                }
+                if kinds.len() > 1 {
+                    println!("{}:", k.kind);
+                }
+                print_table(&table, all && k.namespaced);
+                some = true;
+            }
+            if !some {
+                println!("Nada por aqui.");
+            }
+        }
+        KubeCmd::Logs { pod, container, follow, tail, namespace } => {
+            let api = Api::open(engine)?;
+            let mut query = format!("follow={follow}");
+            container.iter().for_each(|c| query.push_str(&format!("&container={}", safe(c))));
+            tail.iter().for_each(|t| query.push_str(&format!("&tailLines={t}")));
+            let mut from = api.ask("GET", &format!("{}/log?{query}", path(kinds::of("Pod"), &namespace, &pod)), "", "*/*", None)?;
+            let (mut buffer, mut out) = ([0; 8192], std::io::stdout());
+            loop {
+                let n = from.read(&mut buffer)?;
+                if n == 0 {
+                    break;
+                }
+                out.write_all(&buffer[..n]).and_then(|()| out.flush())?;
+            }
+        }
+    }
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses() {
+        assert_eq!(path(kinds::of("Deployment"), "loja", "web"), "/apis/apps/v1/namespaces/loja/deployments/web");
+        assert_eq!(path(kinds::of("Node"), "loja", ""), "/api/v1/nodes");
+        assert_eq!(safe("a/../b?c"), "a%2F..%2Fb%3Fc");
+    }
+}

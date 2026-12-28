@@ -21,7 +21,7 @@ mod view;
 
 pub use exec::{enter, exec_main};
 pub use cgroup::{clear, freeze, set_limits};
-pub use host_net::{plug_live, remove_bridge, unplug_live};
+pub use host_net::{answer_for, in_net, plug_live, remove_bridge, route_through, unplug_live, Relay};
 pub use hub::{attach, wait_attach};
 pub use init::{init_main, run_step};
 pub use rootfs::overlay_works;

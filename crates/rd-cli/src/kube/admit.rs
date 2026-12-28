@@ -1,0 +1,347 @@
+//! Antes de guardar: completa o que a pessoa não escreveu e recusa o que não
+//! tem como funcionar.
+
+use serde_json::{json, Value};
+
+use super::kinds::Kind;
+use super::selector::matches;
+use super::store::{list, text};
+
+pub struct Refused(pub String);
+
+fn no(why: impl Into<String>) -> Result<(), Refused> {
+    Err(Refused(why.into()))
+}
+
+/// Nomes como o DNS aceita, com pontos nos tipos que deixam.
+fn valid_name(name: &str) -> bool {
+    let fine = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !part.starts_with('-') && !part.ends_with('-');
+    name.len() <= 253 && name.split('.').all(fine)
+}
+
+fn default(v: &mut Value, field: &str, value: Value) {
+    if v[field].is_null() {
+        v[field] = value;
+    }
+}
+
+/// Tira os vazios: os que vieram escritos e os que só apareceram porque olhamos.
+fn prune(v: &mut Value) {
+    match v {
+        Value::Object(o) => {
+            o.retain(|_, v| !v.is_null());
+            o.values_mut().for_each(prune);
+        }
+        Value::Array(a) => a.iter_mut().for_each(prune),
+        _ => {}
+    }
+}
+
+fn pod(spec: &mut Value, default_restart: &str, promised: &[Value]) -> Result<(), Refused> {
+    if list(spec, "/containers").is_empty() {
+        return no("spec.containers: Required value: falta pelo menos um contêiner");
+    }
+    default(spec, "restartPolicy", json!(default_restart));
+    default(spec, "terminationGracePeriodSeconds", json!(30));
+    default(spec, "dnsPolicy", json!("ClusterFirst"));
+    default(spec, "schedulerName", json!("default-scheduler"));
+    default(spec, "securityContext", json!({}));
+    let restart = text(spec, "/restartPolicy");
+    if !matches!(restart, "Always" | "OnFailure" | "Never") {
+        return no(format!("spec.restartPolicy: Unsupported value: \"{restart}\": use Always, OnFailure ou Never"));
+    }
+    let volumes: Vec<String> = list(spec, "/volumes").iter().map(|v| text(v, "/name").to_string()).collect();
+    let mut names: Vec<String> = Vec::new();
+    for field in ["initContainers", "containers"] {
+        for (i, c) in spec[field].as_array_mut().into_iter().flatten().enumerate() {
+            let at = format!("spec.{field}[{i}]");
+            let (name, image) = (text(c, "/name").to_string(), text(c, "/image").to_string());
+            if !valid_name(&name) || name.contains('.') {
+                return no(format!("{at}.name: Invalid value: \"{name}\": use letras minúsculas, números e -"));
+            }
+            if names.contains(&name) {
+                return no(format!("{at}.name: Duplicate value: \"{name}\""));
+            }
+            names.push(name);
+            if image.is_empty() {
+                return no(format!("{at}.image: Required value: falta a imagem"));
+            }
+            if let Some(m) = list(c, "/volumeMounts").iter().find(|m| !volumes.iter().any(|v| v == text(m, "/name")) && !promised.iter().any(|p| text(p, "/metadata/name") == text(m, "/name"))) {
+                return no(format!("{at}.volumeMounts: Not found: \"{}\"", text(m, "/name")));
+            }
+            // Sem etiqueta, ou com `latest`, a imagem pode ter mudado.
+            let tag = image.rsplit('/').next().unwrap_or("").split_once(':').map_or("latest", |(_, t)| t);
+            default(c, "imagePullPolicy", json!(if tag == "latest" && !image.contains('@') { "Always" } else { "IfNotPresent" }));
+            default(c, "terminationMessagePath", json!("/dev/termination-log"));
+            default(c, "terminationMessagePolicy", json!("File"));
+            default(c, "resources", json!({}));
+            c["ports"].as_array_mut().into_iter().flatten().for_each(|p| default(p, "protocol", json!("TCP")));
+            for probe in ["livenessProbe", "readinessProbe", "startupProbe"] {
+                if c[probe].is_object() {
+                    for (field, value) in [("timeoutSeconds", 1), ("periodSeconds", 10), ("successThreshold", 1), ("failureThreshold", 3)] {
+                        default(&mut c[probe], field, json!(value));
+                    }
+                }
+            }
+        }
+    }
+    for v in spec["volumes"].as_array_mut().into_iter().flatten() {
+        if v.as_object().is_some_and(|v| v.len() == 1) {
+            v["emptyDir"] = json!({});
+        }
+        for kind in ["configMap", "secret", "projected"] {
+            if v[kind].is_object() {
+                default(&mut v[kind], "defaultMode", json!(0o644));
+            }
+        }
+    }
+    prune(spec);
+    Ok(())
+}
+
+fn template(object: &mut Value, restart: &str) -> Result<(), Refused> {
+    let labels = object["spec"]["template"]["metadata"]["labels"].clone();
+    let selector = &object["spec"]["selector"];
+    if selector.as_object().is_none_or(|s| s.is_empty()) {
+        return no("spec.selector: Required value: diga com etiquetas quais pods são deste objeto");
+    }
+    if !matches(selector, &labels) {
+        return no("spec.template.metadata.labels: Invalid value: `selector` does not match template `labels`: as etiquetas do modelo precisam bater com o selector");
+    }
+    // O StatefulSet cria estes volumes para cada pod.
+    let promised = list(object, "/spec/volumeClaimTemplates").to_vec();
+    pod(&mut object["spec"]["template"]["spec"], restart, &promised)
+}
+
+pub fn admit(kind: &Kind, object: &mut Value, old: Option<&Value>) -> Result<(), Refused> {
+    let name = text(object, "/metadata/name").to_string();
+    let free = kind.group == "rbac.authorization.k8s.io";
+    if !free && !valid_name(&name) {
+        return no(format!("metadata.name: Invalid value: \"{name}\": use letras minúsculas, números, - e ."));
+    }
+    if let Some((k, _)) = object["metadata"]["labels"].as_object().into_iter().flatten().find(|(_, v)| !v.is_string()) {
+        return no(format!("metadata.labels.{k}: Invalid value: o valor precisa ser um texto, entre aspas"));
+    }
+    if matches!(kind.kind, "Deployment" | "ReplicaSet" | "StatefulSet") {
+        default(&mut object["spec"], "replicas", json!(1));
+        if object["spec"]["replicas"].as_u64().is_none() {
+            return no("spec.replicas: Invalid value: precisa ser zero ou mais");
+        }
+    }
+    if let Some(old) = old.filter(|_| matches!(kind.kind, "Deployment" | "ReplicaSet" | "StatefulSet" | "DaemonSet")) {
+        if old["spec"]["selector"] != object["spec"]["selector"] {
+            return no("spec.selector: Invalid value: field is immutable: para trocar o selector, apague e crie de novo");
+        }
+    }
+    match kind.kind {
+        "Pod" => {
+            if let Some(old) = old {
+                let mut same = object.clone();
+                for field in ["containers", "initContainers"] {
+                    for (c, before) in same["spec"][field].as_array_mut().into_iter().flatten().zip(list(old, &format!("/spec/{field}"))) {
+                        c["image"] = before["image"].clone();
+                    }
+                }
+                for field in ["activeDeadlineSeconds", "tolerations", "terminationGracePeriodSeconds"] {
+                    match old["spec"].get(field) {
+                        Some(before) => same["spec"][field] = before.clone(),
+                        None => drop(same["spec"].as_object_mut().and_then(|s| s.remove(field))),
+                    }
+                }
+                prune(&mut same);
+                if same["spec"] != old["spec"] {
+                    let (new, old) = (&same["spec"], &old["spec"]);
+                    let names = new.as_object().into_iter().chain(old.as_object()).flat_map(|o| o.keys());
+                    let changed = names.filter(|n| new.get(n) != old.get(n)).min().map_or("", String::as_str);
+                    return no(format!("spec: Forbidden: pod updates may not change fields other than `spec.containers[*].image`: em um pod pronto só dá para trocar a imagem, e mudou `spec.{changed}`"));
+                }
+                return Ok(());
+            }
+            pod(&mut object["spec"], "Always", &[])?;
+            default(&mut object["spec"], "enableServiceLinks", json!(true));
+            default(&mut object["spec"], "serviceAccountName", json!("default"));
+        }
+        "Deployment" => {
+            template(object, "Always")?;
+            let spec = &mut object["spec"];
+            default(spec, "strategy", json!({"type": "RollingUpdate"}));
+            default(&mut spec["strategy"], "type", json!("RollingUpdate"));
+            if spec["strategy"]["type"] == "RollingUpdate" {
+                default(&mut spec["strategy"], "rollingUpdate", json!({}));
+                default(&mut spec["strategy"]["rollingUpdate"], "maxSurge", json!("25%"));
+                default(&mut spec["strategy"]["rollingUpdate"], "maxUnavailable", json!("25%"));
+            } else if let Some(strategy) = spec["strategy"].as_object_mut() {
+                strategy.remove("rollingUpdate");
+            }
+            default(spec, "revisionHistoryLimit", json!(10));
+            default(spec, "progressDeadlineSeconds", json!(600));
+        }
+        "ReplicaSet" => template(object, "Always")?,
+        "StatefulSet" => {
+            template(object, "Always")?;
+            default(&mut object["spec"], "podManagementPolicy", json!("OrderedReady"));
+            default(&mut object["spec"], "updateStrategy", json!({"type": "RollingUpdate", "rollingUpdate": {"partition": 0}}));
+        }
+        "DaemonSet" => {
+            template(object, "Always")?;
+            default(&mut object["spec"], "updateStrategy", json!({"type": "RollingUpdate", "rollingUpdate": {"maxUnavailable": 1}}));
+        }
+        "Job" => job(object, old.is_none())?,
+        "CronJob" => {
+            let schedule = text(object, "/spec/schedule");
+            if let Err(e) = super::cron::Schedule::parse(schedule) {
+                return no(format!("spec.schedule: Invalid value: \"{schedule}\": {e}"));
+            }
+            let spec = &mut object["spec"];
+            for (field, value) in [("concurrencyPolicy", json!("Allow")), ("suspend", json!(false)), ("successfulJobsHistoryLimit", json!(3)), ("failedJobsHistoryLimit", json!(1))] {
+                default(spec, field, value);
+            }
+            pod(&mut spec["jobTemplate"]["spec"]["template"]["spec"], "Never", &[])?;
+        }
+        "Service" => service(object)?,
+        "Secret" => {
+            default(object, "type", json!("Opaque"));
+            // `stringData` é só um jeito mais fácil de escrever.
+            if let Some(Value::Object(plain)) = object.as_object_mut().and_then(|o| o.remove("stringData")) {
+                default(object, "data", json!({}));
+                for (k, v) in plain {
+                    object["data"][k] = json!(super::base64::encode(v.as_str().unwrap_or("").as_bytes()));
+                }
+            }
+            if let Some((k, _)) = object["data"].as_object().into_iter().flatten().find(|(_, v)| v.as_str().and_then(super::base64::decode).is_none()) {
+                return no(format!("data[{k}]: Invalid value: não está em base64; use stringData para escrever o texto direto"));
+            }
+        }
+        "PersistentVolumeClaim" => {
+            default(&mut object["spec"], "volumeMode", json!("Filesystem"));
+            default(&mut object["spec"], "accessModes", json!(["ReadWriteOnce"]));
+            default(&mut object["spec"], "storageClassName", json!("local"));
+            if old.is_none() {
+                object["metadata"]["finalizers"] = json!(["kubernetes.io/pvc-protection"]);
+            }
+        }
+        "Namespace" => {
+            object["metadata"]["labels"]["kubernetes.io/metadata.name"] = json!(name);
+            default(object, "status", json!({"phase": "Active"}));
+            default(object, "spec", json!({"finalizers": ["kubernetes"]}));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn job(object: &mut Value, new: bool) -> Result<(), Refused> {
+    let name = text(object, "/metadata/name").to_string();
+    let spec = &mut object["spec"];
+    for (field, value) in [("parallelism", json!(1)), ("backoffLimit", json!(6)), ("completionMode", json!("NonIndexed")), ("suspend", json!(false))] {
+        default(spec, field, value);
+    }
+    if spec["completions"].is_null() && spec["parallelism"] == 1 {
+        spec["completions"] = json!(1);
+    }
+    if let Some(spec) = spec.as_object_mut() {
+        spec.retain(|_, v| !v.is_null());
+    }
+    if new {
+        // Dois trabalhos com o mesmo nome, um depois do outro, não se confundem.
+        let mark = super::store::new_uid();
+        if spec["selector"].is_null() {
+            spec["selector"] = json!({"matchLabels": {"batch.kubernetes.io/controller-uid": mark}});
+            let labels = &mut spec["template"]["metadata"]["labels"];
+            for (k, v) in [("batch.kubernetes.io/controller-uid", &mark), ("batch.kubernetes.io/job-name", &name), ("job-name", &name)] {
+                labels[k] = json!(v);
+            }
+        }
+    }
+    let restart = text(spec, "/template/spec/restartPolicy");
+    if !matches!(restart, "OnFailure" | "Never") {
+        return no("spec.template.spec.restartPolicy: Required value: valid values: \"OnFailure\", \"Never\"");
+    }
+    template(object, "Never")
+}
+
+fn service(object: &mut Value) -> Result<(), Refused> {
+    let spec = &mut object["spec"];
+    default(spec, "type", json!("ClusterIP"));
+    default(spec, "sessionAffinity", json!("None"));
+    default(spec, "internalTrafficPolicy", json!("Cluster"));
+    let kind = text(spec, "/type").to_string();
+    if !matches!(kind.as_str(), "ClusterIP" | "NodePort" | "LoadBalancer" | "ExternalName") {
+        return no(format!("spec.type: Unsupported value: \"{kind}\""));
+    }
+    if kind == "ExternalName" {
+        return Ok(());
+    }
+    let several = list(spec, "/ports").len() > 1;
+    if list(spec, "/ports").is_empty() && text(spec, "/clusterIP") != "None" {
+        return no("spec.ports: Required value: falta a porta");
+    }
+    for (i, p) in spec["ports"].as_array_mut().into_iter().flatten().enumerate() {
+        if p["port"].as_u64().is_none_or(|n| n == 0 || n > 65535) {
+            return no(format!("spec.ports[{i}].port: Invalid value: precisa ser um número de 1 a 65535"));
+        }
+        if several && text(p, "/name").is_empty() {
+            return no(format!("spec.ports[{i}].name: Required value: com mais de uma porta, cada uma precisa de nome"));
+        }
+        default(p, "protocol", json!("TCP"));
+        let port = p["port"].clone();
+        default(p, "targetPort", port);
+        if matches!(kind.as_str(), "ClusterIP") {
+            p.as_object_mut().and_then(|p| p.remove("nodePort"));
+        } else if p["nodePort"].as_u64().is_some_and(|n| !(30000..32768).contains(&n)) {
+            return no(format!("spec.ports[{i}].nodePort: Invalid value: provided port is not in the valid range. The range of valid ports is 30000-32767"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::kinds::of;
+    use super::*;
+
+    fn refused(kind: &str, mut object: Value) -> String {
+        admit(of(kind), &mut object, None).err().map(|r| r.0).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_pod_only_changes_its_image() {
+        let mut pod = json!({"metadata": {"name": "a"}, "spec": {"containers": [{"name": "c", "image": "x"}]}});
+        assert!(admit(of("Pod"), &mut pod, None).is_ok());
+        let old = pod.clone();
+        assert!(admit(of("Pod"), &mut pod, Some(&old)).is_ok());
+        pod["spec"]["containers"][0]["image"] = json!("y");
+        assert!(admit(of("Pod"), &mut pod, Some(&old)).is_ok());
+        pod["spec"]["hostNetwork"] = json!(true);
+        assert!(admit(of("Pod"), &mut pod, Some(&old)).is_err_and(|r| r.0.contains("`spec.hostNetwork`")));
+    }
+
+    #[test]
+    fn fills_and_refuses() {
+        let mut d = json!({"metadata": {"name": "web"}, "spec": {"selector": {"matchLabels": {"a": "b"}}, "template": {"metadata": {"labels": {"a": "b"}}, "spec": {"containers": [{"name": "c", "image": "nginx:1"}]}}}});
+        assert!(admit(of("Deployment"), &mut d, None).is_ok());
+        assert_eq!((&d["spec"]["replicas"], &d["spec"]["strategy"]["rollingUpdate"]["maxSurge"]), (&json!(1), &json!("25%")));
+        assert_eq!(d["spec"]["template"]["spec"]["containers"][0]["imagePullPolicy"], "IfNotPresent");
+        d["spec"]["selector"] = json!({"matchLabels": {"a": "c"}});
+        assert!(refused("Deployment", d).contains("does not match"));
+        assert!(refused("Pod", json!({"metadata": {"name": "A"}})).contains("metadata.name"));
+        assert!(refused("Pod", json!({"metadata": {"name": "a"}, "spec": {"containers": [{"name": "c", "image": "x", "volumeMounts": [{"name": "v"}]}]}})).contains("Not found"));
+        let mounts = json!([{"name": "dados", "mountPath": "/d"}]);
+        let set = json!({"metadata": {"name": "s"}, "spec": {"selector": {"matchLabels": {"a": "b"}}, "volumeClaimTemplates": [{"metadata": {"name": "dados"}, "spec": {}}], "template": {"metadata": {"labels": {"a": "b"}}, "spec": {"containers": [{"name": "c", "image": "x", "volumeMounts": mounts}]}}}});
+        assert_eq!(refused("StatefulSet", set), "");
+        assert!(refused("Service", json!({"metadata": {"name": "s"}, "spec": {"ports": [{"port": 1}, {"port": 2}]}})).contains("name"));
+    }
+
+    #[test]
+    fn typos_are_found() {
+        let d = json!({"metadata": {}, "spec": {"replica": 1, "template": {"spec": {"containers": [{"name": "c", "imagem": "x"}]}}}});
+        assert_eq!(super::super::schema::check("Deployment", &d).unknown, ["unknown field \"spec.replica\"", "unknown field \"spec.template.spec.containers[0].imagem\""]);
+    }
+
+    #[test]
+    fn secrets_become_base64() {
+        let mut s = json!({"metadata": {"name": "s"}, "stringData": {"senha": "abc"}});
+        assert!(admit(of("Secret"), &mut s, None).is_ok());
+        assert_eq!((&s["data"]["senha"], s.get("stringData")), (&json!("YWJj"), None));
+    }
+}
