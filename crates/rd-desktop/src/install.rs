@@ -139,6 +139,18 @@ fn reg(args: &[&str]) -> bool {
     hidden(Command::new("reg").args(args)).output().is_ok_and(|o| o.status.success())
 }
 
+/// Põe o comando `rustdock` no terminal, sem atrasar a janela.
+#[cfg(windows)]
+pub fn command() {
+    if is_installed() {
+        std::thread::spawn(|| {
+            if let Err(e) = crate::command::install(&folder()) {
+                eprintln!("{e}");
+            }
+        });
+    }
+}
+
 #[cfg(windows)]
 fn shortcut() -> PathBuf {
     from_env("APPDATA").join(r"Microsoft\Windows\Start Menu\Programs\Open RustDock.lnk")
@@ -221,6 +233,7 @@ pub fn uninstall(quiet: bool) -> i32 {
         let _ = hidden(Command::new("wsl.exe").args(["--unregister", crate::engine::DISTRO])).status();
     }
     let _ = start_with_windows(false);
+    crate::command::remove(&folder());
     let _ = std::fs::remove_file(shortcut());
     let _ = std::fs::remove_file(version_file());
     reg(&["delete", KEY, "/f"]);

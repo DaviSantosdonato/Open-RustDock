@@ -100,6 +100,14 @@ O **VS Code** abre projetos em contêiner (extensão Dev Containers) pelo mesmo 
 
 Quem usa o Docker troca `docker` por `rustdock`. Os nomes e as opções são os mesmos:
 
+```sh
+rustdock run -d --name site -p 8080:80 nginx
+rustdock ps
+rustdock compose up -d
+```
+
+**No Windows**, o aplicativo instala o comando: abra o Open RustDock uma vez e depois um terminal novo. Ele funciona no PowerShell, no Prompt e no Git Bash, com o aplicativo aberto ou fechado, e aceita os caminhos do Windows, como em `-v C:\dados:/dados`. Pastas de rede (`\\servidor\pasta`) não funcionam: copie para um disco do computador.
+
 | Para | Comandos |
 | --- | --- |
 | Contêineres | `run`, `create`, `start`, `stop`, `restart`, `pause`, `unpause`, `kill`, `rm`, `rename`, `update`, `wait` |
@@ -194,7 +202,7 @@ Criar um contêiner:
 
 Para conferir o arquivo baixado, compare com o [SHA256SUMS.txt](https://gitlab.com/openworld-lab-group/Open-RustDock/-/releases/permalink/latest/downloads/SHA256SUMS.txt).
 
-O aplicativo procura versões novas ao abrir e a cada hora, confere o SHA-256 e se atualiza sozinho: a versão nova abre da próxima vez. Para usar sem instalar, abra com `--portatil`. No terminal, `rustdock update` baixa a versão nova do motor e confere o SHA-256.
+O aplicativo procura versões novas ao abrir e a cada hora, confere o SHA-256 e se atualiza sozinho: a versão nova abre da próxima vez. Para usar sem instalar, abra com `--portatil`. O comando `rustdock` do Windows é trocado junto. No Linux, `rustdock update` baixa a versão nova do motor e confere o SHA-256.
 
 No Windows, os dados ficam em `%USERPROFILE%\.rustdock\motor`. Para desinstalar, use **Aplicativos instalados** do Windows, que pergunta se você quer guardar os dados. Para apagar tudo à mão, inclusive contêineres, imagens e volumes, use `wsl --unregister open-rustdock`. Quem prefere cuidar do motor em outro Linux do WSL pode apontar para ele em **Ajustes**.
 
@@ -208,12 +216,13 @@ cd Open-RustDock
 cargo build --locked --release -p rd-cli -p rd-desktop
 ```
 
-Os programas ficam em `target/release`. No Linux, confira o motor com `./target/release/rustdock self-test`. No Windows, o `rustdock.exe` cuida de imagens e registros, mas não roda contêineres sozinho.
+Os programas ficam em `target/release`. No Linux, confira o motor com `./target/release/rustdock self-test`. No Windows, o `rustdock.exe` passa os comandos ao motor que o aplicativo criou no WSL 2.
 
 Para o aplicativo do Windows levar o motor dentro:
 
 1. No Linux, compile o motor em um arquivo só: `RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --release --target x86_64-unknown-linux-gnu -p rd-cli`.
-2. No Windows, aponte `RUSTDOCK_LINUX_ENGINE` para esse arquivo e rode `cargo build --locked --release -p rd-desktop`.
+2. No Windows, compile o comando do terminal: `cargo build --locked --release -p rd-cli`.
+3. Aponte `RUSTDOCK_LINUX_ENGINE` para o motor e `RUSTDOCK_WINDOWS_COMMAND` para o `rustdock.exe`, com o caminho inteiro, e rode `cargo build --locked --release -p rd-desktop`.
 
 ## Como é feito
 
@@ -227,7 +236,7 @@ Para o aplicativo do Windows levar o motor dentro:
 
 O aplicativo conversa com o motor pela entrada e saída do programa, sem abrir portas. Os programas do Docker são atendidos por um socket no Linux e por um pipe no Windows, também sem portas. O Kubernetes, quando ligado, atende em `127.0.0.1:6443`, com HTTPS e chave.
 
-`cargo test --workspace --locked` roda os testes de código. Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `tela.sh` (o que o aplicativo pede ao motor), `construtor.sh`, `compose.sh`, `compose-mais.sh` (`include`, `watch` e os outros comandos), os `docker-*.sh`, `boot.sh`, `motor-dificil.sh`, `seg.sh` e os demais. Os `motor-*`, `net` e `seg*` usam a mesma pasta e rodam um de cada vez; o `contextos.sh` imita o SSH dentro do mesmo Linux; o `plataformas.sh` precisa do cliente do Docker; o `docker-rede` e o `redes` rodam sozinhos, porque testes juntos podem repetir endereços; o `carga.sh` (muitos contêineres; `bash testes/carga.sh 400`) e o `quedas.sh` também; os outros podem ir juntos, e no Windows o `bash testes/varios.sh docker-comandos comandos` faz isso. O `kubernetes.sh` e o `kubernetes-mais.sh` usam o `kubectl` oficial do Docker Desktop e rodam sozinhos. O `windows.sh` roda no Git Bash, com o aplicativo aberto e o `docker.exe` oficial. O `docker-api.sh` usa o cliente oficial do Docker, que precisa estar em `/var/tmp/ow-dock/docker-cli` (`docker` e `plugins/docker-compose`). O `compose.sh` e o `compose-mais.sh` criam uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apagam.
+`cargo test --workspace --locked` roda os testes de código. Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `tela.sh` (o que o aplicativo pede ao motor), `construtor.sh`, `compose.sh`, `compose-mais.sh` (`include`, `watch` e os outros comandos), os `docker-*.sh`, `boot.sh`, `motor-dificil.sh`, `seg.sh` e os demais. Os `motor-*`, `net` e `seg*` usam a mesma pasta e rodam um de cada vez; o `contextos.sh` imita o SSH dentro do mesmo Linux; o `plataformas.sh` precisa do cliente do Docker; o `docker-rede` e o `redes` rodam sozinhos, porque testes juntos podem repetir endereços; o `carga.sh` (muitos contêineres; `bash testes/carga.sh 400`) e o `quedas.sh` também; os outros podem ir juntos, e no Windows o `bash testes/varios.sh docker-comandos comandos` faz isso. O `kubernetes.sh` e o `kubernetes-mais.sh` usam o `kubectl` oficial do Docker Desktop e rodam sozinhos. O `windows.sh` roda no Git Bash, com o aplicativo aberto e o `docker.exe` oficial, e o `windows-comando.sh` testa ali o comando `rustdock`. O `docker-api.sh` usa o cliente oficial do Docker, que precisa estar em `/var/tmp/ow-dock/docker-cli` (`docker` e `plugins/docker-compose`). O `compose.sh` e o `compose-mais.sh` criam uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apagam.
 
 ## Documentação
 

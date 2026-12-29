@@ -42,6 +42,7 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 - [x] Segredos e SSH no build, `ADD` de repositório git e de `.tar.xz`, contextos com nome, `COPY --parents` e `--exclude`, limpeza do cache de build.
 - [x] Construir para várias arquiteturas de uma vez, guardar, enviar e escolher com `--platform`.
 - [ ] Rodar programas de outro processador: testar com um emulador (QEMU) de verdade.
+- [x] Comando `rustdock` no terminal do Windows, instalado pelo aplicativo.
 - [x] Controlar outro computador por SSH, no terminal (contextos). Testado com um SSH imitado; falta testar entre dois computadores.
 - [ ] Contextos na tela do aplicativo.
 

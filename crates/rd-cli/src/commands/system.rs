@@ -85,7 +85,11 @@ pub fn info(engine: &Engine) -> Result<i32> {
 pub fn version() -> Result<i32> {
     println!("rustdock {} (commit {})", env!("CARGO_PKG_VERSION"), option_env!("RD_COMMIT").unwrap_or("dev"));
     println!("plataforma: {}", Platform::host());
-    println!("roda contêineres aqui: {}", if runtime::is_supported() { "sim" } else { "não (precisa de Linux; no Windows, use o aplicativo ou o WSL 2)" });
+    #[cfg(windows)]
+    let here = if crate::wsl::ready() { "sim, no motor do WSL 2" } else { "ainda não; abra o aplicativo Open RustDock uma vez" };
+    #[cfg(not(windows))]
+    let here = if runtime::is_supported() { "sim" } else { "não (precisa de Linux)" };
+    println!("roda contêineres aqui: {here}");
     Ok(0)
 }
 

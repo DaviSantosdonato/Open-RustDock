@@ -18,6 +18,8 @@ use rd_engine::container::unpack;
 use crate::args::Cmd;
 use crate::context::{parts, Host};
 use errand::{Brought, Errand};
+#[cfg(windows)]
+pub use errand::{swap, swap_loose};
 
 /// Troca, lá, pela pasta onde os arquivos chegaram.
 const PLACE: &str = "{pasta-do-rustdock}";

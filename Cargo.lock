@@ -2723,6 +2723,7 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "tokio-rustls",
+ "windows-sys 0.61.2",
  "yaml-rust2",
 ]
 
@@ -2755,6 +2756,7 @@ version = "0.3.0"
 dependencies = [
  "eframe",
  "egui-phosphor",
+ "flate2",
  "image",
  "rd-update",
  "rfd",

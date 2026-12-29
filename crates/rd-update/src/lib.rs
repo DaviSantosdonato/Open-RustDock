@@ -209,6 +209,18 @@ fn download(mut from: impl Read, to: &Path, sha256: &str) -> Result<()> {
     Ok(())
 }
 
+/// Põe um programa no lugar, mesmo que o antigo esteja aberto.
+pub fn put(to: &Path, bytes: &[u8]) -> Result<()> {
+    let failed = || format!("não deu para gravar em {}", to.display());
+    fs::create_dir_all(to.parent().unwrap_or(to)).with_context(failed)?;
+    let new = beside(to, "novo");
+    let done = fs::write(&new, bytes).with_context(failed).and_then(|()| if to.is_file() { replace(to, &new) } else { fs::rename(&new, to).with_context(failed) });
+    if done.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    done
+}
+
 fn replace(me: &Path, new: &Path) -> Result<()> {
     let failed = || format!("não deu para trocar {}", me.display());
     fs::set_permissions(new, fs::metadata(me)?.permissions())?;

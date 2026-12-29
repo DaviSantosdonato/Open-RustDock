@@ -17,6 +17,8 @@ mod remote;
 mod serve;
 mod template;
 mod update;
+#[cfg(windows)]
+mod wsl;
 
 use anyhow::Result;
 use clap::Parser;
@@ -61,6 +63,8 @@ fn act(args: Vec<String>) -> Result<i32> {
         if let Some((_, host)) = context::choose(cli.host, cli.context.clone())? {
             return remote::run(&host, command, after_globals(&args).to_vec());
         }
+        #[cfg(windows)]
+        return wsl::run(&command, after_globals(&args).to_vec());
     }
     if only_prints(&command) {
         output::end_quietly_when_nobody_reads();

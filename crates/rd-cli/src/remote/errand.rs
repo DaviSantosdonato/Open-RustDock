@@ -51,7 +51,7 @@ pub struct Errand {
 
 /// Troca o valor de uma opção, escrito junto ou separado. `new` vazio tira a
 /// opção inteira.
-fn swap(args: &mut Vec<String>, flags: &[&str], old: &str, new: Option<&str>) -> Result<()> {
+pub fn swap(args: &mut Vec<String>, flags: &[&str], old: &str, new: Option<&str>) -> Result<()> {
     for i in 0..args.len() {
         for flag in flags {
             if args[i] == *flag && args.get(i + 1).is_some_and(|v| v == old) {
@@ -71,11 +71,11 @@ fn swap(args: &mut Vec<String>, flags: &[&str], old: &str, new: Option<&str>) ->
             }
         }
     }
-    bail!("para usar em outro computador, escreva separado: {} {old}", flags[0])
+    bail!("não achei onde trocar {old}; escreva a opção separada, assim: {} {old}", flags[0])
 }
 
 /// O último argumento igual a este, que é de um valor solto.
-fn swap_loose(args: &mut [String], old: &str, new: &str) -> Result<()> {
+pub fn swap_loose(args: &mut [String], old: &str, new: &str) -> Result<()> {
     let found = args.iter_mut().rev().find(|a| *a == old).ok_or_else(|| anyhow!("não entendi o argumento {old}"))?;
     *found = new.into();
     Ok(())

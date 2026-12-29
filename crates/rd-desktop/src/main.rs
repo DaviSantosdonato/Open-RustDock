@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(feature = "roteiro")), windows_subsystem = "windows")]
 
 mod backend;
+#[cfg(windows)]
+mod command;
 mod containers;
 mod detail;
 mod dialogs;
@@ -518,6 +520,7 @@ fn main() -> eframe::Result {
     match std::env::args().nth(1).as_deref() {
         Some("--desinstalar") => std::process::exit(install::uninstall(std::env::args().any(|a| a == "--quieto"))),
         Some(install::BACKGROUND) => {
+            install::command();
             if engine::prepare().is_ok() {
                 docker::start();
                 loop {
@@ -534,6 +537,8 @@ fn main() -> eframe::Result {
     if let Some(me) = install::me().filter(|_| !install::is_homemade()) {
         rd_update::clean(&me);
     }
+    #[cfg(windows)]
+    install::command();
     let icon = image::load_from_memory(include_bytes!("../../../brand/logo.png")).ok().map(|img| {
         let rgba = img.resize_exact(64, 64, image::imageops::FilterType::Lanczos3).to_rgba8();
         egui::IconData { rgba: rgba.into_raw(), width: 64, height: 64 }

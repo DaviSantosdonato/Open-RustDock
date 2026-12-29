@@ -59,6 +59,12 @@ impl App {
             });
         });
         #[cfg(windows)]
+        theme::card(&p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(theme::strong("No terminal", 15.0));
+            ui.label(theme::muted(&p, "Abra um terminal novo e use o comando rustdock. Os comandos são os do Docker: rustdock ps, rustdock run, rustdock compose up."));
+        });
+        #[cfg(windows)]
         if !self.connection.wsl {
             theme::card(&p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
