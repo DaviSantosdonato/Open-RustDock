@@ -106,6 +106,12 @@ impl<'a> Supervisor<'a> {
         let mut quick_failures = 0u32;
         loop {
             let started = Instant::now();
+            if let Err(e) = super::attendant::call_if_needed(self.engine, &self.rec) {
+                eprintln!("{e}");
+                if !self.announced {
+                    return Err(self.never_started(Failure::new(126, e)));
+                }
+            }
             // Enquanto rodava podem ter mudado o nome, os limites ou as redes.
             if self.announced {
                 if let Ok(rec) = self.engine.read_record(self.id()) {

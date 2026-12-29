@@ -59,9 +59,7 @@ pub fn engine_socket(path: &str) -> Result<Option<String>> {
     let socket = SOCKET.get().cloned().unwrap_or_else(crate::serve::default_socket);
     #[cfg(not(target_os = "linux"))]
     let socket = std::path::PathBuf::from("/run/rustdock.sock");
-    if !socket.exists() {
-        bail!("para um contêiner usar o motor, ele precisa estar atendendo; ligue com: rustdock service install");
-    }
+    // Se ninguém estiver atendendo, a partida do contêiner chama alguém.
     Ok(Some(socket.to_string_lossy().into_owned()))
 }
 

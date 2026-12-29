@@ -77,7 +77,14 @@ fn act(args: Vec<String>) -> Result<i32> {
         Cmd::Supervise { id } => Ok(runtime::supervise(&engine()?, &id, false)?),
         Cmd::DesktopApi => desktop_api::run(),
         #[cfg(target_os = "linux")]
-        Cmd::Serve { socket, no_restart, metrics, while_stdin } => serve::serve(socket, !no_restart, metrics, while_stdin),
+        Cmd::Serve { socket, no_restart, metrics, while_stdin, while_needed } => {
+            let until = match (while_stdin, while_needed) {
+                (true, _) => serve::Until::AppCloses,
+                (_, true) => serve::Until::NotNeeded,
+                _ => serve::Until::Told,
+            };
+            serve::serve(socket, !no_restart, metrics, until)
+        },
         #[cfg(target_os = "linux")]
         Cmd::Dial { socket } => serve::dial(socket),
         #[cfg(target_os = "linux")]

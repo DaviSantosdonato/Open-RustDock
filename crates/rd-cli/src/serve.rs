@@ -8,27 +8,28 @@ pub mod create;
 pub mod exec;
 pub mod http;
 mod images;
+mod keep;
 mod metrics;
 mod system;
 mod wait;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, Context, Result};
 use rd_core::Error;
 use rd_engine::filter::Filters;
-use rd_engine::runtime::is_root;
 use rd_engine::Engine;
 use serde_json::json;
 
 use http::{Conn, Request};
+pub use keep::Until;
+pub use rd_engine::runtime::default_socket;
 
 /// A versão da API do Docker que entendemos.
 pub const API: &str = "1.47";
@@ -38,32 +39,22 @@ pub struct Api {
     pub engine: Engine,
     pub execs: Mutex<HashMap<String, Arc<exec::Exec>>>,
     pub buildkit: Arc<buildkit::Hub>,
-    /// Conexões abertas agora.
+    /// Pedidos no meio da resposta. Uma conexão parada não conta.
     open: AtomicUsize,
 }
 
-pub fn default_socket() -> PathBuf {
-    match std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !is_root() && !d.is_empty()) {
-        Some(dir) => PathBuf::from(dir).join("rustdock.sock"),
-        None if is_root() => "/run/rustdock.sock".into(),
-        None => std::env::temp_dir().join(format!("rustdock-{}.sock", unsafe { libc::getuid() })),
-    }
-}
-
-pub fn serve(socket: Option<PathBuf>, restore: bool, metrics: Option<SocketAddr>, while_stdin: bool) -> Result<i32> {
+pub fn serve(socket: Option<PathBuf>, restore: bool, metrics: Option<SocketAddr>, until: Until) -> Result<i32> {
     rd_engine::runtime::ensure_supported()?;
     let socket = socket.unwrap_or_else(default_socket);
-    if UnixStream::connect(&socket).is_ok() {
-        bail!("já há alguém atendendo em {}", socket.display());
-    }
-    let api = Arc::new(Api { engine: Engine::open()?, execs: Mutex::default(), buildkit: Arc::default(), open: AtomicUsize::new(0) });
-    let _ = std::fs::remove_file(&socket);
-    // Quem fala com o motor manda no computador: o socket nasce fechado.
-    let before = unsafe { libc::umask(0o177) };
-    let listener = UnixListener::bind(&socket).with_context(|| format!("atender em {}", socket.display()));
-    unsafe { libc::umask(before) };
-    let listener = listener?;
-    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+    let engine = Engine::open()?;
+    let root = engine.store.root().to_path_buf();
+    let again = Engine::open_at(&root)?;
+    let turn = keep::take(&socket, until, move || {
+        if restore {
+            std::thread::spawn(move || after_boot(&again));
+        }
+    })?;
+    let api = Arc::new(Api { engine, execs: Mutex::default(), buildkit: Arc::default(), open: AtomicUsize::new(0) });
     let _ = crate::parse::SOCKET.set(std::path::absolute(&socket)?);
     println!("atendendo em unix://{}", socket.display());
     let asked = std::env::var("RUSTDOCK_METRICS").ok().filter(|m| !m.is_empty());
@@ -71,50 +62,37 @@ pub fn serve(socket: Option<PathBuf>, restore: bool, metrics: Option<SocketAddr>
     if let Some(address) = metrics.or(asked) {
         metrics::listen(api.engine.store.root().to_path_buf(), address)?;
     }
-    if restore {
-        let api = api.clone();
-        std::thread::spawn(move || {
-            for (name, result) in api.engine.start_after_boot() {
-                match result {
-                    Ok(()) => println!("religado: {name}"),
-                    Err(e) => eprintln!("não deu para religar {name}: {e}"),
-                }
-            }
-        });
-    }
-    let root = api.engine.store.root().to_path_buf();
     std::thread::spawn(move || crate::kube::watch(root));
-    if while_stdin {
-        std::thread::spawn(|| {
-            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
-            std::process::exit(0);
-        });
-        let api = api.clone();
-        std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_secs(2));
-            // Quem nos abriu abre o motor novo no lugar.
-            let replaced = std::fs::read_link("/proc/self/exe").is_ok_and(|p| p.to_string_lossy().ends_with(" (deleted)"));
-            if replaced && api.open.load(Ordering::SeqCst) == 0 {
-                std::process::exit(0);
-            }
-        });
+    if until != Until::Told {
+        let busy = api.clone();
+        turn.watch(Engine::open_at(api.engine.store.root())?, &socket, move || busy.open.load(Ordering::SeqCst) > 0);
     }
-    for stream in listener.incoming() {
+    for stream in turn.listener.incoming() {
         let Ok(stream) = stream else { continue };
         let api = api.clone();
-        api.open.fetch_add(1, Ordering::SeqCst);
         std::thread::spawn(move || {
             if let Ok(mut conn) = Conn::new(stream) {
                 while let Ok(Some(request)) = conn.next_request() {
-                    if answer(&api, &request, &mut conn).is_err() || !conn.keep {
+                    api.open.fetch_add(1, Ordering::SeqCst);
+                    let failed = answer(&api, &request, &mut conn).is_err();
+                    api.open.fetch_sub(1, Ordering::SeqCst);
+                    if failed || !conn.keep {
                         break;
                     }
                 }
             }
-            api.open.fetch_sub(1, Ordering::SeqCst);
         });
     }
     Ok(0)
+}
+
+fn after_boot(engine: &Engine) {
+    for (name, result) in engine.start_after_boot() {
+        match result {
+            Ok(()) => println!("religado: {name}"),
+            Err(e) => eprintln!("não deu para religar {name}: {e}"),
+        }
+    }
 }
 
 /// Liga a entrada e a saída deste programa ao socket, para quem só consegue

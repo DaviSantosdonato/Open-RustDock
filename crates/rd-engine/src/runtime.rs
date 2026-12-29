@@ -19,7 +19,7 @@ mod linux;
 pub use linux::{enter, exec_main, first_time_since_boot, init_main, is_root, overlay_works, remove_bridge, run_step, signal, start_detached, supervise, with_files, View};
 pub(crate) use linux::{clear, freeze, plug_live, refresh_hosts, set_limits, unplug_live};
 #[cfg(target_os = "linux")]
-pub use linux::{answer_for, attach, attach_here, in_net, route_through, wait_attach, Relay};
+pub use linux::{answer_for, attach, attach_here, default_socket, in_net, route_through, wait_attach, Relay};
 
 /// Pasta ou arquivo do host que aparece dentro do contêiner.
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -1,6 +1,6 @@
 # Casos difíceis do motor. Cada linha compara o que veio com o esperado.
 export RUSTDOCK_HOME=/var/tmp/ow-dock/casa; R=/var/tmp/ow-dock/src/target/debug/rustdock; cd /var/tmp/ow-dock
-falhas=0
+falhas=0; CABOS=$(ip -br link | grep -c '^rdv') # os de outro motor no mesmo WSL
 quero(){ if [ "$2" = "$3" ]; then echo "ok    $1"; else falhas=$((falhas+1)); echo "FALHA $1: veio [$2], queria [$3]"; fi; }
 tem(){ case "$2" in *"$3"*) echo "ok    $1";; *) falhas=$((falhas+1)); echo "FALHA $1: [$2] não tem [$3]";; esac; }
 A="alpine:latest"
@@ -63,6 +63,6 @@ $R run --rm -m 32m $A sh -c 'tail /dev/zero' >/dev/null 2>&1; quero "passou da m
 # grupos criados por dentro
 $R run --rm --privileged $A mkdir -p /sys/fs/cgroup/dentro/mais; quero "cria grupos dentro do dele" $? 0
 # nada sobra
-sleep 0.5; quero "cabos" "$(ip -br link | grep -c '^rdv')" 0; quero "limites" "$(find /sys/fs/cgroup/rustdock -mindepth 1 -type d 2>/dev/null | wc -l)" 0
+sleep 0.5; quero "cabos" "$(($(ip -br link | grep -c '^rdv') - CABOS))" 0; quero "limites" "$(find /sys/fs/cgroup/rustdock -mindepth 1 -type d 2>/dev/null | wc -l)" 0
 quero "montagens" "$(grep -c ow-dock/casa /proc/mounts)" 0; quero "temporários" "$(ls casa/tmp | wc -l)" 0; quero "processos" "$(pgrep -fc '__supervise|__init')" 0
 echo "FALHAS: $falhas"

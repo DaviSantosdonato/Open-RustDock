@@ -4,6 +4,7 @@
 //! 2. `init` monta tudo por dentro e vira o programa pedido;
 //! 3. `exec` entra em um contêiner que já está rodando.
 
+mod attendant;
 mod cgroup;
 mod exec;
 mod devices;
@@ -19,6 +20,7 @@ mod sys;
 mod terminal;
 mod view;
 
+pub use attendant::default_socket;
 pub use exec::{enter, exec_main};
 pub use cgroup::{clear, freeze, set_limits};
 pub use host_net::{answer_for, in_net, plug_live, remove_bridge, route_through, unplug_live, Relay};

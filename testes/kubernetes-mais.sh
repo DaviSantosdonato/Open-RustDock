@@ -90,7 +90,8 @@ tem "attach" "$(T=4 k attach fala)" falando
 k drain open-rustdock --ignore-daemonsets --delete-emptydir-data --force --timeout=30s > cx-km/drena; tem "esvaziar o nó" "$(cat cx-km/drena)" "drained"
 k uncordon open-rustdock >/dev/null; tem "e voltar" "$(k rollout status deploy/web --timeout=35s)" "successfully"
 V=300; ate "CronJob dispara no minuto" 'k get jobs | grep -c "^minuto-.*Complete"  | sed "s/[1-9][0-9]*/sim/"' sim
-tem "e o que ele escreveu" "$(k logs $(k get jobs -o name | head -1))" disparou
+# O drain leva os pods dos Jobs que já tinham disparado: vale um que ainda tem pod.
+ate "e o que ele escreveu" 'k logs $(k get pods -o name | grep pod/minuto- | tail -1)' disparou
 tem "remover pela tela" "$(pede '{"action":"kube_delete","kind":"CronJob","ns":"default","name":"minuto"}')" '"ok":true'
 tem "desligar pela tela" "$(pede '{"action":"kube_off"}')" '"ok":true'; tem "a tela vê desligado" "$(pede '{"action":"snapshot"}')" '"kube":{"error":"","state":"off"'
 $R kube reset --sim < /dev/null >/dev/null; quero "do zero, sem volume" "$($R volume ls -q | wc -l)" 0

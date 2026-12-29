@@ -4,7 +4,8 @@ umount $C 2>/dev/null; rm -rf $C cx-qd; cp -a semente $C; mkdir cx-qd; T=$PWD/cx
 quero(){ if [ "$2" = "$3" ]; then echo "ok    $1 (${SECONDS}s)"; else falhas=$((falhas+1)); echo "FALHA $1: veio [$2], queria [$3]"; fi; }
 tem(){ case "$2" in *"$3"*) echo "ok    $1 (${SECONDS}s)";; *) falhas=$((falhas+1)); echo "FALHA $1: [$2] não tem [$3]";; esac; }
 limpa(){ kill $W 2>/dev/null; $R rm -f $($R ps -aq) >/dev/null 2>&1; $R network prune -f >/dev/null 2>&1; }; trap limpa EXIT
-sobras(){ echo "$(ip -o link | grep -c rdv) $(pgrep -fc 'sleep 77[7]')"; }
+# Os Linux do WSL dividem a rede: o que já estava aqui é de outro motor.
+CABOS=$(ip -o link | grep -c rdv); sobras(){ echo "$(($(ip -o link | grep -c rdv) - CABOS)) $(pgrep -fc 'sleep 77[7]')"; }
 # o atendente cai, os contêineres não
 $R serve --socket $T/s >/dev/null 2>&1 & W=$!; sleep 1; for i in 1 2 3; do $R run -d --name v$i -p 127.0.0.1:1888$i:80 alpine sh -c "while :; do echo -e 'HTTP/1.0 200 OK\n\nvivo' | nc -l -p 80; done" >/dev/null; done
 kill -9 $W; wait $W 2>/dev/null; sleep 0.3; quero "sem o atendente, seguem no ar" "$($R ps -q | wc -l) $(curl -sm 3 http://127.0.0.1:18882)" "3 vivo"

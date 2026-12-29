@@ -1,6 +1,6 @@
 # Muitos contêineres de uma vez: tempo, memória e sobras. Roda sozinho: bash carga.sh [quantos] [motor]
 N=${1:-100}; C=casa-cg; export RUSTDOCK_HOME=/var/tmp/ow-dock/$C; R=${2:-/var/tmp/ow-dock/src/target/debug/rustdock}; cd /var/tmp/ow-dock || exit 1
-rm -rf $C cx-cg; cp -a semente $C; mkdir cx-cg; falhas=0; T=$PWD/cx-cg
+rm -rf $C cx-cg; cp -a semente $C; mkdir cx-cg; falhas=0; T=$PWD/cx-cg; CABOS=$(ip -o link | grep -c rdv) # os de outro motor no mesmo WSL
 quero(){ if [ "$2" = "$3" ]; then echo "ok    $1"; else falhas=$((falhas+1)); echo "FALHA $1: veio [$2], queria [$3]"; fi; }
 mede(){ local t=$1 a=$(date +%s%N); shift; "$@"; echo "      $t: $(( ($(date +%s%N)-a)/1000000 )) ms"; }
 varios(){ seq 1 $N | xargs -P 16 -I% sh -c "$1" 2>>$T/erros; }
@@ -24,5 +24,5 @@ mede "remover $N" varios '$R rm c% >/dev/null'
 quero "sobraram só dois" "$($R ps -aq | wc -l)" 2
 quero "sem erros" "$(sort $T/erros | uniq -c | head -5)" ""
 quero "motor vivo e enxuto" "$(kill -0 $W && awk '/VmRSS/{print ($2<60000)}' /proc/$W/status)" 1; echo "      motor: $(awk '/VmRSS/{print $2}' /proc/$W/status) KB, $(ls /proc/$W/fd | wc -l) arquivos abertos"
-limpa; trap - EXIT; sleep 0.5; quero "sem sobras" "$(ip -o link | grep -c 'rdv') $(find /sys/fs/cgroup -name '*rustdock*' -type d 2>/dev/null | wc -l)" "0 $(find /sys/fs/cgroup -name '*rustdock*' -maxdepth 1 -type d | wc -l)"
+limpa; trap - EXIT; sleep 0.5; quero "sem sobras" "$(($(ip -o link | grep -c rdv) - CABOS)) $(find /sys/fs/cgroup -name '*rustdock*' -type d 2>/dev/null | wc -l)" "0 $(find /sys/fs/cgroup -name '*rustdock*' -maxdepth 1 -type d | wc -l)"
 rm -rf $C cx-cg; echo "FALHAS: $falhas"

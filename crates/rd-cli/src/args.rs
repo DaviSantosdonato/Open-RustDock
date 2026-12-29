@@ -144,9 +144,12 @@ pub enum Cmd {
         /// Mostra as medidas para o Prometheus neste endereço (ex.: 127.0.0.1:9323); vale também RUSTDOCK_METRICS
         #[arg(long, value_name = "IP:PORTA")]
         metrics: Option<std::net::SocketAddr>,
-        /// Sai quando a entrada fechar ou o motor for atualizado
+        /// Sai quando a entrada fechar e nenhum contêiner montar o socket
         #[arg(long = "while-stdin", hide = true)]
         while_stdin: bool,
+        /// Sai quando nenhum contêiner montar o socket
+        #[arg(long = "while-needed", hide = true, conflicts_with = "while_stdin")]
+        while_needed: bool,
     },
     /// Kubernetes neste computador: liga, desliga e mexe no cluster
     #[command(subcommand)]
