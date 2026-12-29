@@ -8,10 +8,12 @@ pub mod create;
 pub mod exec;
 pub mod http;
 mod images;
+mod metrics;
 mod system;
 mod wait;
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -48,7 +50,7 @@ pub fn default_socket() -> PathBuf {
     }
 }
 
-pub fn serve(socket: Option<PathBuf>, restore: bool, while_stdin: bool) -> Result<i32> {
+pub fn serve(socket: Option<PathBuf>, restore: bool, metrics: Option<SocketAddr>, while_stdin: bool) -> Result<i32> {
     rd_engine::runtime::ensure_supported()?;
     let socket = socket.unwrap_or_else(default_socket);
     if UnixStream::connect(&socket).is_ok() {
@@ -64,6 +66,11 @@ pub fn serve(socket: Option<PathBuf>, restore: bool, while_stdin: bool) -> Resul
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
     let _ = crate::parse::SOCKET.set(std::path::absolute(&socket)?);
     println!("atendendo em unix://{}", socket.display());
+    let asked = std::env::var("RUSTDOCK_METRICS").ok().filter(|m| !m.is_empty());
+    let asked = asked.map(|m| m.parse().with_context(|| format!("RUSTDOCK_METRICS={m} não é um endereço como 127.0.0.1:9323"))).transpose()?;
+    if let Some(address) = metrics.or(asked) {
+        metrics::listen(api.engine.store.root().to_path_buf(), address)?;
+    }
     if restore {
         let api = api.clone();
         std::thread::spawn(move || {
@@ -212,6 +219,7 @@ fn route(api: &Arc<Api>, r: &Request, c: &mut Conn) -> Result<()> {
         ("GET" | "HEAD", ["_ping"]) => system::ping(r, c),
         ("GET", ["version"]) => system::version(c),
         ("GET", ["info"]) => system::info(api, c),
+        ("GET", ["metrics"]) => Ok(c.typed(&metrics::page(&api.engine)?, metrics::KIND)?),
         ("GET", ["events"]) => system::events(api, r, c),
         ("GET", ["system", "df"]) => system::df(api, c),
         ("POST", ["auth"]) => system::login(api, c),

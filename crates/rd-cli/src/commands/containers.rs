@@ -325,6 +325,9 @@ pub fn print(engine: &Engine, list: &[ContainerRecord], format: &str) -> Result<
 
 pub fn list(engine: &Engine, a: &PsArgs) -> Result<i32> {
     let last = if a.latest { Some(1) } else { a.last };
+    for (id, _) in engine.damaged_containers() {
+        eprintln!("aviso: o cadastro do contêiner {} está estragado; para apagar, use rm -f {0}", short_id(&id));
+    }
     let mut containers = engine.filter_containers(a.all || last.is_some(), &Filters::from_words(&a.list.filter)?)?;
     containers.truncate(last.unwrap_or(usize::MAX));
     if a.quiet {

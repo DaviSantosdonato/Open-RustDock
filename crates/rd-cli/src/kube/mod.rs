@@ -26,7 +26,7 @@ mod volumes;
 pub mod command;
 pub mod view;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, TcpListener};
 use std::os::unix::net::UnixStream;
@@ -241,6 +241,9 @@ impl Cluster {
         cluster.net.prepare(&cluster)?;
         keep_secret(&folder(&cluster.engine).join("config"), cluster.config.kubeconfig(&cluster.authority).as_bytes())?;
         cluster.furnish();
+        // O motor pode ter saído à força: quem não está de pé não está pronto.
+        let up: HashSet<String> = cluster.engine.list_containers(false)?.iter().filter_map(|r| r.config.labels.get(pods::POD_UID).cloned()).collect();
+        cluster.forget_ready(|p| !up.contains(uid(p)));
         let c = cluster.clone();
         std::thread::spawn(move || control::run(&c));
         let c = cluster.clone();
@@ -381,8 +384,14 @@ impl Cluster {
         self.net.close();
         let _ = sweep(&self.engine, &self.store.list("Pod", ""));
         // Ninguém mais está de pé, e a próxima vez precisa saber.
-        for p in self.store.list("Pod", "") {
-            self.store.change("Pod", space(&p), name(&p), |p| {
+        self.forget_ready(|_| true);
+        let _ = self.store.save();
+    }
+
+    /// Tira o "pronto" dos pods escolhidos.
+    fn forget_ready(&self, fell: impl Fn(&Value) -> bool) {
+        for p in self.store.list("Pod", "").iter().filter(|p| fell(p)) {
+            self.store.change("Pod", space(p), name(p), |p| {
                 for (at, field, value) in [("containerStatuses", "ready", json!(false)), ("conditions", "status", json!("False"))] {
                     for one in p["status"][at].as_array_mut().into_iter().flatten().filter(|c| at != "conditions" || matches!(text(c, "/type"), "Ready" | "ContainersReady")) {
                         one[field] = value.clone();
@@ -390,7 +399,6 @@ impl Cluster {
                 }
             });
         }
-        let _ = self.store.save();
     }
 }
 

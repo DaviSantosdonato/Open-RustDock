@@ -24,7 +24,7 @@ use rd_core::error::{Error, Result};
 use rd_core::oci::{Descriptor, ImageConfig, ImageIndex, ImageManifest, MEDIA_TYPE_OCI_CONFIG, MEDIA_TYPE_OCI_INDEX, MEDIA_TYPE_OCI_LAYER_GZIP, MEDIA_TYPE_OCI_MANIFEST};
 use rd_core::reference::Reference;
 use rd_core::registry::ProgressEvent;
-use rd_core::store::{random_hex, write_atomic};
+use rd_core::store::{publish_folder, random_hex, write_atomic};
 use rd_core::{Digest, Platform};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
@@ -664,7 +664,7 @@ impl Builder<'_> {
         // A pasta já montada serve para o primeiro contêiner não esperar.
         let ready = store.rootfs_dir().join(store.load_manifest(&digest)?.config.digest.hex());
         if let Some(dir) = stage.ready().filter(|_| !ready.exists()) {
-            let _ = fs::rename(dir, &ready);
+            let _ = publish_folder(dir, &ready);
         }
         Ok(digest)
     }

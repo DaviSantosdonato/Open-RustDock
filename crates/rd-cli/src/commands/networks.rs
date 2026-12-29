@@ -1,8 +1,10 @@
 //! `network`.
 
-use anyhow::Result;
+use std::collections::BTreeMap;
+
+use anyhow::{Context, Result};
 use rd_engine::filter::Filters;
-use rd_engine::network::{Fixed, NewNetwork};
+use rd_engine::network::{sort_options, Fixed, NewNetwork};
 use rd_engine::util::docker_time;
 use rd_engine::Engine;
 use serde_json::{json, Value};
@@ -16,9 +18,13 @@ use crate::template::Template;
 pub fn run(engine: &Engine, command: NetworkCmd) -> Result<i32> {
     let or_dash = |text: &Option<String>| text.clone().unwrap_or_else(|| "-".into());
     match command {
-        NetworkCmd::Create { subnet, gateway, ip_range, aux_address, ipv6, internal, name, labels, driver: _ } => {
+        NetworkCmd::Create { subnet, gateway, ip_range, aux_address, ipv6, internal, options, name, labels, driver: _ } => {
+            let options = options.iter().map(|o| option(o)).collect::<Result<_>>()?;
+            for ignored in sort_options(BTreeMap::clone(&options)).1 {
+                eprintln!("aviso: a opção {ignored} ainda não funciona");
+            }
             let pools = parse::pools(&subnet, &gateway, &ip_range, &aux_address)?;
-            let n = engine.create_network(&name, NewNetwork { pools, ipv6, internal, labels: parse::labels(&labels)? })?;
+            let n = engine.create_network(&name, NewNetwork { pools, ipv6, internal, labels: parse::labels(&labels)?, options })?;
             let kind = if n.internal { ", interna" } else { "" };
             for pool in n.pools() {
                 println!("rede criada: {} (sub-rede {}, gateway {}{kind})", n.name, or_dash(&pool.subnet), or_dash(&pool.gateway));
@@ -58,6 +64,13 @@ pub fn run(engine: &Engine, command: NetworkCmd) -> Result<i32> {
         }
     }
     Ok(0)
+}
+
+/// `nome=valor`; o nome curto vale pelo comprido do Docker.
+fn option(text: &str) -> Result<(String, String)> {
+    let (name, value) = text.split_once('=').with_context(|| format!("opção inválida: {text} (use NOME=VALOR)"))?;
+    let name = if name.contains('.') { name.into() } else { format!("com.docker.network.bridge.{name}") };
+    Ok((name, value.into()))
 }
 
 fn list(engine: &Engine, a: &ListArgs, quiet: bool) -> Result<i32> {

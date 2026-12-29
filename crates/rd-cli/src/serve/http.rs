@@ -207,6 +207,11 @@ impl Conn {
         self.stream.write_all(text.as_bytes())
     }
 
+    pub fn typed(&mut self, text: &str, kind: &str) -> io::Result<()> {
+        self.head(200, &[("Content-Type", kind), ("Content-Length", &text.len().to_string())])?;
+        self.stream.write_all(text.as_bytes())
+    }
+
     /// Resposta em pedaços, cada um enviado na hora.
     pub fn stream(&mut self, headers: &[(&str, &str)]) -> io::Result<Chunks> {
         self.head(200, &[headers, &[("Transfer-Encoding", "chunked")]].concat())?;

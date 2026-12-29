@@ -60,6 +60,8 @@ quero "seis juntos, seis endereços" "$(for i in 1 2 3 4 5 6; do $R exec m$i hos
 $R rm -f m1 m2 m3 m4 m5 m6 e1 l1 >/dev/null
 # memória
 $R run --rm -m 32m $A sh -c 'tail /dev/zero' >/dev/null 2>&1; quero "passou da memória" $? 137
+# grupos criados por dentro
+$R run --rm --privileged $A mkdir -p /sys/fs/cgroup/dentro/mais; quero "cria grupos dentro do dele" $? 0
 # nada sobra
 sleep 0.5; quero "cabos" "$(ip -br link | grep -c '^rdv')" 0; quero "limites" "$(find /sys/fs/cgroup/rustdock -mindepth 1 -type d 2>/dev/null | wc -l)" 0
 quero "montagens" "$(grep -c ow-dock/casa /proc/mounts)" 0; quero "temporários" "$(ls casa/tmp | wc -l)" 0; quero "processos" "$(pgrep -fc '__supervise|__init')" 0

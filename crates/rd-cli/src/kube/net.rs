@@ -233,7 +233,7 @@ impl Net {
             Ok(net) => net,
             Err(_) => {
                 let pools = vec![Pool { subnet: Some(c.config.pods.clone()), gateway: Some(self.host().to_string()), pool: None, reserved: BTreeMap::new() }];
-                c.engine.create_network(&title, NewNetwork { pools, ipv6: false, internal: false, labels: [(KUBE.to_string(), "1".to_string())].into() }).with_context(|| format!("criar a rede {title}"))?
+                c.engine.create_network(&title, NewNetwork { pools, ipv6: false, internal: false, labels: [(KUBE.to_string(), "1".to_string())].into(), ..NewNetwork::default() }).with_context(|| format!("criar a rede {title}"))?
             }
         };
         let full = format!("k8s_{ROUTER}_{title}");

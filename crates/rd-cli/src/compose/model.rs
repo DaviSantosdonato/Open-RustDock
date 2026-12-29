@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use rd_engine::build::{is_address, BuildOptions, Context as BuildContext, Local, Secret};
-use rd_engine::network::{Fixed, NewNetwork, Pool};
+use rd_engine::network::{sort_options, Fixed, NewNetwork, Pool};
 use rd_engine::container::{valid_restart, Extra, HealthOptions, PortSpec};
 use rd_engine::util::{clean_container_path, parse_bytes, parse_duration, parse_signal, valid_name};
 use rd_engine::PullPolicy;
@@ -317,8 +317,8 @@ impl Project {
         }
 
         let root = |name: &str| file.get(name).filter(|v| !v.is_null()).map(|value| At { path: name.into(), value });
-        let mut networks = shared(root("networks"), &name, &["ipam", "enable_ipv4", "enable_ipv6", "internal", "attachable"], &[], &mut warnings)?;
-        let volumes = shared(root("volumes"), &name, &[], &[], &mut warnings)?;
+        let mut networks = shared(root("networks"), &name, &["ipam", "enable_ipv4", "enable_ipv6", "internal", "attachable", "driver_opts"], &[], &mut warnings)?;
+        let volumes = shared(root("volumes"), &name, &[], &["driver_opts"], &mut warnings)?;
         let files_of = |kind: &str| -> Result<BTreeMap<String, Given>> {
             let Some(at) = root(kind) else { return Ok(BTreeMap::new()) };
             at.map()?
@@ -438,7 +438,7 @@ fn shared(root: Option<At>, project: &str, works: &[&str], later: &[&str], warni
     for (key, at) in root.iter().map(At::map).collect::<Result<Vec<_>>>()?.into_iter().flatten() {
         let mut one = Shared { name: format!("{project}_{key}"), external: false, network: NewNetwork::default(), labels: BTreeMap::new() };
         if !at.value.is_null() {
-            at.only(&[&["name", "external", "driver", "labels"], works].concat(), &[&["driver_opts"], later].concat(), warnings)?;
+            at.only(&[&["name", "external", "driver", "labels"], works].concat(), later, warnings)?;
             // Já houve um tempo em que o nome vinha dentro de external.
             let external = at.get("external");
             let old_name = external.as_ref().map(|e| e.one("name", At::text)).transpose()?.flatten();
@@ -453,6 +453,11 @@ fn shared(root: Option<At>, project: &str, works: &[&str], later: &[&str], warni
             }
             let yes = |name: &str| at.one(name, At::yes).map(|v| v.unwrap_or(false));
             (one.network.internal, one.network.ipv6) = (yes("internal")?, yes("enable_ipv6")?);
+            if works.contains(&"driver_opts") {
+                let (options, ignored) = sort_options(at.labels("driver_opts")?);
+                one.network.options = options;
+                warnings.extend(ignored.iter().map(|o| format!("{}: a opção {o} ainda não funciona", one.name)));
+            }
             if at.one("enable_ipv4", At::yes)? == Some(false) {
                 return Err(at.wrong("rede só com IPv6 ainda não funciona"));
             }

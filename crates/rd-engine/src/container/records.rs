@@ -4,7 +4,8 @@
 //! por isso toda mudança passa por `update_record`, que lê e grava com trava.
 
 use std::fs::{self, File, OpenOptions};
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use fs2::FileExt;
@@ -15,6 +16,20 @@ use super::{ContainerRecord, Status};
 use crate::runtime;
 use crate::util::now_rfc3339;
 use crate::Engine;
+
+/// Último recurso, sem espaço nenhum: grava por cima, nos pedaços de disco que
+/// o arquivo já tem. Uma escrita só, com espaços no fim, para nunca faltar parte.
+fn write_over(path: &Path, mut bytes: Vec<u8>) -> std::io::Result<()> {
+    const BLOCK: usize = 4096;
+    let file = OpenOptions::new().write(true).open(path)?;
+    let old = file.metadata()?.len() as usize;
+    if bytes.len() > old.div_ceil(BLOCK) * BLOCK {
+        return Err(std::io::ErrorKind::StorageFull.into());
+    }
+    bytes.resize(bytes.len().max(old), b' ');
+    let wrote = (&file).write(&bytes)?;
+    if wrote == bytes.len() { Ok(()) } else { Err(std::io::ErrorKind::StorageFull.into()) }
+}
 
 impl Engine {
     pub fn container_dir(&self, id: &str) -> PathBuf {
@@ -48,7 +63,14 @@ impl Engine {
         locked(&dir.join("config.lock"), || {
             let mut rec = self.read_record(id)?;
             change(&mut rec);
-            write_atomic(&dir.join("config.json"), &serde_json::to_vec_pretty(&rec)?)?;
+            let (path, bytes) = (dir.join("config.json"), serde_json::to_vec_pretty(&rec)?);
+            match write_atomic(&path, &bytes) {
+                Err(e) if e.is_full() => {
+                    let again = if self.store.spend_reserve() { write_atomic(&path, &bytes) } else { Err(e) };
+                    again.or_else(|e| write_over(&path, bytes).map_err(|_| e))?;
+                }
+                other => other?,
+            }
             Ok(rec)
         })
     }
@@ -106,6 +128,14 @@ impl Engine {
         let mut list: Vec<_> = records.map(|r| self.checked(r)).filter(|r| all || r.state.status.is_active()).collect();
         list.sort_by(|a, b| b.config.created.cmp(&a.config.created).then_with(|| a.config.name.cmp(&b.config.name)));
         Ok(list)
+    }
+
+    /// Os que existem mas não dá para ler, com o motivo.
+    pub fn damaged_containers(&self) -> Vec<(String, Error)> {
+        self.container_ids().into_iter().filter_map(|id| match self.read_record(&id) {
+            Err(e @ Error::Corrupt(_)) => Some((id, e)),
+            _ => None,
+        }).collect()
     }
 
     pub fn get_container(&self, key: &str) -> Result<ContainerRecord> {

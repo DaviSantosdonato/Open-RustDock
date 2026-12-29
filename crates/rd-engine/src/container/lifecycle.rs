@@ -176,7 +176,10 @@ impl Engine {
 
     /// Remove e devolve o nome. Com `volumes`, leva junto os volumes sem nome.
     pub fn remove_container(&self, key: &str, force: bool, volumes: bool) -> Result<String> {
-        let rec = self.get_container(key)?;
+        let rec = match self.get_container(key) {
+            Err(Error::Corrupt(_)) if force => return self.remove_damaged(&self.resolve_container(key)?),
+            other => other?,
+        };
         if rec.state.status.is_active() {
             if !force {
                 return Err(Error::other(format!("o contêiner {} está em execução; pare antes ou use -f", rec.config.name)));
@@ -185,6 +188,18 @@ impl Engine {
         }
         self.delete_container(&rec, volumes)?;
         Ok(rec.config.name)
+    }
+
+    /// Sem o cadastro não se sabe dos volumes: eles ficam.
+    fn remove_damaged(&self, id: &str) -> Result<String> {
+        runtime::clear(id);
+        if !self.wait_stopped(id, Duration::from_secs(10)) {
+            return Err(Error::other(format!("o contêiner {id} ainda está em execução")));
+        }
+        let (home, gone) = (self.container_dir(id), self.store.temp_path("removed"));
+        fs::rename(&home, &gone).map_err(|e| Error::io(&home, e))?;
+        fs::remove_dir_all(&gone).map_err(|e| Error::io(&gone, e))?;
+        Ok(id.into())
     }
 
     pub(crate) fn delete_container(&self, rec: &ContainerRecord, volumes: bool) -> Result<()> {

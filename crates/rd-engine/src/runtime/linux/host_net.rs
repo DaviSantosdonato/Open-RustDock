@@ -112,10 +112,10 @@ fn ensure_bridge(links: &Links, net: &Network, warnings: &mut Vec<String>) -> io
     let name = net.bridge_name();
     unless_exists(links.create_bridge(&name)).doing(format_args!("criar a rede {}", net.name))?;
     let index = index_of(&name)?;
-    if lanes.iter().any(|l| l.gateway.is_ipv6()) {
-        let _ = std::fs::write(format!("/proc/sys/net/ipv6/conf/{name}/disable_ipv6"), "0");
-    }
-    for lane in &lanes {
+    // Sem IPv6 na rede, o Linux ainda daria um endereço automático à bridge, e os contêineres alcançariam o computador por ele.
+    let v6 = lanes.iter().any(|l| l.gateway.is_ipv6()) && net.has_gateway(true);
+    let _ = std::fs::write(format!("/proc/sys/net/ipv6/conf/{name}/disable_ipv6"), if v6 { "0" } else { "1" });
+    for lane in lanes.iter().filter(|l| net.has_gateway(l.gateway.is_ipv6())) {
         unless_exists(links.add_address(index, lane.gateway, lane.range.prefix)).doing(format_args!("dar o endereço {} à rede {}", lane.gateway, net.name))?;
     }
     links.set_up(index)?;
@@ -123,7 +123,7 @@ fn ensure_bridge(links: &Links, net: &Network, warnings: &mut Vec<String>) -> io
     for lane in &lanes {
         let v6 = lane.gateway.is_ipv6();
         // A parede vem antes da passagem.
-        if let Err(e) = nft::ensure_rules(&name, lane.range, net.internal) {
+        if let Err(e) = nft::ensure_rules(&name, lane.range, net.internal, net.is_sealed(v6)) {
             if net.internal {
                 return Err(io::Error::new(e.kind(), format!("fechar a rede interna {}: {e}", net.name)));
             }

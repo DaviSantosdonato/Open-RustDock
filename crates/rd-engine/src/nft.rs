@@ -23,6 +23,7 @@ const NESTED: u16 = 0x8000;
 
 const FAMILY_IPV4: u8 = 2;
 const FAMILY_IPV6: u8 = 10;
+const HOOK_INPUT: u32 = 1;
 const HOOK_FORWARD: u32 = 2;
 const HOOK_POSTROUTING: u32 = 4;
 const PRIORITY_FILTER: u32 = 0;
@@ -39,6 +40,7 @@ const IPV4_SADDR_OFFSET: u32 = 12;
 const IPV6_SADDR_OFFSET: u32 = 8;
 const OUT: &str = "postrouting";
 const THROUGH: &str = "forward";
+const IN: &str = "input";
 /// O começo do nome de todas as nossas bridges.
 const OURS: &[u8] = b"rdbr";
 
@@ -146,8 +148,8 @@ impl Table<'_> {
     }
 
     /// O que entra e sai pelas interfaces que `fill` diz não passa.
-    fn drop(&self, seq: u32, fill: impl FnOnce(&mut Msg)) -> Vec<u8> {
-        self.rule(seq, THROUGH, |m| {
+    fn drop(&self, seq: u32, chain: &str, fill: impl FnOnce(&mut Msg)) -> Vec<u8> {
+        self.rule(seq, chain, |m| {
             fill(m);
             expr(m, "immediate", |m| {
                 be32(m, 1, REG_VERDICT);
@@ -178,8 +180,9 @@ fn send_batch(messages: Vec<Vec<u8>>, last_seq: u32) -> io::Result<()> {
 }
 
 /// As regras de uma bridge nesta faixa: a saída para a internet e a parede
-/// entre ela e as nossas outras redes. Na interna, a parede é com tudo.
-pub fn ensure_rules(bridge: &str, range: Range, internal: bool) -> io::Result<()> {
+/// entre ela e as nossas outras redes. Na interna, a parede é com tudo; na
+/// `sealed`, também com o próprio computador.
+pub fn ensure_rules(bridge: &str, range: Range, internal: bool, sealed: bool) -> io::Result<()> {
     let table = Table { name: bridge, family: if range.base.is_ipv4() { FAMILY_IPV4 } else { FAMILY_IPV6 } };
     let name = full_name(bridge);
     // Criar antes de apagar deixa o lote válido mesmo sem a tabela existir.
@@ -188,7 +191,7 @@ pub fn ensure_rules(bridge: &str, range: Range, internal: bool) -> io::Result<()
         table.whole(DELTABLE, 0, 2),
         table.whole(NEWTABLE, F_CREATE, 3),
         table.chain(4, THROUGH, "filter", HOOK_FORWARD, PRIORITY_FILTER),
-        table.drop(5, |m| {
+        table.drop(5, THROUGH, |m| {
             interface(m, META_IIFNAME, CMP_EQ, &name);
             interface(m, META_OIFNAME, CMP_NEQ, &name);
             if !internal {
@@ -197,7 +200,7 @@ pub fn ensure_rules(bridge: &str, range: Range, internal: bool) -> io::Result<()
         }),
     ];
     if internal {
-        messages.push(table.drop(6, |m| {
+        messages.push(table.drop(6, THROUGH, |m| {
             interface(m, META_OIFNAME, CMP_EQ, &name);
             interface(m, META_IIFNAME, CMP_NEQ, &name);
         }));
@@ -205,9 +208,14 @@ pub fn ensure_rules(bridge: &str, range: Range, internal: bool) -> io::Result<()
         messages.push(table.chain(6, OUT, "nat", HOOK_POSTROUTING, PRIORITY_SRCNAT));
         messages.push(table.masquerade(7, &name, range));
     }
+    // Tirar o endereço não basta: o Linux atende em qualquer placa por todos os que tem.
+    if sealed {
+        messages.push(table.chain(8, IN, "filter", HOOK_INPUT, PRIORITY_FILTER));
+        messages.push(table.drop(9, IN, |m| interface(m, META_IIFNAME, CMP_EQ, &name)));
+    }
     // Só a última confirma, e um erro em qualquer uma chega antes.
-    messages.push(table.whole(NEWTABLE, F_CREATE | F_ACK, 8));
-    send_batch(messages, 8)
+    messages.push(table.whole(NEWTABLE, F_CREATE | F_ACK, 10));
+    send_batch(messages, 10)
 }
 
 /// Apaga as regras de uma bridge que deixou de existir.

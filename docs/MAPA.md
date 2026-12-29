@@ -26,7 +26,7 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 - [x] Comandos `stats`, `top`, `pause`, `unpause`, `rename`, `cp`, `diff`, `commit`, `save`, `load`, `export`, `import`, `port`, `attach`, `events`, `network connect` e `disconnect`, `container` e `image prune`.
 - [x] Teste de saúde (`HEALTHCHECK`), da imagem ou do Compose.
 - [x] Dispositivos (`--device`).
-- [x] IP fixo, redes internas, IPv6 e separação entre as redes.
+- [x] IP fixo, redes internas, IPv6, separação entre as redes e rede isolada até do computador.
 - [ ] GPU.
 - [x] Contêineres com reinício automático voltam quando o computador liga (no Linux, com `rustdock service install`; no Windows, pelos Ajustes).
 - [x] Camadas com overlayfs: o contêiner guarda só o que mudou, sem copiar a imagem.
@@ -65,6 +65,9 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 - [ ] Segredos e configurações guardados com criptografia.
 - [ ] Registro de imagens próprio, com assinatura e busca de falhas conhecidas.
 - [ ] Usuários, equipes, permissões, login da empresa (OIDC e LDAP) e histórico de quem fez o quê.
-- [ ] Métricas e alertas (Prometheus) e painel web para o time.
+- [x] Aguenta centenas de contêineres, programas mortos no meio, cadastro estragado e disco cheio (`testes/carga.sh` e `testes/quedas.sh`).
+- [ ] Teste com queda de energia de verdade e dias seguidos de uso.
+- [x] Métricas no formato do Prometheus.
+- [ ] Alertas e painel web para o time.
 
 Esta etapa precisa de testes com vários servidores e de uma revisão de segurança feita por gente de fora antes de ser oferecida a empresas.

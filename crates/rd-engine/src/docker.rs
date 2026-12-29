@@ -104,7 +104,7 @@ impl Engine {
             map.insert(name.clone(), json!({
                 "NetworkID": net.as_ref().map(Network::id).unwrap_or_default(),
                 "EndpointID": if ip.is_empty() { String::new() } else { Digest::sha256_bytes(format!("{}{name}", c.config.id).as_bytes()).hex().to_string() },
-                "Gateway": net.as_ref().filter(|_| !ip.is_empty()).and_then(|n| n.gateway.clone()).unwrap_or_default(),
+                "Gateway": net.as_ref().filter(|n| !ip.is_empty() && n.has_gateway(false)).and_then(|n| n.gateway.clone()).unwrap_or_default(),
                 "MacAddress": if active { c.mac(name) } else { fixed.and_then(|f| f.mac.clone()).unwrap_or_default() },
                 "IPAddress": ip,
                 "IPPrefixLen": net.as_ref().filter(|_| !ip.is_empty()).and_then(Network::range).map_or(0, |r| r.prefix),
@@ -314,7 +314,7 @@ impl Engine {
             "EnableIPv4": true, "EnableIPv6": net.v6.is_some(),
             "IPAM": {"Driver": "default", "Options": null, "Config": ipam},
             "Internal": net.internal, "Attachable": false, "Ingress": false, "ConfigFrom": {"Network": ""}, "ConfigOnly": false,
-            "Containers": inside, "Options": {}, "Labels": net.labels,
+            "Containers": inside, "Options": net.options, "Labels": net.labels,
         }))
     }
 

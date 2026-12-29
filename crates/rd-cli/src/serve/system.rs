@@ -1,8 +1,10 @@
 //! O motor, os acontecimentos, as redes e os volumes pela API.
 
+use std::collections::BTreeMap;
+
 use anyhow::Result;
 use rd_engine::container::{stats::total_memory, Status};
-use rd_engine::network::{Fixed, NewNetwork, Pool};
+use rd_engine::network::{sort_options, Fixed, NewNetwork, Pool};
 use rd_engine::filter::{Filters, EVENT_FILTERS};
 use rd_engine::util::{parse_when, rfc3339};
 use serde_json::{json, Value};
@@ -133,9 +135,10 @@ pub fn create_network(api: &Api, c: &mut Conn) -> Result<()> {
     let yes = |name: &str| body[name].as_bool() == Some(true);
     let labels = serde_json::from_value(body["Labels"].clone()).unwrap_or_default();
     let pools: Vec<Pool> = body["IPAM"]["Config"].as_array().into_iter().flatten().map(read).collect();
-    let wanted = NewNetwork { pools: pools.into_iter().filter(|p| *p != Pool::default()).collect(), ipv6: yes("EnableIPv6"), internal: yes("Internal"), labels };
+    let options = serde_json::from_value(body["Options"].clone()).unwrap_or_default();
+    let ignored = sort_options(BTreeMap::clone(&options)).1;
+    let wanted = NewNetwork { options, pools: pools.into_iter().filter(|p| *p != Pool::default()).collect(), ipv6: yes("EnableIPv6"), internal: yes("Internal"), labels };
     let net = api.engine.create_network(&text(&body, "Name").unwrap_or_default(), wanted)?;
-    let ignored: Vec<&str> = body["Options"].as_object().into_iter().flatten().map(|(k, _)| k.as_str()).collect();
     let warning = if ignored.is_empty() { String::new() } else { format!("opções que ainda não funcionam: {}", ignored.join(", ")) };
     Ok(c.json(201, &json!({"Id": net.id(), "Warning": warning}))?)
 }

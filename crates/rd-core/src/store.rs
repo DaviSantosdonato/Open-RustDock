@@ -70,6 +70,8 @@ pub struct GcReport {
     pub blobs_removed: usize,
 }
 
+const RESERVE: usize = 256 * 1024;
+
 /// Enquanto existir, a limpeza espera: há imagem sendo baixada ou construída.
 pub struct InUse(#[allow(dead_code)] File);
 
@@ -83,7 +85,25 @@ impl Store {
         for dir in [store.blobs_dir(), store.rootfs_dir(), store.containers_dir(), store.volumes_dir(), store.tmp_dir()] {
             fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
         }
+        store.keep_reserve();
         Ok(store)
+    }
+
+    fn reserve(&self) -> PathBuf {
+        self.root.join("reserva")
+    }
+
+    /// Um pedaço de disco guardado: com tudo cheio, ainda dá para parar e apagar.
+    fn keep_reserve(&self) {
+        let path = self.reserve();
+        if !path.exists() && fs::write(&path, vec![0; RESERVE]).is_err() {
+            let _ = fs::remove_file(&path);
+        }
+    }
+
+    /// Solta a reserva; `false` se ela já se foi.
+    pub fn spend_reserve(&self) -> bool {
+        fs::remove_file(self.reserve()).is_ok()
     }
 
     pub fn root(&self) -> &Path {
@@ -185,7 +205,7 @@ impl Store {
                 }
             }
             on_layer(layers.len(), layers.len());
-            match fs::rename(&tmp, &ready) {
+            match publish_folder(&tmp, &ready) {
                 // Outro processo abriu a mesma imagem antes.
                 Err(e) if !ready.is_dir() => Err(Error::io(&ready, e)),
                 _ => Ok(()),
@@ -430,6 +450,19 @@ pub fn locked<T>(path: &Path, f: impl FnOnce() -> Result<T>) -> Result<T> {
     result
 }
 
+/// Põe uma pasta pronta no lugar dela. Antes o disco confirma tudo: se a luz
+/// caísse logo depois, ela ficaria valendo com arquivos vazios.
+pub fn publish_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        if unsafe { libc::syncfs(File::open(from)?.as_raw_fd()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    fs::rename(from, to)
+}
+
 /// Escreve um arquivo de forma atômica (temporário + rename).
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
@@ -442,8 +475,15 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     ));
     {
         let mut f = File::create(&tmp).map_err(|e| Error::io(&tmp, e))?;
-        f.write_all(bytes).map_err(|e| Error::io(&tmp, e))?;
-        f.sync_all().ok();
+        let saved = f.write_all(bytes).and_then(|()| match f.sync_all() {
+            // Há discos de rede que não sabem confirmar.
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) => Ok(()),
+            other => other,
+        });
+        if let Err(e) = saved {
+            let _ = fs::remove_file(&tmp);
+            return Err(Error::io(path, e));
+        }
     }
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);

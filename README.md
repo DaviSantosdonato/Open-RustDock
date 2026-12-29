@@ -141,7 +141,28 @@ Daí em diante os comandos valem lá, inclusive `run`, `build`, `cp` e `compose`
 - As pastas de `-v` são do outro computador. No Compose, a pasta do projeto é copiada para lá e só vai de novo o que você mudar aqui; o que os contêineres gravarem fica lá.
 - A tela do aplicativo mostra só este computador, e o `compose watch` não funciona à distância.
 
-As redes criadas por você aceitam faixa e gateway escolhidos, IPv6 (`--ipv6`) e podem ser fechadas, sem saída para a internet (`--internal`). Um contêiner pode ter IP fixo (`--ip`, `--ip6`), e uma rede não alcança a outra.
+As redes criadas por você aceitam faixa e gateway escolhidos, IPv6 (`--ipv6`) e podem ser fechadas, sem saída para a internet (`--internal`). Um contêiner pode ter IP fixo (`--ip`, `--ip6`), e uma rede não alcança a outra. Em uma rede selada, os contêineres só se veem entre si, sem alcançar nem o próprio computador, como o gateway isolado do Docker 28:
+
+```sh
+rustdock network create --internal -o gateway_mode_ipv4=isolated selada
+```
+
+### Muita carga, quedas e medidas
+
+Medido com a 0.3.0 em um PC comum, com o motor no Linux do WSL e o contêiner `alpine`: 400 contêineres ligados em 12 segundos, uns 5 MB de memória cada, `ps` em 13 ms e 13 MB no atendente.
+
+- **Se o atendente cair**, os contêineres seguem no ar, e o próximo atendente acha todos.
+- **Se faltar luz** enquanto uma imagem é aberta, ela não fica valendo pela metade.
+- **Se o disco encher**, ainda dá para parar e apagar.
+- **Se o cadastro de um contêiner estragar**, os outros continuam, o `ps` avisa e o `rm -f` remove.
+
+Para acompanhar de fora, o motor mostra as medidas no formato do Prometheus, com os nomes do cAdvisor:
+
+```sh
+rustdock serve --metrics 127.0.0.1:9323
+```
+
+No serviço do Linux, use a variável `RUSTDOCK_METRICS`. O endereço só mostra as medidas, não manda no motor, e não pede senha: deixe a porta aberta só para quem mede.
 
 ## Telas
 
@@ -206,7 +227,7 @@ Para o aplicativo do Windows levar o motor dentro:
 
 O aplicativo conversa com o motor pela entrada e saída do programa, sem abrir portas. Os programas do Docker são atendidos por um socket no Linux e por um pipe no Windows, também sem portas. O Kubernetes, quando ligado, atende em `127.0.0.1:6443`, com HTTPS e chave.
 
-`cargo test --workspace --locked` roda os testes de código. Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `tela.sh` (o que o aplicativo pede ao motor), `construtor.sh`, `compose.sh`, `compose-mais.sh` (`include`, `watch` e os outros comandos), os `docker-*.sh`, `boot.sh`, `motor-dificil.sh`, `seg.sh` e os demais. Os `motor-*`, `net` e `seg*` usam a mesma pasta e rodam um de cada vez; o `contextos.sh` imita o SSH dentro do mesmo Linux; o `plataformas.sh` precisa do cliente do Docker; o `docker-rede` e o `redes` rodam sozinhos, porque testes juntos podem repetir endereços; os outros podem ir juntos, e no Windows o `bash testes/varios.sh docker-comandos comandos` faz isso. O `kubernetes.sh` e o `kubernetes-mais.sh` usam o `kubectl` oficial do Docker Desktop e rodam sozinhos. O `windows.sh` roda no Git Bash, com o aplicativo aberto e o `docker.exe` oficial. O `docker-api.sh` usa o cliente oficial do Docker, que precisa estar em `/var/tmp/ow-dock/docker-cli` (`docker` e `plugins/docker-compose`). O `compose.sh` e o `compose-mais.sh` criam uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apagam.
+`cargo test --workspace --locked` roda os testes de código. Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `tela.sh` (o que o aplicativo pede ao motor), `construtor.sh`, `compose.sh`, `compose-mais.sh` (`include`, `watch` e os outros comandos), os `docker-*.sh`, `boot.sh`, `motor-dificil.sh`, `seg.sh` e os demais. Os `motor-*`, `net` e `seg*` usam a mesma pasta e rodam um de cada vez; o `contextos.sh` imita o SSH dentro do mesmo Linux; o `plataformas.sh` precisa do cliente do Docker; o `docker-rede` e o `redes` rodam sozinhos, porque testes juntos podem repetir endereços; o `carga.sh` (muitos contêineres; `bash testes/carga.sh 400`) e o `quedas.sh` também; os outros podem ir juntos, e no Windows o `bash testes/varios.sh docker-comandos comandos` faz isso. O `kubernetes.sh` e o `kubernetes-mais.sh` usam o `kubectl` oficial do Docker Desktop e rodam sozinhos. O `windows.sh` roda no Git Bash, com o aplicativo aberto e o `docker.exe` oficial. O `docker-api.sh` usa o cliente oficial do Docker, que precisa estar em `/var/tmp/ow-dock/docker-cli` (`docker` e `plugins/docker-compose`). O `compose.sh` e o `compose-mais.sh` criam uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apagam.
 
 ## Documentação
 

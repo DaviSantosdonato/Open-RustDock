@@ -178,6 +178,32 @@ pub struct NewNetwork {
     pub ipv6: bool,
     pub internal: bool,
     pub labels: BTreeMap<String, String>,
+    /// As `--opt` do Docker; ver `sort_options`.
+    pub options: BTreeMap<String, String>,
+}
+
+const MODE_V4: &str = "com.docker.network.bridge.gateway_mode_ipv4";
+const MODE_V6: &str = "com.docker.network.bridge.gateway_mode_ipv6";
+const INHIBIT_V4: &str = "com.docker.network.bridge.inhibit_ipv4";
+
+/// Separa as opções que valem aqui dos nomes das que ainda não funcionam. As
+/// que só repetem o normal somem.
+pub fn sort_options(options: BTreeMap<String, String>) -> (BTreeMap<String, String>, Vec<String>) {
+    let (mut works, mut ignored) = (BTreeMap::new(), Vec::new());
+    for (name, value) in options {
+        let normal = match name.as_str() {
+            MODE_V4 | MODE_V6 => matches!(value.as_str(), "" | "nat"),
+            INHIBIT_V4 => value == "false",
+            "com.docker.network.bridge.enable_icc" | "com.docker.network.bridge.enable_ip_masquerade" => value == "true",
+            _ => false,
+        };
+        match (name.as_str(), value.as_str()) {
+            _ if normal => {}
+            (MODE_V4 | MODE_V6, "isolated") | (INHIBIT_V4, "true") => drop(works.insert(name, value)),
+            _ => ignored.push(format!("{name}={value}")),
+        }
+    }
+    (works, ignored)
 }
 
 /// O que a pessoa escolheu para um contêiner em uma rede.
@@ -244,13 +270,16 @@ pub struct Network {
     pub builtin: bool,
     #[serde(default)]
     pub labels: BTreeMap<String, String>,
+    /// Só as que valem aqui.
+    #[serde(default)]
+    pub options: BTreeMap<String, String>,
 }
 
 impl Network {
     fn blank(name: &str, kind: &str, created: &str) -> Network {
         let kind = kind.to_string();
-        let (subnet, gateway, pool, reserved, v6, internal, bridge, labels) = Default::default();
-        Network { name: name.into(), builtin: kind != "custom", kind, subnet, gateway, pool, reserved, v6, internal, bridge, created: created.into(), labels }
+        let (subnet, gateway, pool, reserved, v6, internal, bridge, labels, options) = Default::default();
+        Network { name: name.into(), builtin: kind != "custom", kind, subnet, gateway, pool, reserved, v6, internal, bridge, created: created.into(), labels, options }
     }
 
     fn isolated(name: &str, kind: &str, range: Range, created: &str) -> Network {
@@ -279,6 +308,16 @@ impl Network {
         self.kind == "bridge" || self.kind == "custom"
     }
 
+    /// Fechada também para o computador: os contêineres só veem uns aos outros.
+    pub fn is_sealed(&self, v6: bool) -> bool {
+        self.options.get(if v6 { MODE_V6 } else { MODE_V4 }).is_some_and(|m| m == "isolated")
+    }
+
+    /// O computador tem endereço nesta rede?
+    pub fn has_gateway(&self, v6: bool) -> bool {
+        !self.is_sealed(v6) && (v6 || !self.options.contains_key(INHIBIT_V4))
+    }
+
     pub fn range(&self) -> Option<Range> {
         self.subnet.as_ref()?.parse().ok()
     }
@@ -301,7 +340,7 @@ impl Network {
             .iter()
             .filter_map(|lane| {
                 let ip = addresses.iter().flatten().filter_map(|a| a.parse().ok()).find(|ip| lane.range.contains(*ip))?;
-                Some(End { ip, prefix: lane.range.prefix, gateway: (!self.internal).then_some(lane.gateway) })
+                Some(End { ip, prefix: lane.range.prefix, gateway: (!self.internal && self.has_gateway(ip.is_ipv6())).then_some(lane.gateway) })
             })
             .collect();
         (!ends.is_empty()).then(|| Some(BridgeNet { mac: parse_mac(&c.mac(&self.name))?, ends }))?
@@ -367,8 +406,11 @@ fn random_v6(seed: &str) -> Range {
 /// contêineres deixariam de alcançar os sites que moram nela.
 fn free_range(taken: &[Range]) -> Result<Range> {
     let private = (30..=31).map(|n| (172, n)).chain((100..=250).map(|n| (10, n)));
+    // Depois de 153 redes grandes, mais mil pequenas.
+    let small = (251..=254).flat_map(|b| (0..=255).map(move |c| Range::new(Ipv4Addr::new(10, b, c, 0), 24)));
     private
         .map(|(a, b)| Range::new(Ipv4Addr::new(a, b, 0, 0), 16))
+        .chain(small)
         .find(|r| !taken.iter().any(|t| t.overlaps(*r)))
         .ok_or_else(|| Error::other("não sobrou faixa de endereços livre; escolha uma com --subnet"))
 }
@@ -415,6 +457,10 @@ impl Engine {
         if v4.len() > 1 || v6.len() > 1 {
             return Err(Error::other("uma rede tem no máximo uma faixa em IPv4 e uma em IPv6"));
         }
+        let (options, _) = sort_options(wanted.options);
+        if !wanted.internal && options.values().any(|v| v == "isolated") {
+            return Err(Error::other("o gateway isolado só funciona em rede interna; use também --internal"));
+        }
         self.change_networks(|list| {
             if list.iter().any(|n| n.name == name) {
                 return Err(Error::other(format!("já existe uma rede chamada {name}")));
@@ -435,6 +481,7 @@ impl Engine {
                 v6,
                 internal: wanted.internal,
                 labels: wanted.labels,
+                options,
                 ..Network::blank(name, "custom", &created)
             };
             if let Some(lane) = net.lanes().iter().find(|l| taken.iter().any(|t| t.overlaps(l.range))) {
@@ -556,6 +603,16 @@ mod tests {
     }
 
     #[test]
+    fn options_are_honest() {
+        let options = |list: &[(&str, &str)]| list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<_, _>>();
+        let (works, ignored) = sort_options(options(&[(MODE_V4, "isolated"), (INHIBIT_V4, "true"), (MODE_V6, "routed"), ("com.docker.network.bridge.enable_icc", "true"), ("x", "1")]));
+        assert_eq!(works, options(&[(MODE_V4, "isolated"), (INHIBIT_V4, "true")]));
+        assert_eq!(ignored, [format!("{MODE_V6}=routed"), "x=1".to_string()]);
+        let net = Network { options: works, ..Network::blank("a", "custom", "") };
+        assert!(net.is_sealed(false) && !net.has_gateway(false) && !net.is_sealed(true) && net.has_gateway(true));
+    }
+
+    #[test]
     fn network_cards_follow_the_address() {
         assert_eq!(mac_text("172.30.0.2"), "02:42:ac:1e:00:02");
         assert_eq!(mac_text(""), "");
@@ -622,5 +679,6 @@ mod tests {
         assert_eq!(free_range(&[]).unwrap(), range("172.30.0.0/16"));
         assert_eq!(free_range(&[routes[0].1]).unwrap(), range("172.31.0.0/16"));
         assert_eq!(free_range(&[routes[0].1, range("172.31.0.0/16")]).unwrap(), range("10.100.0.0/16"));
+        assert_eq!(free_range(&[range("172.16.0.0/12"), range("10.0.0.0/9"), range("10.128.0.0/10"), range("10.192.0.0/11"), range("10.224.0.0/12"), range("10.240.0.0/13"), range("10.248.0.0/15"), range("10.250.0.0/16")]).unwrap(), range("10.251.0.0/24"));
     }
 }

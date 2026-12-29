@@ -141,6 +141,9 @@ pub enum Cmd {
         /// Não religa nada
         #[arg(long = "no-restart")]
         no_restart: bool,
+        /// Mostra as medidas para o Prometheus neste endereço (ex.: 127.0.0.1:9323); vale também RUSTDOCK_METRICS
+        #[arg(long, value_name = "IP:PORTA")]
+        metrics: Option<std::net::SocketAddr>,
         /// Sai quando a entrada fechar ou o motor for atualizado
         #[arg(long = "while-stdin", hide = true)]
         while_stdin: bool,
@@ -1617,6 +1620,9 @@ pub enum NetworkCmd {
         /// Sem saída para a internet nem para as outras redes
         #[arg(long)]
         internal: bool,
+        /// Opção da rede; gateway_mode_ipv4=isolated esconde até o próprio computador
+        #[arg(short = 'o', long = "opt", value_name = "NOME=VALOR")]
+        options: Vec<String>,
         /// Nome da rede
         #[arg(value_name = "NOME")]
         name: String,

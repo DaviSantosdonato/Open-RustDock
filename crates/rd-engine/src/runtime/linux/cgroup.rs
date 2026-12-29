@@ -115,13 +115,24 @@ impl Cgroup {
 
     fn empty(&self) {
         let _ = fs::write(self.0.join("cgroup.kill"), "1");
-        for _ in 0..50 {
-            if !self.0.exists() || fs::remove_dir(&self.0).is_ok() {
+        // Com o computador cheio, o kernel demora a soltar a memória dos que saíram.
+        for _ in 0..400 {
+            if !self.0.exists() || remove_tree(&self.0) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
     }
+}
+
+/// De dentro para fora: o contêiner pode ter criado grupos dentro do dele, e o
+/// kernel só apaga os vazios. Os arquivos somem junto.
+fn remove_tree(dir: &Path) -> bool {
+    let inside = fs::read_dir(dir).into_iter().flatten().flatten();
+    for one in inside.filter(|e| e.file_type().is_ok_and(|t| t.is_dir())) {
+        remove_tree(&one.path());
+    }
+    fs::remove_dir(dir).is_ok()
 }
 
 /// Muda os limites de um contêiner que já roda. Devolve o que não valeu.

@@ -34,6 +34,16 @@ $R run -d --name fura --network fechada --cap-add NET_ADMIN alpine sleep 90 >/de
 tem "interna não publica" "$($R run --rm --network fechada -p 127.0.0.1:18777:80 alpine true 2>&1)" "é interna"
 $R run -d --name duas --network fechada --network fixa alpine sleep 90 >/dev/null; quero "interna mais outra sai pela outra" "$(pinga duas 10.77.0.2) $(pinga duas i1)" "sim sim"
 $R network disconnect fixa duas; quero "e deixa de sair" "$(pinga duas 10.77.0.2) $(pinga duas i1)" "nao sim"; $R network connect fixa duas; quero "e volta a sair" "$(pinga duas 10.77.0.2)" sim
+# gateway isolado: nem o computador é alcançado, mesmo criando rota
+$R network create --internal --ipv6 --subnet 10.72.0.0/24 -o gateway_mode_ipv4=isolated -o gateway_mode_ipv6=isolated selada >/dev/null; liga z1 --network selada; $R run -d --name z2 --network selada --cap-add NET_ADMIN alpine sleep 90 >/dev/null
+BR=$(ip -o link | grep -o 'rdbr[0-9a-f]*' | sort -u | while read b; do ip -4 -o addr show $b | grep -q inet || echo $b; done)
+quero "isolada: sem endereço na bridge" "$(echo $BR | wc -w) $(ip -o addr show $BR | wc -l)" "1 0"
+quero "isolada: vizinho sim, computador não" "$(pinga z1 z2) $(pinga z1 10.72.0.1)" "sim nao"
+$R exec z2 ip route add default dev eth0; $R exec i2 true; $R exec fura ip route replace 10.77.0.0/24 dev eth0
+quero "isolada: nem criando rota" "$(pinga z2 10.77.0.1)" nao
+tem "isolada no inspect" "$($R network inspect selada)" '"com.docker.network.bridge.gateway_mode_ipv4": "isolated"'
+tem "isolada pede interna" "$($R network create -o gateway_mode_ipv4=isolated x 2>&1)" "--internal"
+tem "opção que não vale avisa" "$($R network create -o gateway_mode_ipv4=routed roteada 2>&1)" "ainda não funciona"; $R network rm roteada >/dev/null
 # IPv6
 $R network create --ipv6 --subnet fd66::/64 seis >/dev/null; liga s1 --network seis; liga s2 --network seis --ip6 fd66::99
 quero "IPv6 entre vizinhos" "$(pinga s1 fd66::99) $($R exec s1 ping -6 -c 1 -W 1 s2 >/dev/null 2>&1 && echo sim)" "sim sim"
@@ -62,5 +72,5 @@ if [ -x docker-cli/docker ]; then
   $D network create --internal dki >/dev/null; $D network connect --ip 10.71.0.9 dk i1; quero "docker network connect" "$(pinga dk1 10.71.0.9) $($D network inspect -f '{{.Internal}} {{.EnableIPv6}}' dki dk | xargs)" "sim true false false true"
   S=$($D compose -f cx-red/compose.yaml up -d 2>&1); quero "docker compose com IP fixo" "$? $($D compose -f cx-red/compose.yaml exec -T b ping -c 1 -W 1 fd70::5 </dev/null | grep -c '1 packets received')" "0 1"; $D compose -f cx-red/compose.yaml down >/dev/null 2>&1; kill $W
 fi
-limpa; trap - EXIT; quero "sem sobras" "$(ip addr | grep -cE '10[.](66|68|69|70|71)[.]|fd66:|fd70:')" 0
+limpa; trap - EXIT; quero "sem sobras" "$(ip addr | grep -cE '10[.](66|68|69|70|71|72)[.]|fd66:|fd70:')" 0
 rm -rf $C cx-red; echo "FALHAS: $falhas"

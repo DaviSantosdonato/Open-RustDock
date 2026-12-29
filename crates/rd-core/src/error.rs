@@ -50,6 +50,11 @@ impl Error {
         Error::Io { path: path.as_ref().display().to_string(), source }
     }
 
+    /// Faltou espaço no disco.
+    pub fn is_full(&self) -> bool {
+        matches!(self, Error::Io { source, .. } if source.kind() == std::io::ErrorKind::StorageFull)
+    }
+
     pub fn other(msg: impl Into<String>) -> Self {
         Error::Other(msg.into())
     }
