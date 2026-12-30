@@ -20,7 +20,7 @@ mod sys;
 mod terminal;
 mod view;
 
-pub use attendant::default_socket;
+pub use attendant::{call as call_attendant, default_socket};
 pub use exec::{enter, exec_main};
 pub use cgroup::{clear, freeze, set_limits};
 pub use host_net::{answer_for, in_net, plug_live, remove_bridge, route_through, unplug_live, Relay};

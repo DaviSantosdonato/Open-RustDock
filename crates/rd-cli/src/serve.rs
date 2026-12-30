@@ -7,6 +7,7 @@ mod containers;
 pub mod create;
 pub mod exec;
 pub mod http;
+mod hub;
 mod images;
 mod keep;
 mod metrics;
@@ -62,7 +63,9 @@ pub fn serve(socket: Option<PathBuf>, restore: bool, metrics: Option<SocketAddr>
     if let Some(address) = metrics.or(asked) {
         metrics::listen(api.engine.store.root().to_path_buf(), address)?;
     }
-    std::thread::spawn(move || crate::kube::watch(root));
+    let kube = root.clone();
+    std::thread::spawn(move || crate::kube::watch(kube));
+    std::thread::spawn(move || hub::watch(root));
     if until != Until::Told {
         let busy = api.clone();
         turn.watch(Engine::open_at(api.engine.store.root())?, &socket, move || busy.open.load(Ordering::SeqCst) > 0);

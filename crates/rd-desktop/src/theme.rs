@@ -443,6 +443,33 @@ pub fn card(p: &Palette) -> Frame {
     Frame::new().fill(p.surface).stroke(Stroke::new(1.0_f32, p.border)).corner_radius(12).inner_margin(Margin::symmetric(16, 12))
 }
 
+/// O fundo de um cartão que se clica.
+pub fn tile(ui: &Ui, p: &Palette, rect: Rect, response: &Response) {
+    let t = ui.ctx().animate_bool(response.id, response.hovered());
+    let fill = egui::lerp(egui::Rgba::from(p.surface)..=egui::Rgba::from(p.hover), t);
+    let line = if response.has_focus() || response.hovered() { p.primary } else { p.border };
+    ui.painter().rect(rect, 12.0, fill, Stroke::new(1.0_f32, line), egui::StrokeKind::Inside);
+}
+
+/// A primeira letra num quadrado, sempre da mesma cor para o mesmo nome.
+pub fn initial(ui: &mut Ui, name: &str, side: f32) {
+    const COLORS: [u32; 6] = [0x1864dc, 0x0f8a7e, 0x7a4bd8, 0xb8571b, 0xb03a6b, 0x3f7d2c];
+    let short = name.rsplit('/').next().unwrap_or(name);
+    let sum = name.bytes().fold(0usize, |n, b| n.wrapping_mul(31).wrapping_add(b.into()));
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+    ui.painter().rect_filled(rect, side * 0.25, rgb(COLORS[sum % COLORS.len()]));
+    let letter: String = short.chars().take(1).flat_map(char::to_uppercase).collect();
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, letter, bold(side * 0.5), Color32::WHITE);
+}
+
+/// Uma palavra numa pílula colorida.
+pub fn badge(ui: &mut Ui, text: &str, fill: Color32, ink: Color32) {
+    let galley = ui.painter().layout_no_wrap(text.into(), bold(11.0), ink);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(galley.size().x + 14.0, 19.0), Sense::hover());
+    ui.painter().rect_filled(rect, 9.5, fill);
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);
+}
+
 /// O estado: cheio quando está ligado, só o contorno quando está parado.
 pub fn dot(ui: &mut Ui, color: Color32, on: bool, about: &str) {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
@@ -491,11 +518,21 @@ pub fn progress(ui: &mut Ui, p: &Palette, done: f32) {
 }
 
 pub fn field(ui: &mut Ui, p: &Palette, label: &str, value: &mut String, hint: &str) -> Response {
+    any_field(ui, p, label, value, hint, false)
+}
+
+/// O que se digita não aparece.
+pub fn secret(ui: &mut Ui, p: &Palette, label: &str, value: &mut String) -> Response {
+    any_field(ui, p, label, value, "", true)
+}
+
+fn any_field(ui: &mut Ui, p: &Palette, label: &str, value: &mut String, hint: &str, hidden: bool) -> Response {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 5.0;
         ui.label(muted(p, label));
         ui.add(
             egui::TextEdit::singleline(value)
+                .password(hidden)
                 .hint_text(RichText::new(hint).color(p.text3))
                 .margin(Margin::symmetric(10, 7))
                 .desired_width(f32::INFINITY),

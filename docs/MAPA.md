@@ -53,6 +53,7 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 - [x] Aplicar arquivos do Kubernetes pela tela, pelo `kubectl` e pelo `rustdock kube` (`apply`, `get`, `logs`, `delete`).
 - [ ] Kubernetes: Ingress, tipos novos (CRD), escala automática, NetworkPolicy e teste com o Helm.
 - [ ] Gerar arquivos do Kubernetes a partir de um Compose.
+- [x] Página do Hub: procurar, ver versões, baixar e enviar imagens do Docker Hub.
 - [x] Terminal dentro do contêiner e navegação pelos arquivos dele, no próprio aplicativo.
 - [ ] Busca de falhas conhecidas nas imagens, com a lista do que vem dentro (SBOM).
 - [ ] Extensões, ambientes de desenvolvimento e modelos de IA em contêiner, ligados ao Open LLMs.
@@ -65,7 +66,8 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 - [ ] Atualização sem parar o serviço e volta automática quando dá errado.
 - [ ] Continua funcionando se um servidor gerente cair (consenso Raft).
 - [ ] Segredos e configurações guardados com criptografia.
-- [ ] Registro de imagens próprio, com assinatura e busca de falhas conhecidas.
+- [x] Registro de imagens próprio, neste computador (`rustdock hub`).
+- [ ] Registro próprio para o time, na rede, com senha, assinatura e busca de falhas conhecidas.
 - [ ] Usuários, equipes, permissões, login da empresa (OIDC e LDAP) e histórico de quem fez o quê.
 - [x] Aguenta centenas de contêineres, programas mortos no meio, cadastro estragado e disco cheio (`testes/carga.sh` e `testes/quedas.sh`).
 - [ ] Teste com queda de energia de verdade e dias seguidos de uso.

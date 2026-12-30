@@ -116,7 +116,7 @@ fn sends_and_brings_back() {
     let from = client("envia");
     let digest = make_image(&from.store, &r);
     let mut last = (0, 0);
-    let pushed = from.push(&r, &mut |e| if let ProgressEvent::Uploading { done, total } = e { last = (done, total) }).unwrap();
+    let pushed = from.push(&r, &r, &mut |e| if let ProgressEvent::Uploading { done, total } = e { last = (done, total) }).unwrap();
     assert_eq!(pushed, digest);
     assert!(last.0 == last.1 && last.1 > 100_000, "{last:?}");
     assert_eq!(fake.lock().unwrap().blobs.len(), 2);
@@ -162,4 +162,75 @@ fn reads_challenges() {
 fn error_text() {
     assert_eq!(registry_message(r#"{"errors":[{"message":"a"},{"message":"b"}]}"#), "a; b");
     assert_eq!(registry_message("<h1>\n ruim</h1>"), "<h1> ruim</h1>");
+}
+
+/// Um Docker Hub de mentira: o que é privado só aparece com a autorização.
+fn site() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut out in listener.incoming().flatten() {
+            let mut input = BufReader::new(out.try_clone().unwrap());
+            let (mut line, mut known, mut size) = (String::new(), false, 0);
+            input.read_line(&mut line).unwrap();
+            loop {
+                let mut header = String::new();
+                input.read_line(&mut header).unwrap();
+                let header = header.trim().to_ascii_lowercase();
+                known |= header == "authorization: bearer abc";
+                size = header.strip_prefix("content-length: ").map_or(size, |n| n.parse().unwrap());
+                if header.is_empty() {
+                    break;
+                }
+            }
+            let mut body = vec![0; size];
+            input.read_exact(&mut body).unwrap();
+            let right = String::from_utf8_lossy(&body).contains(r#""secret":"certa""#);
+            let hundred = format!(r#"{{"count":101,"results":[{}]}}"#, vec![r#"{"name":"x","namespace":"library"}"#; 100].join(","));
+            let (status, body) = match line.split(' ').nth(1).unwrap() {
+                "/auth/token" if right => (200, r#"{"access_token":"abc"}"#),
+                "/auth/token" => (401, "{}"),
+                "/search/repositories/?query=a+b&page_size=2&page=3" => (200, r#"{"count":9,"results":[{"repo_name":"x/y","short_description":null,"star_count":2,"pull_count":5,"is_official":false}]}"#),
+                "/repositories/library/?page_size=100&page=1&ordering=pull_count" => (200, hundred.as_str()),
+                "/repositories/library/?page_size=100&page=2&ordering=pull_count" if known => (200, r#"{"count":101,"results":[{"name":"y","namespace":"library"}]}"#),
+                "/repositories/library/?page_size=100&page=2&ordering=pull_count" => (403, "{}"),
+                "/repositories/eu/segredo/" if known => (200, r##"{"name":"segredo","namespace":"eu","description":null,"full_description":"# oi","is_private":true,"categories":null}"##),
+                "/repositories/eu/?page_size=100" if known => (200, r#"{"results":[{"name":"velha","namespace":"eu","last_updated":"2025"},{"name":"nova","namespace":"eu","last_updated":"2026"}]}"#),
+                "/repositories/library/x/tags?page_size=100&page=1&name=1" => (200, r#"{"count":1,"results":[{"name":"1","digest":"sha256:a","images":[{"os":"linux","architecture":"amd64","variant":null,"digest":"sha256:b","size":7},{"os":"linux","architecture":"arm64","variant":"v8","digest":"sha256:c","size":7},{"os":"unknown","architecture":"unknown"}]}]}"#),
+                _ => (404, r#"{"message":"object not found"}"#),
+            };
+            let _ = write!(out, "HTTP/1.1 {status} X\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        }
+    });
+    address
+}
+
+#[test]
+fn asks_the_docker_hub() {
+    let mut c = client("site");
+    c.site = site();
+    let found = c.search("a b", 2, 3).unwrap();
+    assert_eq!((found.total, found.list[0].name.as_str(), found.list[0].description.as_str()), (9, "x/y", ""));
+    let tags = c.tags("x", "1", 500, 0).unwrap().list.remove(0);
+    assert_eq!((tags.platforms.join(" "), tags.size, tags.versions), ("linux/amd64 linux/arm64/v8".into(), 7, vec!["sha256:b".to_string(), "sha256:c".into()]));
+    for bad in ["ghcr.io/a/b", "a/b/c", "x?y=1", "../auth"] {
+        assert!(c.details(bad).is_err(), "{bad}");
+    }
+
+    // Sem conta, só as primeiras oficiais, e o total de verdade.
+    let official = c.official().unwrap();
+    assert_eq!((official.list.len(), official.total, official.list[0].official), (100, 101, true));
+
+    // Sem conta, o privado não existe. Com a senha errada, diz isso.
+    assert!(c.mine().unwrap().is_none());
+    assert!(c.details("eu/segredo").unwrap_err().to_string().contains("não existe"));
+    c.creds.set("docker.io", "Eu", "errada");
+    assert!(c.details("eu/segredo").unwrap_err().to_string().contains("entre de novo"));
+    c.creds.set("docker.io", "Eu", "certa");
+    let details = c.details("eu/segredo").unwrap();
+    assert_eq!((details.summary.name.as_str(), details.summary.private, details.about.as_str()), ("eu/segredo", true, "# oi"));
+    assert_eq!(c.official().unwrap().list.len(), 101);
+    let (user, mine) = c.mine().unwrap().unwrap();
+    assert_eq!((user.as_str(), mine[0].name.as_str(), mine.len()), ("Eu", "eu/nova", 2));
+    let _ = std::fs::remove_dir_all(c.store.root());
 }

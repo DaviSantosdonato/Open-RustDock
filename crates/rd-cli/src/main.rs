@@ -7,6 +7,9 @@ mod commands;
 mod compose;
 mod context;
 mod desktop_api;
+// Quem atende o Hub só existe no Linux.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod hub;
 #[cfg(target_os = "linux")]
 mod kube;
 mod motor;
@@ -94,6 +97,7 @@ fn act(args: Vec<String>) -> Result<i32> {
             runtime::ensure_supported()?;
             Ok(1)
         }
+        Cmd::Hub(c) => hub::run(&engine()?, c),
         Cmd::Context(c) => context::run(c, cli.context),
         Cmd::Remote(c) => remote::there::run(c, |words| act(["--context".into(), context::HERE.into()].into_iter().chain(words).collect())),
         Cmd::Service { command } => service::run(command),
@@ -178,6 +182,7 @@ fn only_prints(command: &Cmd) -> bool {
             | Cmd::Events(_)
             | Cmd::Info
             | Cmd::Version
+            | Cmd::Hub(args::HubCmd::Ls | args::HubCmd::Status)
             | Cmd::Compose(ComposeArgs { command: ComposeCmd::Ps { .. } | ComposeCmd::Logs { .. } | ComposeCmd::Config { .. } | ComposeCmd::Ls { .. } | ComposeCmd::Images { .. } | ComposeCmd::Volumes { .. } | ComposeCmd::Port { .. } | ComposeCmd::Top { .. } | ComposeCmd::Stats { .. } | ComposeCmd::Version { .. }, .. })
             | Cmd::Volume(VolumeCmd::Ls { .. } | VolumeCmd::Inspect { .. })
             | Cmd::Network(NetworkCmd::Ls { .. } | NetworkCmd::Inspect { .. })

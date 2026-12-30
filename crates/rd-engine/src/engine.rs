@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use rd_core::error::Result;
-use rd_core::registry::{RegistryClient, SearchResult};
+use rd_core::registry::RegistryClient;
 use rd_core::store::Store;
 use rd_core::Platform;
 use serde::Serialize;
@@ -143,10 +143,6 @@ impl Engine {
         let removed = cfg.remove(registry);
         self.store.save_auth(&cfg)?;
         Ok(removed)
-    }
-
-    pub fn search(&self, query: &str) -> Result<Vec<SearchResult>> {
-        self.registry.search(query, 25)
     }
 
     pub fn info(&self) -> Result<EngineInfo> {

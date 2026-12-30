@@ -23,6 +23,7 @@
 - **No Windows, liga sozinho:** o motor já vem dentro do aplicativo, que cria um Linux só para ele no WSL 2.
 - **Vários contêineres juntos:** abra um `compose.yaml` e o projeto inteiro sobe na ordem certa. [Como usar](#subir-vários-contêineres-juntos).
 - **Kubernetes no seu computador:** ligue um cluster com um botão e use o `kubectl` de sempre. [Como usar](#kubernetes).
+- **Hub:** procure e baixe do Docker Hub sem sair do aplicativo e guarde as suas imagens em um Hub só seu. [Como usar](#hub).
 - **Imagens OCI e do Docker:** baixar, construir com Dockerfile e enviar a um registro.
 - **Volumes e pastas:** os dados continuam existindo quando o contêiner é removido.
 - **Redes:** portas TCP e UDP, internet sem precisar do `iptables` e contêineres que se acham pelo nome.
@@ -54,6 +55,25 @@ Também há `build`, `create`, `pull`, `push`, `start`, `stop`, `restart`, `kill
 - `privileged`, `cap_add`, `cap_drop`, `devices`, `dns`, `ulimits`, `sysctls`, `read_only`, `init` e `network_mode: service:<nome>`.
 
 Campos que ainda não funcionam, como `gpus`, `domainname` e `blkio_config`, geram um aviso. O `include` só aceita arquivos do seu computador.
+
+## Hub
+
+<div align="center"><img src="docs/img/hub.png" width="820" alt="Página do Hub com as imagens oficiais mais baixadas"></div>
+
+**No Docker Hub**, você procura imagens, vê as versões, o tamanho e em que computadores cada uma roda, lê a página dela, baixa e cria o contêiner. Cada versão mostra se você já tem ela e se saiu uma mais nova. Para isso não precisa de conta. Entrando com a sua, aparecem os seus repositórios, dá para enviar imagens e o limite de downloads é o da conta. No terminal: `rustdock search nginx` e, para ver as versões, `rustdock search --list-tags nginx`.
+
+**O Meu Hub** é um registro que roda neste computador, sem conta, sem limite e sem internet. Ligue com um botão, na página **Hub**, ou pelo terminal:
+
+```sh
+rustdock hub on
+rustdock hub push minha/app:1.0
+rustdock run localhost:5000/minha/app:1.0
+```
+
+- Também há `hub ls`, `status`, `rm`, `prune` (apaga as versões antigas que ficaram sem nome) e `off`, que guarda as imagens. Se a porta 5000 estiver ocupada, use `rustdock hub on --porta 5001`.
+- Ele fala a língua padrão dos registros (OCI), então `push` e `pull` comuns funcionam com o endereço `localhost:5000`.
+- A imagem que o motor já tem não é copiada de novo no disco.
+- Só os programas deste computador chegam nele. Ainda não dá para abrir para a rede, com senha.
 
 ## Kubernetes
 
@@ -113,7 +133,8 @@ rustdock compose up -d
 | Contêineres | `run`, `create`, `start`, `stop`, `restart`, `pause`, `unpause`, `kill`, `rm`, `rename`, `update`, `wait` |
 | Ver o que acontece | `ps`, `logs`, `stats`, `top`, `port`, `diff`, `events`, `inspect` |
 | Entrar e copiar | `exec`, `attach`, `cp` |
-| Imagens | `pull`, `push`, `build`, `images`, `tag`, `rmi`, `history`, `commit`, `save`, `load`, `export`, `import` |
+| Imagens | `pull`, `push`, `search`, `build`, `images`, `tag`, `rmi`, `history`, `commit`, `save`, `load`, `export`, `import` |
+| Hub próprio | `hub` (`on`, `off`, `status`, `ls`, `push`, `rm`, `prune`) |
 | Redes e volumes | `network` (com `connect` e `disconnect`), `volume` |
 | Outros computadores | `context` |
 | Limpeza | `container prune`, `image prune`, `network prune`, `volume prune`, `builder prune`, `system prune`, `system df` |
@@ -234,9 +255,9 @@ Para o aplicativo do Windows levar o motor dentro:
 | `rd-update` | achar, conferir e instalar a versão publicada |
 | `rd-desktop` | o aplicativo, feito com [egui](https://github.com/emilk/egui) |
 
-O aplicativo conversa com o motor pela entrada e saída do programa, sem abrir portas. Os programas do Docker são atendidos por um socket no Linux e por um pipe no Windows, também sem portas. O Kubernetes, quando ligado, atende em `127.0.0.1:6443`, com HTTPS e chave.
+O aplicativo conversa com o motor pela entrada e saída do programa, sem abrir portas. Os programas do Docker são atendidos por um socket no Linux e por um pipe no Windows, também sem portas. O Kubernetes, quando ligado, atende em `127.0.0.1:6443`, com HTTPS e chave. O seu Hub, quando ligado, atende em `127.0.0.1:5000`, só para este computador e sem senha: outros usuários da mesma máquina também chegam nele.
 
-`cargo test --workspace --locked` roda os testes de código. Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `tela.sh` (o que o aplicativo pede ao motor), `construtor.sh`, `compose.sh`, `compose-mais.sh` (`include`, `watch` e os outros comandos), os `docker-*.sh`, `boot.sh`, `motor-dificil.sh`, `seg.sh` e os demais. O `atendente.sh` confere quem atende com o aplicativo aberto, fechado e atualizado; ele e o `servico.sh` rodam sozinhos. Os `motor-*`, `net` e `seg*` usam a mesma pasta e rodam um de cada vez; o `contextos.sh` imita o SSH dentro do mesmo Linux; o `plataformas.sh` precisa do cliente do Docker; o `docker-rede` e o `redes` rodam sozinhos, porque testes juntos podem repetir endereços; o `carga.sh` (muitos contêineres; `bash testes/carga.sh 400`) e o `quedas.sh` também; os outros podem ir juntos, e no Windows o `bash testes/varios.sh docker-comandos comandos` faz isso. O `kubernetes.sh` e o `kubernetes-mais.sh` usam o `kubectl` oficial do Docker Desktop e rodam sozinhos. O `windows.sh` roda no Git Bash, com o aplicativo aberto e o `docker.exe` oficial, e o `windows-comando.sh` testa ali o comando `rustdock`. O `docker-api.sh` usa o cliente oficial do Docker, que precisa estar em `/var/tmp/ow-dock/docker-cli` (`docker` e `plugins/docker-compose`). O `compose.sh` e o `compose-mais.sh` criam uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apagam.
+`cargo test --workspace --locked` roda os testes de código. Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `tela.sh` (o que o aplicativo pede ao motor), `construtor.sh`, `compose.sh`, `compose-mais.sh` (`include`, `watch` e os outros comandos), os `docker-*.sh`, `boot.sh`, `motor-dificil.sh`, `seg.sh` e os demais. O `hub.sh` testa o Hub próprio. O `atendente.sh` confere quem atende com o aplicativo aberto, fechado e atualizado; ele e o `servico.sh` rodam sozinhos. Os `motor-*`, `net` e `seg*` usam a mesma pasta e rodam um de cada vez; o `contextos.sh` imita o SSH dentro do mesmo Linux; o `plataformas.sh` precisa do cliente do Docker; o `docker-rede` e o `redes` rodam sozinhos, porque testes juntos podem repetir endereços; o `carga.sh` (muitos contêineres; `bash testes/carga.sh 400`) e o `quedas.sh` também; os outros podem ir juntos, e no Windows o `bash testes/varios.sh docker-comandos comandos` faz isso. O `kubernetes.sh` e o `kubernetes-mais.sh` usam o `kubectl` oficial do Docker Desktop e rodam sozinhos. O `windows.sh` roda no Git Bash, com o aplicativo aberto e o `docker.exe` oficial, e o `windows-comando.sh` testa ali o comando `rustdock`. O `docker-api.sh` usa o cliente oficial do Docker, que precisa estar em `/var/tmp/ow-dock/docker-cli` (`docker` e `plugins/docker-compose`). O `compose.sh` e o `compose-mais.sh` criam uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apagam.
 
 ## Documentação
 

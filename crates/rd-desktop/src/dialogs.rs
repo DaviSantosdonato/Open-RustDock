@@ -23,13 +23,46 @@ pub struct NewContainer {
     pub always_on: bool,
 }
 
+/// Para onde vai uma imagem enviada.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Mine,
+    DockerHub,
+}
+
 pub enum Dialog {
     New(Box<NewContainer>),
     Name { title: &'static str, label: &'static str, hint: &'static str, action: &'static str, value: String },
+    Login { user: String, password: String },
+    Send { image: String, images: Vec<String>, target: Target, name: String },
     Confirm { title: String, text: String, yes: &'static str, payloads: Vec<Value> },
 }
 
+impl Dialog {
+    pub fn login() -> Dialog {
+        Dialog::Login { user: String::new(), password: String::new() }
+    }
+}
+
+/// O nome que a imagem ganha lá: o mesmo, sem o registro de onde veio.
+pub fn suggested(image: &str, target: Target, account: &str) -> String {
+    let (first, rest) = image.split_once('/').unwrap_or(("", image));
+    let name = if first.contains(['.', ':']) || first == "localhost" { rest } else { image };
+    match target {
+        Target::Mine => name.into(),
+        Target::DockerHub => format!("{}/{}", account.to_ascii_lowercase(), name.rsplit('/').next().unwrap_or(name)),
+    }
+}
+
 impl NewContainer {
+    /// Para esta imagem, já com a porta das que a gente conhece.
+    pub fn of(image: &str) -> NewContainer {
+        let family = image.split(':').next();
+        let known = STARTERS.iter().find(|s| s.0.split(':').next() == family).and_then(|s| s.1.split_once(':'));
+        let (host_port, port) = known.map_or(Default::default(), |(h, p)| (h.to_string(), p.to_string()));
+        NewContainer { image: image.into(), host_port, port, ..Default::default() }
+    }
+
     pub fn payload(&self, windows: bool) -> Result<Value, String> {
         if self.image.trim().is_empty() {
             return Err("Diga qual imagem usar".into());
@@ -76,8 +109,10 @@ impl App {
         let (mut close, mut go) = (false, false);
         let networks: Vec<String> =
             self.list("networks").iter().filter(|n| text(n, "name") != "bridge").map(|n| text(n, "name").to_string()).collect();
+        let (account, own_on) = (text(&self.data, "account").to_string(), self.own_hub().is_some());
         let frame = Frame::window(&ctx.style()).inner_margin(20);
-        let modal = egui::Modal::new("dialog".into()).frame(frame).show(ctx, |ui| {
+        // Cada tipo de janela com o seu tamanho.
+        let modal = egui::Modal::new(egui::Id::new(("dialog", std::mem::discriminant(&dialog)))).frame(frame).show(ctx, |ui| {
             ui.set_width(440.0);
             ui.spacing_mut().item_spacing.y = 10.0;
             let confirm = match &mut dialog {
@@ -98,6 +133,46 @@ impl App {
                         "kube_apply" => "Aplicar",
                         _ => "Criar",
                     }
+                }
+                Dialog::Login { user, password } => {
+                    ui.label(theme::strong("Entrar no Docker Hub", 18.0));
+                    let field = theme::field(ui, &p, "Usuário", user, "o nome da conta, não o e-mail");
+                    if focus {
+                        field.request_focus();
+                    }
+                    theme::secret(ui, &p, "Senha ou chave de acesso", password);
+                    ui.add(egui::Label::new(theme::note(&p, "Fica guardada só neste computador. Se a conta usa verificação em duas etapas, crie uma chave de acesso no site do Docker Hub.")).wrap());
+                    "Entrar"
+                }
+                Dialog::Send { image, images, target, name } => {
+                    ui.label(theme::strong("Enviar imagem", 18.0));
+                    let before = (image.clone(), *target);
+                    ui.label(theme::muted(&p, "Imagem"));
+                    egui::ComboBox::from_id_salt("imagem").width(440.0).selected_text(image.as_str()).show_ui(ui, |ui| {
+                        for one in images.iter() {
+                            ui.selectable_value(image, one.clone(), one);
+                        }
+                    });
+                    ui.label(theme::muted(&p, "Para onde"));
+                    ui.radio_value(target, Target::Mine, "Meu Hub, neste computador");
+                    ui.radio_value(target, Target::DockerHub, "Docker Hub, na internet");
+                    if before != (image.clone(), *target) {
+                        *name = suggested(image, *target, &account);
+                    }
+                    let field = theme::field(ui, &p, "Nome e versão", name, "loja:1.0");
+                    if focus {
+                        field.request_focus();
+                    }
+                    let warning = match target {
+                        Target::DockerHub if account.is_empty() => "Entre primeiro na sua conta do Docker Hub, em Hub, Minha conta.",
+                        Target::DockerHub => "Se o repositório for público, qualquer pessoa pode baixar esta imagem.",
+                        Target::Mine if !own_on => "O seu Hub está desligado. Ele liga junto com o envio.",
+                        Target::Mine => "",
+                    };
+                    if !warning.is_empty() {
+                        ui.add(egui::Label::new(theme::note(&p, warning)).wrap());
+                    }
+                    "Enviar"
                 }
                 Dialog::New(n) => {
                     ui.label(theme::strong("Novo contêiner", 18.0));
@@ -190,6 +265,27 @@ impl App {
                     _ => ("name", format!("Criando {value}")),
                 };
                 self.act(ctx, value, &doing, json!({"action": action, field: value}));
+            }
+            Dialog::Login { user, password } => {
+                if user.trim().is_empty() || password.is_empty() {
+                    return Err("Preencha o usuário e a senha".into());
+                }
+                self.act(ctx, "conta", "Entrando", json!({"action": "login", "server": "docker.io", "user": user.trim(), "password": password}));
+            }
+            Dialog::Send { image, target, name, .. } => {
+                let name = name.trim();
+                if image.is_empty() {
+                    return Err("Baixe ou construa uma imagem primeiro".into());
+                }
+                if name.starts_with('/') || !name.rsplit('/').next().unwrap_or("").contains(':') {
+                    return Err("Diga o nome e a versão, como loja:1.0".into());
+                }
+                let payload = match target {
+                    Target::Mine => json!({"action": "hub_keep", "image": image, "name": name}),
+                    Target::DockerHub if text(&self.data, "account").is_empty() => return Err("Entre primeiro na sua conta do Docker Hub".into()),
+                    Target::DockerHub => json!({"action": "hub_send", "image": image, "to": name}),
+                };
+                self.act(ctx, image, &format!("Enviando {name}"), payload);
             }
             Dialog::Confirm { payloads, .. } => {
                 self.selected.clear();

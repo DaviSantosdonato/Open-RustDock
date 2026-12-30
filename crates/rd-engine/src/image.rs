@@ -63,8 +63,13 @@ impl Engine {
     }
 
     pub fn push(&self, image: &str, on_event: &mut dyn FnMut(ProgressEvent)) -> Result<Digest> {
-        let digest = self.registry.push(&Reference::parse(image)?, on_event)?;
-        self.event("image", "push", image, [("name".to_string(), image.to_string())].into());
+        self.push_as(image, image, on_event)
+    }
+
+    /// Envia com outro nome, sem criar esse nome aqui.
+    pub fn push_as(&self, image: &str, to: &str, on_event: &mut dyn FnMut(ProgressEvent)) -> Result<Digest> {
+        let digest = self.registry.push(&Reference::parse(image)?, &Reference::parse(to)?, on_event)?;
+        self.event("image", "push", to, [("name".to_string(), to.to_string())].into());
         Ok(digest)
     }
 

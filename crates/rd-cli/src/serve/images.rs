@@ -46,7 +46,7 @@ pub fn route(api: &Api, r: &Request, c: &mut Conn, method: &str, parts: &[&str])
         }
         ("GET", ["search"]) => {
             let limit = r.q("limit").parse().unwrap_or(25);
-            let rows = e.search(r.q("term"))?.into_iter().take(limit).map(|s| json!({"name": s.name, "description": s.description, "star_count": s.stars, "is_official": !s.name.contains('/'), "is_automated": false}));
+            let rows = e.registry.search(r.q("term"), limit, 1)?.list.into_iter().map(|s| json!({"name": s.name, "description": s.description, "star_count": s.stars, "is_official": s.official, "is_automated": false}));
             Ok(c.json(200, &rows.collect())?)
         }
         ("GET", ["get"]) => save(api, &r.all("names").iter().flat_map(|n| n.split(',')).map(String::from).collect::<Vec<_>>(), c),

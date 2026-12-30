@@ -2,7 +2,7 @@
 //!
 //! Um contêiner que monta o socket fica preso a ele: se outro atendente criasse
 //! um novo no lugar, o contêiner falaria com ninguém. Por isso, quem atende só
-//! sai quando nenhum contêiner precisa, e na atualização o motor novo recebe o
+//! sai quando ninguém precisa, e na atualização o motor novo recebe o
 //! mesmo socket já aberto.
 
 use std::ffi::OsString;
@@ -27,9 +27,9 @@ const HANDED: &str = "RUSTDOCK_SERVE_FDS";
 pub enum Until {
     /// Até alguém mandar parar: o serviço do Linux ou um terminal.
     Told,
-    /// Enquanto o aplicativo estiver aberto ou um contêiner precisar.
+    /// Enquanto o aplicativo estiver aberto ou alguém precisar.
     AppCloses,
-    /// Enquanto um contêiner precisar.
+    /// Enquanto alguém precisar.
     NotNeeded,
 }
 
@@ -157,7 +157,11 @@ pub fn take(socket: &Path, until: Until, meanwhile: impl FnOnce()) -> Result<Tur
     Ok(Turn { listener: listen(socket)?, lock: turn, app_open })
 }
 
+/// Um contêiner que fala com o motor, ou o Hub próprio, que mora nele.
 fn someone_needs(engine: &Engine, socket: &Path) -> bool {
+    if crate::hub::Hub::of(engine).config().on {
+        return true;
+    }
     let uses = |m: &rd_engine::container::MountSpec| m.kind == "bind" && socket.as_os_str() == m.source.as_str();
     engine.list_containers(false).map_or(true, |list| list.iter().any(|c| c.state.status.is_active() && c.config.mounts.iter().any(uses)))
 }

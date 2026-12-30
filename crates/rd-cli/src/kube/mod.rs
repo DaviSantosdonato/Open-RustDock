@@ -134,7 +134,7 @@ impl State {
 
     /// Há um motor atendendo?
     pub fn alive(&self) -> bool {
-        self.engine > 0 && std::fs::read(format!("/proc/{}/cmdline", self.engine)).is_ok_and(|c| c.split(|b| *b == 0).any(|w| w == b"serve"))
+        crate::hub::serving(self.engine)
     }
 
     fn write(engine: &Engine, state: &str, error: &str) {

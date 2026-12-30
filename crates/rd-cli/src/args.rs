@@ -154,6 +154,9 @@ pub enum Cmd {
     /// Kubernetes neste computador: liga, desliga e mexe no cluster
     #[command(subcommand)]
     Kube(KubeCmd),
+    /// O seu Hub: guarda e entrega imagens neste computador, sem conta nem limite
+    #[command(subcommand)]
+    Hub(HubCmd),
     /// Outros computadores: guarda o endereço e escolhe onde os comandos valem
     #[command(subcommand)]
     Context(ContextCmd),
@@ -1145,9 +1148,15 @@ pub struct HistoryArgs {
 
 #[derive(Args, Debug)]
 pub struct SearchArgs {
-    /// Termo de busca (ex.: nginx)
+    /// Termo de busca (ex.: nginx), ou a imagem, com --list-tags
     #[arg(value_name = "TERMO")]
     pub query: String,
+    /// Quantos resultados
+    #[arg(long, value_name = "N", default_value_t = 25, value_parser = clap::value_parser!(u8).range(1..=100))]
+    pub limit: u8,
+    /// Mostra as versões da imagem, com o tamanho e onde ela roda
+    #[arg(long = "list-tags")]
+    pub list_tags: bool,
 }
 
 #[derive(Args, Debug)]
@@ -1761,6 +1770,37 @@ mod tests {
     fn no_option_is_repeated() {
         <Cli as clap::CommandFactory>::command().debug_assert();
     }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum HubCmd {
+    /// Liga o Hub
+    On {
+        /// Porta neste computador (padrão: 5000)
+        #[arg(long, value_name = "PORTA")]
+        porta: Option<u16>,
+    },
+    /// Desliga; as imagens continuam guardadas
+    Off,
+    /// Diz se está ligado, o endereço e quanto ocupa
+    Status,
+    /// Lista o que está guardado
+    Ls,
+    /// Guarda uma imagem daqui no Hub
+    Push {
+        #[arg(value_name = "IMAGEM")]
+        image: String,
+        /// O nome dela no Hub (padrão: o mesmo)
+        #[arg(value_name = "NOME")]
+        name: Option<String>,
+    },
+    /// Apaga do Hub uma versão (loja:1.0) ou a imagem inteira (loja)
+    Rm {
+        #[arg(value_name = "IMAGEM", required = true)]
+        images: Vec<String>,
+    },
+    /// Apaga as versões que perderam o nome para outra mais nova
+    Prune,
 }
 
 #[derive(Debug, Subcommand)]

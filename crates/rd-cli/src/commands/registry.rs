@@ -35,7 +35,10 @@ pub fn push(engine: &Engine, a: &PushArgs) -> Result<i32> {
 }
 
 pub fn search(engine: &Engine, a: &SearchArgs) -> Result<i32> {
-    let found = engine.search(&a.query)?;
+    if a.list_tags {
+        return tags(engine, a);
+    }
+    let found = engine.registry.search(&a.query, a.limit.into(), 1)?.list;
     if found.is_empty() {
         println!("nenhuma imagem encontrada para '{}'", a.query);
         return Ok(0);
@@ -46,6 +49,26 @@ pub fn search(engine: &Engine, a: &SearchArgs) -> Result<i32> {
         table.row([r.name.clone(), short_line(&r.description, 60), r.stars.to_string(), rounded(r.pulls), official.into()]);
     }
     table.print();
+    Ok(0)
+}
+
+/// O Docker Hub conta o tamanho e a data; os outros registros, só os nomes.
+fn tags(engine: &Engine, a: &SearchArgs) -> Result<i32> {
+    let r = Reference::parse(&a.query)?;
+    if r.registry != rd_core::reference::DOCKER_HUB {
+        engine.registry.tag_names(&r)?.iter().take(a.limit.into()).for_each(|t| println!("{t}"));
+        return Ok(0);
+    }
+    let found = engine.registry.tags(&r.short_name(), "", a.limit.into(), 1)?;
+    let mut table = Table::new(["VERSÃO", "TAMANHO", "ENVIADA", "PLATAFORMAS"], &[1]);
+    for t in &found.list {
+        let size = if t.size > 0 { rd_engine::util::human_size(t.size) } else { "-".into() };
+        table.row([t.name.clone(), size, t.updated.get(..10).unwrap_or("-").into(), short_line(&t.platforms.join(", "), 60)]);
+    }
+    table.print();
+    if found.total > found.list.len() as u64 {
+        println!("e mais {} versões", found.total - found.list.len() as u64);
+    }
     Ok(0)
 }
 

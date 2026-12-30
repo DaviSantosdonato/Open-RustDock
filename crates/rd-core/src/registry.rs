@@ -2,6 +2,7 @@
 //! baixar, enviar, entrar com a conta e procurar.
 
 mod auth;
+pub mod hub;
 mod transfer;
 
 use std::collections::HashMap;
@@ -14,7 +15,6 @@ use std::time::{Duration, Instant};
 use reqwest::blocking::{Body, Client, RequestBuilder, Response};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, LOCATION, RANGE, RETRY_AFTER};
 use reqwest::StatusCode;
-use serde::{Deserialize, Serialize};
 
 use crate::auth::AuthConfig;
 use crate::digest::{Digest, Hashing};
@@ -50,15 +50,6 @@ pub struct PulledImage {
     pub layers_downloaded: usize,
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub struct SearchResult {
-    pub name: String,
-    pub description: String,
-    pub stars: u64,
-    pub pulls: u64,
-    pub official: bool,
-}
-
 pub struct RegistryClient {
     store: Store,
     http: Client,
@@ -67,6 +58,8 @@ pub struct RegistryClient {
     grants: Mutex<HashMap<(String, String), auth::Grant>>,
     /// Registros sem HTTPS que a pessoa aceitou usar.
     plain: Vec<String>,
+    /// Onde o Docker Hub responde às buscas.
+    site: String,
 }
 
 impl RegistryClient {
@@ -84,7 +77,7 @@ impl RegistryClient {
             .map_err(|e| Error::other(format!("não deu para preparar a conexão: {e}")))?;
         let plain = std::env::var("RUSTDOCK_INSECURE_REGISTRIES").unwrap_or_default();
         let plain = plain.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-        Ok(RegistryClient { store, http, creds, grants: Mutex::default(), plain })
+        Ok(RegistryClient { store, http, creds, grants: Mutex::default(), plain, site: hub::SITE.into() })
     }
 
     /// Traz um repositório git para `to`, que não existe. Devolve o commit.
@@ -323,10 +316,11 @@ impl RegistryClient {
 
     // ---------- enviar ----------
 
-    pub fn push(&self, r: &Reference, on_event: &mut dyn FnMut(ProgressEvent)) -> Result<Digest> {
+    /// Envia a imagem `from`, que fica no registro com o nome `r`.
+    pub fn push(&self, from: &Reference, r: &Reference, on_event: &mut dyn FnMut(ProgressEvent)) -> Result<Digest> {
         let _in_use = self.store.in_use()?;
         on_event(ProgressEvent::Resolving { reference: r.display() });
-        let digest = self.store.whole(&self.store.resolve(r)?)?;
+        let digest = self.store.whole(&self.store.resolve(from)?)?;
         // Uma imagem com várias versões vai inteira, e a lista por último.
         let index = self.store.load_index(&digest)?;
         let versions = index.as_ref().map_or_else(|| vec![digest.clone()], |i| i.manifests.iter().map(|d| d.digest.clone()).collect());
@@ -388,40 +382,6 @@ impl RegistryClient {
         // Noutro endereço, a autorização deste registro não é da conta dele.
         let response = if same_host { self.send(r, "pull,push", request)? } else { request(&self.http)?.send().map_err(|e| network(r, e))? };
         self.expect_ok(r, response, "envio da camada").map(drop)
-    }
-
-    // ---------- procurar ----------
-
-    /// Procura no Docker Hub.
-    pub fn search(&self, text: &str, limit: usize) -> Result<Vec<SearchResult>> {
-        #[derive(Deserialize)]
-        struct Page {
-            results: Vec<Row>,
-        }
-        #[derive(Deserialize)]
-        struct Row {
-            repo_name: String,
-            #[serde(default)]
-            short_description: Option<String>,
-            #[serde(default)]
-            star_count: u64,
-            #[serde(default)]
-            pull_count: u64,
-            #[serde(default)]
-            is_official: bool,
-        }
-        let hub = |source| Error::Network { host: "hub.docker.com".into(), source };
-        let url = "https://hub.docker.com/v2/search/repositories/";
-        let response = self.http.get(url).query(&[("query", text), ("page_size", &limit.to_string())]).send().map_err(hub)?;
-        let page: Page = response.error_for_status().map_err(hub)?.json().map_err(hub)?;
-        let row = |r: Row| SearchResult {
-            name: r.repo_name,
-            description: r.short_description.unwrap_or_default(),
-            stars: r.star_count,
-            pulls: r.pull_count,
-            official: r.is_official,
-        };
-        Ok(page.results.into_iter().map(row).collect())
     }
 }
 

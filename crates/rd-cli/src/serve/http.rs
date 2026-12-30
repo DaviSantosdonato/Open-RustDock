@@ -157,13 +157,15 @@ impl Conn {
         serde_json::from_slice(&bytes).context("pedido inválido")
     }
 
-    fn head(&mut self, status: u16, headers: &[(&str, &str)]) -> io::Result<()> {
+    pub fn head(&mut self, status: u16, headers: &[(&str, &str)]) -> io::Result<()> {
         self.started = true;
         let word = match status {
             101 => "UPGRADED",
             200 => "OK",
             201 => "Created",
+            202 => "Accepted",
             204 => "No Content",
+            206 => "Partial Content",
             304 => "Not Modified",
             400 => "Bad Request",
             401 => "Unauthorized",
@@ -172,7 +174,9 @@ impl Conn {
             405 => "Method Not Allowed",
             409 => "Conflict",
             410 => "Gone",
+            413 => "Content Too Large",
             415 => "Unsupported Media Type",
+            416 => "Range Not Satisfiable",
             422 => "Unprocessable Entity",
             503 => "Service Unavailable",
             _ => "Internal Server Error",
@@ -194,6 +198,16 @@ impl Conn {
 
     pub fn empty(&mut self, status: u16) -> io::Result<()> {
         self.head(status, if status == 200 || status == 201 { &[("Content-Length", "0")] } else { &[] })
+    }
+
+    /// O cabeçalho e o corpo, já com o tamanho dele.
+    pub fn reply(&mut self, status: u16, headers: &[(&str, &str)], body: &[u8]) -> io::Result<()> {
+        let (size, mut all) = (body.len().to_string(), headers.to_vec());
+        if status != 204 && !headers.iter().any(|h| h.0 == "Content-Length") {
+            all.push(("Content-Length", &size));
+        }
+        self.head(status, &all)?;
+        self.stream.write_all(body)
     }
 
     /// Só o cabeçalho, com o que o `HEAD` quer saber.

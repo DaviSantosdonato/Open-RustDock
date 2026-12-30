@@ -12,6 +12,7 @@ use std::io::{BufRead, Read, Write};
 use std::time::{Duration, Instant};
 
 use crate::compose::{self, Say};
+use crate::hub::{self, Hub};
 
 const VERSION: u32 = 1;
 /// Cabe o maior texto que a tela deixa editar.
@@ -142,6 +143,47 @@ enum Request {
     ComposeDown {
         project: String,
     },
+    /// As páginas começam em 1.
+    HubSearch {
+        text: String,
+        page: usize,
+    },
+    HubOfficial {},
+    /// O que é da conta que entrou.
+    HubMine {},
+    HubDetails {
+        name: String,
+    },
+    HubTags {
+        name: String,
+        text: String,
+        page: usize,
+    },
+    /// Envia uma imagem daqui para outro registro, com outro nome.
+    HubSend {
+        image: String,
+        to: String,
+    },
+    Login {
+        server: String,
+        user: String,
+        password: String,
+    },
+    Logout {
+        server: String,
+    },
+    /// O Hub próprio, neste computador.
+    HubOn {},
+    HubOff {},
+    HubKeep {
+        image: String,
+        name: String,
+    },
+    HubRemove {
+        name: String,
+        tag: String,
+    },
+    HubPrune {},
     KubeOn {},
     KubeOff {},
     /// Apaga tudo do cluster, com os volumes.
@@ -202,7 +244,15 @@ impl Progress {
                     (format!("Baixando {} de {} MB", mb(done), mb(total)), done as f64 / total.max(1) as f64)
                 }
                 ProgressEvent::Extracting { .. } => ("Preparando os arquivos".to_string(), 1.0),
-                _ => return,
+                ProgressEvent::Uploading { done, total } => {
+                    let recent = self.last.is_some_and(|t| t.elapsed() < Duration::from_millis(120));
+                    if recent && done < total {
+                        return;
+                    }
+                    let mb = |n: u64| n.div_ceil(1_000_000);
+                    (format!("Enviando {} de {} MB", mb(done), mb(total)), done as f64 / total.max(1) as f64)
+                }
+                ProgressEvent::Done => return,
             };
             self.last = Some(Instant::now());
             let _ = line(&json!({"version": VERSION, "progress": {"text": text, "done": done}}));
@@ -292,6 +342,9 @@ fn snapshot(engine: &Engine) -> Result<Value> {
         "volumes": engine.list_volumes()?,
         "networks": engine.list_networks()?,
         "kube": cluster(engine, &containers),
+        "hub": Hub::of(engine).view()?,
+        // Quem entrou no Docker Hub. A senha não sai do motor.
+        "account": engine.store.load_auth()?.get(rd_core::reference::DOCKER_HUB).map_or(String::new(), |a| a.0),
     }))
 }
 
@@ -557,6 +610,43 @@ fn execute(request: Request) -> Result<Value> {
             let list = project_containers(&engine, &name)?;
             project(format!("Projeto {name} reiniciado"), |tell| compose::restart(&engine, list, None, tell))?
         }
+        Request::HubSearch { text, page } => json!(engine.registry.search(&text, 48, page)?),
+        Request::HubOfficial {} => json!(engine.registry.official()?),
+        Request::HubMine {} => json!(engine.registry.mine()?.map_or(Vec::new(), |m| m.1)),
+        Request::HubDetails { name } => json!(engine.registry.details(&name)?),
+        Request::HubTags { name, text, page } => json!(engine.registry.tags(&name, text.trim(), 50, page)?),
+        Request::HubSend { image, to } => {
+            required(&image, "imagem")?;
+            required(&to, "nome")?;
+            engine.push_as(&image, to.trim(), &mut Progress::default().sink())?;
+            json!({"message": format!("{} enviada", to.trim())})
+        }
+        Request::Login { server, user, password } => {
+            required(&user, "usuário")?;
+            required(&password, "senha")?;
+            engine.login(&server, user.trim(), &password)?;
+            json!({"message": format!("Você entrou como {}", user.trim())})
+        }
+        Request::Logout { server } => {
+            engine.logout(&server)?;
+            json!({"message": "Você saiu da conta"})
+        }
+        Request::HubOn {} => json!({"message": format!("Seu Hub está em {}", hub::turn_on(&engine, None)?)}),
+        Request::HubOff {} => {
+            hub::turn_off(&engine)?;
+            json!({"message": "Hub desligado. As imagens continuam guardadas"})
+        }
+        Request::HubKeep { image, name } => {
+            required(&image, "imagem")?;
+            hub::turn_on(&engine, None)?;
+            json!({"message": format!("Guardada em {}", hub::push(&engine, &image, &name, &mut Progress::default().sink())?)})
+        }
+        Request::HubRemove { name, tag } => {
+            required(&tag, "versão")?;
+            Hub::of(&engine).remove(&name, Some(&tag))?;
+            json!({"message": format!("{name}:{tag} apagada do seu Hub")})
+        }
+        Request::HubPrune {} => json!({"message": format!("{} liberados", rd_engine::util::human_size(Hub::of(&engine).prune()?))}),
         Request::KubeOn {} => json!({"message": kube::turn_on(&engine, None, None, None)?}),
         Request::KubeOff {} => {
             kube::turn_off(&engine)?;

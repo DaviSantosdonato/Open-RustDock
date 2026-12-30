@@ -32,9 +32,12 @@ impl App {
             if self.detail.is_some() {
                 return self.detail(ui, ctx);
             }
-            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match self.page {
+            // Cada lugar guarda a sua rolagem.
+            let place = (self.page as u8, if self.page == Page::Hub { self.hub_place() } else { String::new() });
+            ScrollArea::vertical().id_salt(place).auto_shrink(false).show(ui, |ui| match self.page {
                 Page::Containers => self.containers(ui, ctx),
                 Page::Images => self.images(ui),
+                Page::Hub => self.hub_page(ui, ctx),
                 Page::Volumes => self.volumes(ui),
                 Page::Networks => self.networks(ui),
                 Page::Kubernetes => self.kubernetes(ui, ctx),
@@ -101,15 +104,15 @@ impl App {
             hits.push(Hit { icon: ph::STEERING_WHEEL, kind: "pod", name: text(v, "name").into(), page: Page::Kubernetes, id: text(v, "container").into() });
         }
         hits.truncate(8);
+        // O que não está aqui pode estar lá.
+        let elsewhere = format!("Procurar “{}” no Docker Hub", self.find.trim());
+        hits.push(Hit { icon: ph::WAREHOUSE, kind: "", name: elsewhere, page: Page::Hub, id: String::new() });
         let p = self.palette;
         let mut chosen = None;
         let area = egui::Area::new("achados".into()).order(egui::Order::Foreground).fixed_pos(field.rect.left_bottom() + Vec2::new(0.0, 6.0)).show(ctx, |ui| {
             Frame::popup(ui.style()).fill(p.surface).show(ui, |ui| {
                 ui.set_width(field.rect.width() - 14.0);
                 ui.spacing_mut().item_spacing.y = 2.0;
-                if hits.is_empty() {
-                    ui.label(theme::muted(&p, "Nada encontrado."));
-                }
                 for (i, hit) in hits.iter().enumerate() {
                     let button = egui::Button::new(format!("{}   {}", hit.icon, hit.name)).shortcut_text(RichText::new(hit.kind).color(p.text3)).truncate();
                     if ui.add(button.frame_when_inactive(false).min_size(Vec2::new(ui.available_width(), 32.0))).clicked() {
@@ -119,13 +122,15 @@ impl App {
             });
         });
         let (enter, escape) = ctx.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
-        if enter && field.lost_focus() && !hits.is_empty() {
+        if enter && field.lost_focus() {
             chosen = Some(0);
         }
         if let Some(hit) = chosen.map(|i| hits.swap_remove(i)) {
-            self.find.clear();
+            let wanted = std::mem::take(&mut self.find);
             self.finding = false;
-            if hit.id.is_empty() {
+            if hit.page == Page::Hub {
+                self.look_in_hub(ctx, wanted.trim());
+            } else if hit.id.is_empty() {
                 self.go(hit.page);
                 self.search = hit.name;
             } else {
@@ -142,6 +147,7 @@ impl App {
         for (page, icon, name) in [
             (Page::Containers, ph::CUBE, "Contêineres"),
             (Page::Images, ph::STACK, "Imagens"),
+            (Page::Hub, ph::WAREHOUSE, "Hub"),
             (Page::Volumes, ph::HARD_DRIVES, "Volumes"),
             (Page::Networks, ph::SHARE_NETWORK, "Redes"),
             (Page::Kubernetes, ph::STEERING_WHEEL, "Kubernetes"),

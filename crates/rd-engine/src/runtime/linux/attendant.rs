@@ -25,7 +25,13 @@ pub fn default_socket() -> PathBuf {
 pub fn call_if_needed(engine: &Engine, rec: &ContainerRecord) -> Result<()> {
     let socket = default_socket();
     let uses = rec.config.mounts.iter().any(|m| m.kind == "bind" && socket.as_os_str() == m.source.as_str());
-    if !uses || UnixStream::connect(&socket).is_ok() {
+    if uses { call(engine) } else { Ok(()) }
+}
+
+/// Deixa alguém atendendo.
+pub fn call(engine: &Engine) -> Result<()> {
+    let socket = default_socket();
+    if UnixStream::connect(&socket).is_ok() {
         return Ok(());
     }
     let mut cmd = Command::new("/proc/self/exe");

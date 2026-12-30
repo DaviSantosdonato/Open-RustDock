@@ -9,9 +9,11 @@ mod dialogs;
 #[cfg(windows)]
 mod docker;
 mod engine;
+mod hub;
 mod install;
 mod kube;
 mod lists;
+mod markdown;
 #[cfg(feature = "roteiro")]
 mod script;
 mod settings;
@@ -38,6 +40,7 @@ use theme::Palette;
 enum Page {
     Containers,
     Images,
+    Hub,
     Volumes,
     Networks,
     Kubernetes,
@@ -75,6 +78,8 @@ enum Message {
     #[cfg(windows)]
     Picked(std::path::PathBuf, Choice),
     Done(u64, Result<Value, String>),
+    /// O que o Docker Hub respondeu.
+    Hub(hub::Ask, u64, Result<Value, String>),
     /// Algo para o contêiner que está aberto na tela.
     Heard(u64, Heard),
     /// Um arquivo do computador para uma pasta do contêiner.
@@ -103,6 +108,7 @@ struct App {
     page: Page,
     /// A aba aberta na página do Kubernetes.
     view: kube::View,
+    hub: hub::Model,
     search: String,
     /// A busca do topo, que procura em tudo.
     find: String,
@@ -179,6 +185,7 @@ impl App {
             history: HashMap::new(),
             page: Page::Containers,
             view: kube::View::Pods,
+            hub: hub::Model::default(),
             search: String::new(),
             find: String::new(),
             finding: false,
@@ -333,6 +340,7 @@ impl App {
                         Err(e) => self.say(e, true),
                     }
                 }
+                Message::Hub(what, serial, result) => self.heard_hub(what, serial, result),
                 Message::Heard(serial, heard) => {
                     if let Some(e) = heard.trouble().map(String::from) {
                         self.say(e, true);
@@ -617,6 +625,8 @@ mod tests {
             "images": [{"name": "nginx", "tag": "alpine", "size": 5}],
             "volumes": [{"name": "dados", "size": 5, "in_use": 1, "created": "2026-01-01T00:00:00Z"}],
             "networks": [{"name": "bridge", "builtin": true, "subnet": "172.17.0.0/16"}, {"name": "loja"}],
+            "account": "eu",
+            "hub": {"state": "on", "address": "localhost:5000", "size": 7, "loose": 3, "repos": [{"name": "loja", "tags": [{"name": "1", "size": 5}]}]},
             "kube": {
                 "state": "on", "address": "https://127.0.0.1:6443",
                 "pods": [{"name": "web-1", "ns": "default", "status": "Running", "ready": 1, "wanted": 1, "restarts": 0, "container": "a"}, {"name": "x", "ns": "a", "status": "CrashLoopBackOff"}],
@@ -633,6 +643,19 @@ mod tests {
                 app.go(page);
                 show(&mut app);
             }
+        }
+        app.page = Page::Hub;
+        for (open, about) in [(false, false), (false, true), (true, false), (true, true)] {
+            app.pretend_hub(open, about);
+            for tab in [hub::Tab::Explore, hub::Tab::Account, hub::Tab::Mine] {
+                app.hub.tab = tab;
+                show(&mut app);
+            }
+        }
+        app.pretend_hub(false, false);
+        for state in ["off", "waiting", "error"] {
+            app.data["hub"]["state"] = json!(state);
+            show(&mut app);
         }
         app.page = Page::Kubernetes;
         for view in [kube::View::Pods, kube::View::Loads, kube::View::Services] {
@@ -670,6 +693,9 @@ mod tests {
             Dialog::New(Box::default()),
             Dialog::New(Box::new(NewContainer { env: "A=".into(), ..Default::default() })),
             Dialog::Name { title: "t", label: "l", hint: "h", action: "pull", value: String::new() },
+            Dialog::login(),
+            app.sending("nginx:alpine", dialogs::Target::Mine),
+            app.sending("", dialogs::Target::DockerHub),
             Dialog::Confirm { title: "t".into(), text: "x".into(), yes: "s", payloads: vec![] },
         ] {
             app.open(dialog);
