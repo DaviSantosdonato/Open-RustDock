@@ -14,9 +14,10 @@ use sha2::{Digest, Sha256};
 
 /// De onde vêm as versões: o nome do lugar e o endereço dos arquivos da última.
 /// Vale a mais nova das que responderem.
-const SOURCES: [(&str, &str); 2] = [
+const SOURCES: [(&str, &str); 3] = [
     ("GitHub", "https://github.com/OpenWorld-lab/Open-RustDock/releases/latest/download"),
     ("GitLab", "https://gitlab.com/openworld-lab-group/Open-RustDock/-/releases/permalink/latest/downloads"),
+    ("GitHub (DaviSantosdonato)", "https://github.com/DaviSantosdonato/Open-RustDock/releases/latest/download"),
 ];
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const COMMIT: &str = match option_env!("RD_COMMIT") {
@@ -93,7 +94,7 @@ fn client() -> Result<Client> {
     Ok(Client::builder().user_agent(format!("rustdock-updater/{VERSION}")).connect_timeout(Duration::from_secs(20)).build()?)
 }
 
-/// Pergunta aos dois lugares.
+/// Pergunta a todos os lugares.
 pub fn check() -> Result<Published> {
     let client = client()?;
     let ask = |i: usize| -> Result<(usize, BuildInfo)> {
@@ -258,6 +259,7 @@ mod tests {
         assert_eq!(latest(vec![at(0, "0.9.0"), at(1, "0.10.0")]).unwrap().0, 1);
         assert_eq!(latest(vec![at(0, "0.2.0"), at(1, "0.2.0")]).unwrap().0, 0);
         assert_eq!(latest(vec![Err(anyhow!("fora do ar")), at(1, "0.1.0")]).unwrap().0, 1);
+        assert_eq!(latest(vec![Err(anyhow!("fora do ar")), at(1, "0.4.0"), at(2, "0.4.1")]).unwrap().0, 2);
         assert!(latest(vec![Err(anyhow!("a")), Err(anyhow!("b"))]).unwrap_err().to_string().ends_with("a; b"));
     }
 

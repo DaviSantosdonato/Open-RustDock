@@ -202,7 +202,7 @@ Criar um contêiner:
 
 Para conferir o arquivo baixado, compare com o [SHA256SUMS.txt](https://gitlab.com/openworld-lab-group/Open-RustDock/-/releases/permalink/latest/downloads/SHA256SUMS.txt).
 
-O aplicativo procura versões novas ao abrir e a cada hora, confere o SHA-256 e se atualiza sozinho: a versão nova abre da próxima vez. Para usar sem instalar, abra com `--portatil`. O comando `rustdock` do Windows é trocado junto. No Linux, `rustdock update` baixa a versão nova do motor e confere o SHA-256.
+O aplicativo procura versões novas ao abrir e a cada hora, no GitLab e no GitHub (a partir da 0.4.1, também [nesta conta](https://github.com/DaviSantosdonato/Open-RustDock/releases)), fica com a mais nova, confere o SHA-256 e se atualiza sozinho: a versão nova abre da próxima vez. Para usar sem instalar, abra com `--portatil`. O comando `rustdock` do Windows é trocado junto. No Linux, `rustdock update` baixa a versão nova do motor e confere o SHA-256.
 
 No Windows, os dados ficam em `%USERPROFILE%\.rustdock\motor`. Para desinstalar, use **Aplicativos instalados** do Windows, que pergunta se você quer guardar os dados. Para apagar tudo à mão, inclusive contêineres, imagens e volumes, use `wsl --unregister open-rustdock`. Quem prefere cuidar do motor em outro Linux do WSL pode apontar para ele em **Ajustes**.
 
