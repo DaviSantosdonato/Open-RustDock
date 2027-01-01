@@ -45,6 +45,11 @@ impl Cable {
     }
 }
 
+/// Deixa a rede pronta antes do primeiro contêiner.
+pub fn raise_bridge(net: &Network) -> io::Result<()> {
+    ensure_bridge(&Links::open()?, net, &mut Vec::new()).map(drop)
+}
+
 /// Roda `act` dentro da rede do processo, sem mexer na deste programa.
 pub fn in_net<T: Send>(pid: i32, act: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {
     let space = std::fs::File::open(format!("/proc/{pid}/ns/net"))?;

@@ -208,7 +208,7 @@ async fn route(api: &Arc<Api>, who: &Arc<Who>, method: &str, id: &str, input: &m
         }
         "moby.buildkit.v1.Control/ListWorkers" => output.send(&Workers { list: vec![worker(api)] }).await,
         "moby.buildkit.v1.Control/Info" => output.send(&Info { version: Some(about()) }).await,
-        "moby.buildkit.v1.Control/DiskUsage" => output.send(&Usages { list: tokio::task::block_in_place(|| api.engine.build_cache()).into_iter().map(usage).collect() }).await,
+        "moby.buildkit.v1.Control/DiskUsage" => output.send(&Usages { list: tokio::task::block_in_place(|| api.engine_for(who).map(|e| e.build_cache())).unwrap_or_default().into_iter().map(usage).collect() }).await,
         "moby.buildkit.v1.Control/Prune" => {
             let request: PruneRequest = input.one().await?;
             // Na dúvida sobre o que pode ir, não vai nada.
@@ -216,7 +216,7 @@ async fn route(api: &Arc<Api>, who: &Arc<Who>, method: &str, id: &str, input: &m
                 return Err(fault(UNKNOWN, "para limpar o cache de build só há o filtro until"));
             }
             let unused_for = u64::try_from(request.keep_for).ok().filter(|n| *n > 0).map(Duration::from_nanos);
-            let gone = tokio::task::block_in_place(|| api.engine.clear_build_cache(unused_for)).map_err(|e| fault(UNKNOWN, e.to_string()))?;
+            let gone = tokio::task::block_in_place(|| anyhow::Ok(api.engine_for(who)?.clear_build_cache(unused_for)?)).map_err(|e| fault(UNKNOWN, e.to_string()))?;
             for item in gone {
                 output.send(&usage(item)).await?;
             }
@@ -314,7 +314,7 @@ async fn work(api: &Arc<Api>, who: &Arc<Who>, build: &Arc<Build>, attrs: HashMap
     let (tell, mut told) = oneshot::channel();
     let (api, its, who) = (api.clone(), build.clone(), who.clone());
     std::thread::spawn(move || {
-        let _ = tell.send(run::run(api.engine_for(&who), session, &its, &attrs));
+        let _ = tell.send(api.engine_for(&who).and_then(|engine| run::run(&engine, session, &its, &attrs)));
     });
     let gone = |_| fault(UNKNOWN, "o build parou no meio");
     let result = tokio::select! {

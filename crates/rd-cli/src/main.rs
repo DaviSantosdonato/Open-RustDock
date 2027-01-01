@@ -155,7 +155,7 @@ fn obey(command: Cmd, context: Option<String>) -> Result<i32> {
         Cmd::Events(a) => watch::events(&engine()?, &a),
         Cmd::Container(_) | Cmd::Image(_) => unreachable!("trocados acima pelo comando de verdade"),
 
-        Cmd::Build(a) if std::env::var(team::GUEST).is_ok_and(|g| !g.is_empty()) => build::build(&engine()?.for_guest()?, a),
+        Cmd::Build(a) if team::guest().is_some() => build::build(&engine()?.for_guest(&team::guest().unwrap_or_default())?, a),
         Cmd::Build(a) => build::build(&engine()?, a),
         Cmd::Builder(c) => build::cache(&engine()?, c),
         Cmd::Images(a) => images::list(&engine()?, &a),

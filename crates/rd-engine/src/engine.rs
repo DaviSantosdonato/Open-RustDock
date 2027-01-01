@@ -25,7 +25,7 @@ pub struct Engine {
     /// percorrer um volume grande toda vez esquentaria o computador.
     sizes: Mutex<HashMap<PathBuf, (Instant, u64)>>,
     /// Trabalha para alguém do time: não usa as contas guardadas aqui, e o
-    /// build não alcança a rede do computador.
+    /// build não alcança a rede do computador. Vê só o que o `store` enxerga.
     pub guest: bool,
 }
 
@@ -102,9 +102,26 @@ impl Engine {
         Ok(Engine { registry: RegistryClient::new(store.clone())?, store, sizes: Mutex::default(), guest: false })
     }
 
-    /// O mesmo motor, a serviço de outra pessoa.
-    pub fn for_guest(&self) -> Result<Engine> {
-        Ok(Engine { registry: RegistryClient::with_logins(self.store.clone(), Default::default())?, store: self.store.clone(), sizes: Mutex::default(), guest: true })
+    /// O mesmo motor, a serviço de alguém do time. Só enxerga o que é da
+    /// equipe dessa pessoa; vazio é quem não tem equipe.
+    pub fn for_guest(&self, team: &str) -> Result<Engine> {
+        let store = self.store.only(team);
+        Ok(Engine { registry: RegistryClient::with_logins(store.clone(), Default::default())?.careful()?, store, sizes: Mutex::default(), guest: true })
+    }
+
+    /// Enxerga o que tem estas etiquetas?
+    pub(crate) fn sees(&self, labels: &BTreeMap<String, String>) -> bool {
+        self.store.sees(labels.get(crate::TEAM).map_or("", String::as_str))
+    }
+
+    /// O que alguém do time cria é da equipe dele, diga ele o que disser.
+    pub(crate) fn sign(&self, labels: &mut BTreeMap<String, String>) {
+        if let Some(team) = self.store.reach() {
+            labels.remove(crate::TEAM);
+            if !team.is_empty() {
+                labels.insert(crate::TEAM.into(), team.into());
+            }
+        }
     }
 
     pub(crate) fn recent_size(&self, path: &Path) -> u64 {
@@ -138,7 +155,8 @@ impl Engine {
     pub fn with_login(&self, registry: &str, user: &str, pass: &str) -> Result<Engine> {
         let mut logins = if self.guest { Default::default() } else { self.store.load_auth()? };
         logins.set(registry, user, pass);
-        Ok(Engine { registry: RegistryClient::with_logins(self.store.clone(), logins)?, store: self.store.clone(), sizes: Mutex::default(), guest: self.guest })
+        let registry = RegistryClient::with_logins(self.store.clone(), logins)?;
+        Ok(Engine { registry: if self.guest { registry.careful()? } else { registry }, store: self.store.clone(), sizes: Mutex::default(), guest: self.guest })
     }
 
     /// Só confere, sem guardar.

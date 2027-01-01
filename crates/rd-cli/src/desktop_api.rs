@@ -195,7 +195,13 @@ enum Request {
     TeamAdd {
         name: String,
         role: Role,
+        #[serde(default)]
+        team: String,
         folder: String,
+    },
+    TeamGroup {
+        name: String,
+        team: String,
     },
     TeamRole {
         name: String,
@@ -687,9 +693,9 @@ fn execute(request: Request) -> Result<Value> {
             team::turn_off(&engine)?;
             json!({"message": "Entrada desligada. As pessoas continuam guardadas"})
         }
-        Request::TeamAdd { name, role, folder } => {
+        Request::TeamAdd { name, role, team, folder } => {
             required(&folder, "pasta")?;
-            let made = Team::of(&engine).add(name.trim(), role, team::DAYS, folder.as_ref())?;
+            let made = Team::of(&engine).add(name.trim(), role, team.trim(), team::DAYS, folder.as_ref())?;
             json!({"message": key_ready(&made)})
         }
         Request::TeamRenew { name, folder } => {
@@ -699,6 +705,10 @@ fn execute(request: Request) -> Result<Value> {
         Request::TeamRole { name, role } => {
             Team::of(&engine).edit(&name, |u| u.role = role)?;
             json!({"message": format!("{name} agora é {}", role.name())})
+        }
+        Request::TeamGroup { name, team } => {
+            Team::of(&engine).group(&name, team.trim())?;
+            json!({"message": if team.trim().is_empty() { format!("{name} não é mais de nenhuma equipe") } else { format!("{name} agora é da equipe {}", team.trim()) }})
         }
         Request::TeamBlock { name, blocked } => {
             Team::of(&engine).edit(&name, |u| u.blocked = blocked)?;

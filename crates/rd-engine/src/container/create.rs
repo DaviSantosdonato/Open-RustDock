@@ -135,9 +135,16 @@ impl Engine {
             fill_volume(&image, &m.target, &self.volume_data_dir(&m.source))?;
         }
 
+        if self.store.reach().is_some() {
+            mounts.iter().filter(|m| m.kind == "volume").try_for_each(|m| self.get_volume(&m.source).map(drop))?;
+        }
+
         let id = random_id();
         let mut labels = img.config.labels.clone().unwrap_or_default();
+        // Uma imagem não escolhe de quem é o contêiner.
+        labels.remove(crate::TEAM);
         labels.extend(opts.labels.clone());
+        self.sign(&mut labels);
         let config = ContainerConfig {
             name: String::new(),
             image_ref: opts.image_ref_display,
@@ -154,7 +161,7 @@ impl Engine {
             mounts,
             ports: opts.ports,
             network: network.name,
-            extra_networks: opts.extra_networks,
+            extra_networks: joined.into_iter().skip(1).map(|n| n.name).collect(),
             aliases: opts.aliases,
             fixed: opts.fixed.into_iter().filter(|(_, f)| !f.is_empty()).collect(),
             extra_hosts: opts.extra_hosts,
@@ -208,12 +215,19 @@ impl Engine {
         fs::set_permissions(&upper, like).map_err(|e| Error::io(&upper, e))
     }
 
+    /// O nome é um só no computador inteiro, mesmo entre equipes.
+    pub(super) fn free_name(&self, name: &str) -> Result<()> {
+        match self.every_container(true)?.iter().find(|c| c.config.name == name) {
+            Some(c) if self.sees(&c.config.labels) => Err(Error::other(format!("já existe um contêiner chamado {name}"))),
+            Some(_) => Err(Error::other(format!("o nome {name} já existe fora da sua equipe; escolha outro"))),
+            None => Ok(()),
+        }
+    }
+
     fn pick_name(&self, wanted: Option<&str>) -> Result<String> {
-        let used: Vec<String> = self.list_containers(true)?.into_iter().map(|c| c.config.name).collect();
+        let used: Vec<String> = self.every_container(true)?.into_iter().map(|c| c.config.name).collect();
         if let Some(name) = wanted {
-            if used.iter().any(|u| u == name) {
-                return Err(Error::other(format!("já existe um contêiner chamado {name}")));
-            }
+            self.free_name(name)?;
             return Ok(name.to_string());
         }
         let any = |list: &[&'static str]| list[rand::random::<usize>() % list.len()];

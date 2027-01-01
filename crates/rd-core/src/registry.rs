@@ -3,6 +3,7 @@
 
 mod auth;
 pub mod hub;
+mod outside;
 mod transfer;
 
 use std::collections::HashMap;
@@ -53,6 +54,8 @@ pub struct PulledImage {
 pub struct RegistryClient {
     store: Store,
     http: Client,
+    /// A serviço de alguém de fora; ver `outside`.
+    careful: bool,
     creds: AuthConfig,
     /// Autorizações já dadas, por registro e permissão.
     grants: Mutex<HashMap<(String, String), auth::Grant>>,
@@ -70,24 +73,36 @@ impl RegistryClient {
 
     /// Com estes logins no lugar dos guardados.
     pub fn with_logins(store: Store, creds: AuthConfig) -> Result<Self> {
-        let http = Client::builder()
-            .user_agent(concat!("rustdock/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(Duration::from_secs(20))
-            .build()
-            .map_err(|e| Error::other(format!("não deu para preparar a conexão: {e}")))?;
+        let http = client(false)?;
         let plain = std::env::var("RUSTDOCK_INSECURE_REGISTRIES").unwrap_or_default();
         let plain = plain.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-        Ok(RegistryClient { store, http, creds, grants: Mutex::default(), plain, site: hub::SITE.into() })
+        Ok(RegistryClient { store, http, careful: false, creds, grants: Mutex::default(), plain, site: hub::SITE.into() })
+    }
+
+    /// Não alcança os programas deste computador.
+    pub fn careful(self) -> Result<Self> {
+        Ok(RegistryClient { http: client(true)?, careful: true, ..self })
+    }
+
+    fn check(&self, url: &str) -> Result<()> {
+        if self.careful { outside::check(url) } else { Ok(()) }
     }
 
     /// Traz um repositório git para `to`, que não existe. Devolve o commit.
     pub fn clone_repo(&self, repo: &crate::git::Repo, token: Option<&str>, to: &std::path::Path) -> Result<String> {
-        repo.download(&self.http, token, to)
+        repo.download(&self.http, &|url| self.check(url), token, to)
     }
 
     /// Baixa um endereço qualquer da internet (o `ADD` de um link).
     pub fn fetch(&self, url: &str, to: &std::path::Path) -> Result<Digest> {
-        let failed = |e: reqwest::Error| Error::other(format!("não deu para baixar {url}: {e}"));
+        self.check(url)?;
+        let failed = |e: reqwest::Error| {
+            let mut cause: &dyn std::error::Error = &e;
+            while let Some(inner) = cause.source() {
+                cause = inner;
+            }
+            Error::other(format!("não deu para baixar {url}: {cause}"))
+        };
         let response = self.http.get(url).timeout(Duration::from_secs(3600)).send().and_then(Response::error_for_status).map_err(failed)?;
         let mut body = Hashing::new(response);
         let mut file = File::create(to).map_err(|e| Error::io(to, e))?;
@@ -111,6 +126,7 @@ impl RegistryClient {
     /// Faz o pedido e, se o registro pedir autorização, consegue e repete.
     /// `build` é chamado a cada tentativa, porque o corpo só serve uma vez.
     fn send(&self, r: &Reference, access: &str, build: impl Fn(&Client) -> Result<RequestBuilder>) -> Result<Response> {
+        self.check(&self.url(r, ""))?;
         let scope = format!("repository:{}:{access}", r.repository);
         let key = (r.registry.clone(), scope);
         let go = |grant: Option<&str>| {
@@ -367,6 +383,7 @@ impl RegistryClient {
         let place = response.headers().get(LOCATION).and_then(|v| v.to_str().ok()).and_then(|l| response.url().join(l).ok());
         let mut place = place.ok_or_else(|| Error::Registry("o registro não disse para onde enviar".into()))?;
         place.query_pairs_mut().append_pair("digest", &part.digest.encoded());
+        self.check(place.as_str())?;
         let same_host = place.host_str() == response.url().host_str() && place.scheme() == response.url().scheme();
 
         let path = self.store.blob_path(&part.digest);
@@ -383,6 +400,12 @@ impl RegistryClient {
         let response = if same_host { self.send(r, "pull,push", request)? } else { request(&self.http)?.send().map_err(|e| network(r, e))? };
         self.expect_ok(r, response, "envio da camada").map(drop)
     }
+}
+
+fn client(careful: bool) -> Result<Client> {
+    let client = Client::builder().user_agent(concat!("rustdock/", env!("CARGO_PKG_VERSION"))).connect_timeout(Duration::from_secs(20));
+    let client = if careful { outside::only(client) } else { client };
+    client.build().map_err(|e| Error::other(format!("não deu para preparar a conexão: {e}")))
 }
 
 /// Passa a resposta para o arquivo. Devolve o motivo se ela parou antes do fim.

@@ -210,7 +210,8 @@ pub fn options(engine: &Engine, free: bool, name: Option<String>, platform: Opti
         name: name.map(|n| n.trim_start_matches('/').to_string()),
         command: texts(body, "Cmd"),
         entrypoint,
-        env: texts(body, "Env"),
+        // Sem o `=`, viria o valor que a variável tem neste computador.
+        env: texts(body, "Env").into_iter().filter(|e| e.contains('=')).collect(),
         workdir: text(body, "WorkingDir"),
         user: text(body, "User"),
         hostname: text(body, "Hostname"),
@@ -243,9 +244,10 @@ pub fn create(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
     let mut warnings = Vec::new();
     let image = text(&body, "Image").unwrap_or_default();
     c.note = r.some("name").map_or(image.clone(), |n| format!("{n} ({image})"));
-    let wanted = options(&api.engine, super::permit::is_free(&c.who), r.some("name"), r.some("platform"), &body, &mut warnings)?;
-    super::permit::creation(&api.engine, &c.who, &wanted)?;
-    let made = api.engine.create_container(wanted)?;
+    let engine = api.engine_for(&c.who)?;
+    let wanted = options(&engine, super::permit::is_free(&c.who), r.some("name"), r.some("platform"), &body, &mut warnings)?;
+    super::permit::creation(&engine, &c.who, &wanted)?;
+    let made = engine.create_container(wanted)?;
     c.note = format!("{} ({})", made.config.name, made.config.image_ref);
     warnings.extend(made.state.warnings);
     Ok(c.json(201, &json!({"Id": made.config.id, "Warnings": warnings}))?)

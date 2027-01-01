@@ -44,7 +44,7 @@ pub fn version(c: &mut Conn) -> Result<()> {
 }
 
 pub fn info(api: &Api, c: &mut Conn) -> Result<()> {
-    let e = &api.engine;
+    let e = &api.engine_for(&c.who)?;
     let (i, all) = (e.info()?, e.list_containers(true)?);
     let count = |s: Status| all.iter().filter(|c| c.state.status == s).count();
     let system = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
@@ -77,7 +77,7 @@ pub fn events(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
     let when = |name: &str| r.some(name).and_then(|t| parse_when(&t));
     let (since, until) = (when("since"), when("until"));
     let mut out = c.stream(&[("Content-Type", "application/json")])?;
-    api.engine.events(since, until, &mut |event| match event {
+    api.engine_for(&c.who)?.events(since, until, &mut |event| match event {
         Some(e) if e.fits(&f) => out.json(&e.view()).is_ok(),
         Some(_) => true,
         None => !gone(out.peer()),
@@ -86,7 +86,7 @@ pub fn events(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
 }
 
 pub fn df(api: &Api, c: &mut Conn) -> Result<()> {
-    let e = &api.engine;
+    let e = &api.engine_for(&c.who)?;
     let df = e.df()?;
     let containers: Vec<Value> = e.list_containers(true)?.iter().map(|x| {
         let mut row = e.container_row(x);
@@ -111,15 +111,15 @@ pub fn login(api: &Api, c: &mut Conn) -> Result<()> {
     let body = c.body()?;
     let server = text(&body, "serveraddress").unwrap_or_else(|| "docker.io".into());
     let field = |name: &str| text(&body, name).unwrap_or_default();
-    match api.engine_for(&c.who).check_login(&server, &field("username"), &field("password")) {
+    match api.engine_for(&c.who)?.check_login(&server, &field("username"), &field("password")) {
         Ok(()) => Ok(c.json(200, &json!({"Status": "Login Succeeded", "IdentityToken": ""}))?),
         Err(e) => Err(wrong(401, e.to_string())),
     }
 }
 
 pub fn networks(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
-    let rows = api.engine.filter_networks(&filters(r)?)?;
-    let rows = rows.iter().map(|n| Ok(api.engine.network_view(n)?)).collect::<Result<Vec<_>>>()?;
+    let rows = api.engine_for(&c.who)?.filter_networks(&filters(r)?)?;
+    let rows = rows.iter().map(|n| Ok(api.engine_for(&c.who)?.network_view(n)?)).collect::<Result<Vec<_>>>()?;
     Ok(c.json(200, &json!(rows))?)
 }
 
@@ -140,7 +140,7 @@ pub fn create_network(api: &Api, c: &mut Conn) -> Result<()> {
     let options = serde_json::from_value(body["Options"].clone()).unwrap_or_default();
     let ignored = sort_options(BTreeMap::clone(&options)).1;
     let wanted = NewNetwork { options, pools: pools.into_iter().filter(|p| *p != Pool::default()).collect(), ipv6: yes("EnableIPv6"), internal: yes("Internal"), labels };
-    let net = api.engine.create_network(&text(&body, "Name").unwrap_or_default(), wanted)?;
+    let net = api.engine_for(&c.who)?.create_network(&text(&body, "Name").unwrap_or_default(), wanted)?;
     let warning = if ignored.is_empty() { String::new() } else { format!("opções que ainda não funcionam: {}", ignored.join(", ")) };
     Ok(c.json(201, &json!({"Id": net.id(), "Warning": warning}))?)
 }
@@ -155,8 +155,8 @@ pub fn connect(api: &Api, network: &str, c: &mut Conn) -> Result<()> {
     let body = c.body()?;
     let container = text(&body, "Container").unwrap_or_default();
     c.note = format!("{container} em {network}");
-    let container = permit::touch(&api.engine, &c.who, &container)?;
-    api.engine.connect_network(network, &container, &texts(&body["EndpointConfig"], "Aliases"), &fixed(&body["EndpointConfig"])?)?;
+    let container = permit::touch(&*api.engine_for(&c.who)?, &c.who, &container)?;
+    api.engine_for(&c.who)?.connect_network(network, &container, &texts(&body["EndpointConfig"], "Aliases"), &fixed(&body["EndpointConfig"])?)?;
     Ok(c.empty(200)?)
 }
 
@@ -164,22 +164,23 @@ pub fn disconnect(api: &Api, network: &str, c: &mut Conn) -> Result<()> {
     let body = c.body()?;
     let container = text(&body, "Container").unwrap_or_default();
     c.note = format!("{container} de {network}");
-    let container = permit::touch(&api.engine, &c.who, &container)?;
-    api.engine.disconnect_network(network, &container)?;
+    let container = permit::touch(&*api.engine_for(&c.who)?, &c.who, &container)?;
+    api.engine_for(&c.who)?.disconnect_network(network, &container)?;
     Ok(c.empty(200)?)
 }
 
 pub fn prune_networks(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
-    let fits: Vec<String> = api.engine.filter_networks(&filters(r)?)?.into_iter().map(|n| n.name).collect();
-    let mut unused = api.engine.filter_networks(&Filters::from_words(&["dangling=true".into()])?)?;
+    let engine = api.engine_for(&c.who)?;
+    let fits: Vec<String> = engine.filter_networks(&filters(r)?)?.into_iter().map(|n| n.name).collect();
+    let mut unused = engine.filter_networks(&Filters::from_words(&["dangling=true".into()])?)?;
     unused.retain(|n| permit::is_free(&c.who) || permit::labels(&c.who, &json!(n.labels)).is_ok());
-    let removed: Vec<String> = unused.into_iter().map(|n| n.name).filter(|n| fits.contains(n) && api.engine.remove_network(n).is_ok()).collect();
+    let removed: Vec<String> = unused.into_iter().map(|n| n.name).filter(|n| fits.contains(n) && engine.remove_network(n).is_ok()).collect();
     Ok(c.json(200, &json!({"NetworksDeleted": removed}))?)
 }
 
 pub fn volumes(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
-    let rows = api.engine.filter_volumes(&filters(r)?)?;
-    let rows = rows.iter().map(|v| Ok(api.engine.volume_view(&api.engine.get_volume(&v.name)?))).collect::<Result<Vec<_>>>()?;
+    let rows = api.engine_for(&c.who)?.filter_volumes(&filters(r)?)?;
+    let rows = rows.iter().map(|v| Ok(api.engine_for(&c.who)?.volume_view(&api.engine_for(&c.who)?.get_volume(&v.name)?))).collect::<Result<Vec<_>>>()?;
     Ok(c.json(200, &json!({"Volumes": rows, "Warnings": null}))?)
 }
 
@@ -192,8 +193,8 @@ pub fn create_volume(api: &Api, c: &mut Conn) -> Result<()> {
     }
     let name = text(&body, "Name");
     let labels = serde_json::from_value(body["Labels"].clone()).unwrap_or_default();
-    let made = api.engine.ensure_labeled_volume(name.as_deref(), name.is_none(), labels)?;
-    Ok(c.json(201, &api.engine.volume_view(&made))?)
+    let made = api.engine_for(&c.who)?.ensure_labeled_volume(name.as_deref(), name.is_none(), labels)?;
+    Ok(c.json(201, &api.engine_for(&c.who)?.volume_view(&made))?)
 }
 
 pub fn prune_volumes(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
@@ -201,8 +202,8 @@ pub fn prune_volumes(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
     let mut wanted: Value = serde_json::from_str(r.some("filters").as_deref().unwrap_or("{}"))?;
     let all = wanted.as_object_mut().and_then(|w| w.remove("all")).is_some_and(|v| v.to_string().contains("true") || v.to_string().contains("\"1\""));
     let (mut removed, mut freed) = (Vec::new(), 0);
-    for v in api.engine.filter_volumes(&Filters::from_json(&wanted.to_string())?)? {
-        if v.in_use == 0 && (all || api.engine.get_volume(&v.name)?.anonymous) && api.engine.remove_volume(&v.name, false).is_ok() {
+    for v in api.engine_for(&c.who)?.filter_volumes(&Filters::from_json(&wanted.to_string())?)? {
+        if v.in_use == 0 && (all || api.engine_for(&c.who)?.get_volume(&v.name)?.anonymous) && api.engine_for(&c.who)?.remove_volume(&v.name, false).is_ok() {
             freed += v.size;
             removed.push(v.name);
         }

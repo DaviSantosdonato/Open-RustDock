@@ -25,7 +25,7 @@ pub struct Cached {
 
 impl Engine {
     fn build_folder(&self, name: &str) -> Vec<(String, PathBuf, SystemTime)> {
-        let all = fs::read_dir(self.store.root().join("buildcache").join(name)).into_iter().flatten().flatten();
+        let all = self.store.build_cache_dirs().into_iter().filter_map(|dir| fs::read_dir(dir.join(name)).ok()).flatten().flatten();
         let one = |e: fs::DirEntry| Some((e.file_name().to_string_lossy().trim_end_matches(".json").to_string(), e.path(), e.metadata().ok()?.modified().ok()?));
         all.filter_map(one).collect()
     }

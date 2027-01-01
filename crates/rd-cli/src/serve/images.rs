@@ -31,7 +31,7 @@ fn engine_for(engine: &Engine, r: &Request, image: &str) -> Result<Option<Engine
 }
 
 pub fn route(api: &Api, r: &Request, c: &mut Conn, method: &str, parts: &[&str]) -> Result<()> {
-    let e = &api.engine;
+    let e = &api.engine_for(&c.who)?;
     match (method, parts) {
         ("GET", ["json"]) => list(api, r, c),
         ("POST", ["create"]) if !r.q("fromSrc").is_empty() => import(api, r, c),
@@ -46,7 +46,7 @@ pub fn route(api: &Api, r: &Request, c: &mut Conn, method: &str, parts: &[&str])
         }
         ("GET", ["search"]) => {
             let limit = r.q("limit").parse().unwrap_or(25);
-            let rows = api.engine_for(&c.who).registry.search(r.q("term"), limit, 1)?.list.into_iter().map(|s| json!({"name": s.name, "description": s.description, "star_count": s.stars, "is_official": s.official, "is_automated": false}));
+            let rows = api.engine_for(&c.who)?.registry.search(r.q("term"), limit, 1)?.list.into_iter().map(|s| json!({"name": s.name, "description": s.description, "star_count": s.stars, "is_official": s.official, "is_automated": false}));
             Ok(c.json(200, &rows.collect())?)
         }
         ("GET", ["get"]) => save(api, &r.all("names").iter().flat_map(|n| n.split(',')).map(String::from).collect::<Vec<_>>(), c),
@@ -85,8 +85,8 @@ pub fn route(api: &Api, r: &Request, c: &mut Conn, method: &str, parts: &[&str])
 
 fn list(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
     let f: Filters = filters(r)?;
-    let fits: std::collections::BTreeSet<String> = api.engine.filter_images(&f, None)?.into_iter().map(|i| format!("sha256:{}", i.id)).collect();
-    let rows = api.engine.image_rows()?.into_iter().filter(|row| row["Id"].as_str().is_some_and(|id| fits.contains(id)));
+    let fits: std::collections::BTreeSet<String> = api.engine_for(&c.who)?.filter_images(&f, None)?.into_iter().map(|i| format!("sha256:{}", i.id)).collect();
+    let rows = api.engine_for(&c.who)?.image_rows()?.into_iter().filter(|row| row["Id"].as_str().is_some_and(|id| fits.contains(id)));
     Ok(c.json(200, &rows.collect())?)
 }
 
@@ -137,7 +137,7 @@ impl Later<'_> {
 fn pull(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
     let image = full_name(r.q("fromImage"), r.q("tag"));
     c.note = image.clone();
-    let engine = api.engine_for(&c.who);
+    let engine = &api.engine_for(&c.who)?;
     let other = engine_for(engine, r, &image)?;
     let tag = Reference::parse(&image)?.reference_or_tag();
     let mut out = Later { conn: c, out: None };
@@ -153,9 +153,9 @@ fn pull(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
 
 fn push(api: &Api, image: &str, r: &Request, c: &mut Conn) -> Result<()> {
     c.note = image.into();
-    let engine = api.engine_for(&c.who);
+    let engine = &api.engine_for(&c.who)?;
     let other = engine_for(engine, r, image)?;
-    api.engine.inspect_image(image)?;
+    api.engine_for(&c.who)?.inspect_image(image)?;
     let tag = Reference::parse(image)?.reference_or_tag();
     let mut out = Later { conn: c, out: None };
     out.say(&json!({"status": format!("The push refers to repository [{}]", Reference::parse(image)?.name())}));
@@ -172,14 +172,14 @@ fn import(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
     if r.q("fromSrc") != "-" {
         return Err(wrong(400, "mande o arquivo no pedido, com fromSrc=-"));
     }
-    let id = api.engine.import_image(&mut *c, name.as_deref(), r.some("message"), &r.all("changes"))?;
+    let id = api.engine_for(&c.who)?.import_image(&mut *c, name.as_deref(), r.some("message"), &r.all("changes"))?;
     let mut out = c.stream(&JSON)?;
     out.json(&json!({"status": format!("sha256:{id}")}))?;
     Ok(out.finish()?)
 }
 
 fn load(api: &Api, _: &Request, c: &mut Conn) -> Result<()> {
-    let names = api.engine.load_images(&mut *c)?;
+    let names = api.engine_for(&c.who)?.load_images(&mut *c)?;
     let mut out = c.stream(&JSON)?;
     for name in names {
         let what = if name.starts_with("sha256:") { "Loaded image ID" } else { "Loaded image" };
@@ -189,9 +189,10 @@ fn load(api: &Api, _: &Request, c: &mut Conn) -> Result<()> {
 }
 
 fn save(api: &Api, names: &[String], c: &mut Conn) -> Result<()> {
-    names.iter().try_for_each(|n| api.engine.inspect_image(n).map(drop))?;
+    let engine = api.engine_for(&c.who)?;
+    names.iter().try_for_each(|n| engine.inspect_image(n).map(drop))?;
     let mut out = c.stream(&[("Content-Type", "application/x-tar")])?;
-    api.engine.save_images(names, &mut out)?;
+    api.engine_for(&c.who)?.save_images(names, &mut out)?;
     Ok(out.finish()?)
 }
 
@@ -210,7 +211,7 @@ pub fn prune_build(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
     let filters = filters(r)?;
     filters.only(&["until"])?;
     let unused_for = filters.times("until")?.into_iter().min().map(|t| std::time::SystemTime::now().duration_since(t.into()).unwrap_or_default());
-    let gone = api.engine.clear_build_cache(unused_for)?;
+    let gone = api.engine_for(&c.who)?.clear_build_cache(unused_for)?;
     let ids: Vec<&str> = gone.iter().map(|g| g.id.as_str()).collect();
     Ok(c.json(200, &json!({"CachesDeleted": ids, "SpaceReclaimed": gone.iter().map(|g| g.size).sum::<u64>()}))?)
 }
@@ -238,7 +239,7 @@ pub fn build(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
     // O Dockerfile pode ser um link, ou ter `..`: nunca sai da pasta do build.
     let inside = |name: &str| rd_core::layer::resolve_in_root(&files, std::path::Path::new(name), true);
     cmd.arg("--file").arg(if address.is_some() { dockerfile.into() } else { inside(dockerfile)? });
-    cmd.env(crate::team::record::TOLD, "1").env(crate::team::GUEST, if permit::is_free(&c.who) { "" } else { "1" });
+    cmd.env(crate::team::record::TOLD, "1").env(crate::team::GUEST, if permit::is_free(&c.who) { String::new() } else { crate::team::as_guest(&c.who.team) });
     let tags: Vec<String> = r.all("t").into_iter().filter(|t| !t.is_empty()).collect();
     c.note = tags.join(", ");
     for tag in &tags {

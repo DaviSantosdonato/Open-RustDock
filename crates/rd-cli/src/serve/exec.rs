@@ -52,7 +52,7 @@ pub fn create(api: &Api, container: &str, c: &mut Conn) -> Result<()> {
     if config["Privileged"].as_bool() == Some(true) && !super::permit::is_free(&c.who) {
         return Err(wrong(403, "só um administrador pode usar --privileged"));
     }
-    let rec = api.engine.get_container(container)?;
+    let rec = api.engine_for(&c.who)?.get_container(container)?;
     if rec.state.status != Status::Running {
         let why = if rec.state.status == Status::Paused { "está pausado" } else { "não está em execução" };
         return Err(wrong(409, format!("o contêiner {} {why}", rec.config.name)));
@@ -229,6 +229,7 @@ pub fn resize(api: &Api, id: &str, r: &Request, c: &mut Conn) -> Result<()> {
 
 pub fn inspect(api: &Api, id: &str, c: &mut Conn) -> Result<()> {
     let exec = find(api, id)?;
+    api.engine_for(&c.who)?.get_container(&exec.container)?;
     let now = exec.now.lock().map_err(|_| anyhow!("a execução se perdeu"))?;
     let argv = texts(&exec.config, "Cmd");
     let view = json!({

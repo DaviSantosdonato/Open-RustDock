@@ -16,7 +16,7 @@ use rd_core::error::{Error, Result};
 use super::launch::{launch, Channel, Failure, Launched};
 use super::sys::{self, check, cstring, Doing};
 use super::{host_net, identity, rootfs};
-use crate::runtime::{InitSpec, Listen, Program, Rootfs, StepSpec};
+use crate::runtime::{InitSpec, Listen, Program, Rootfs, StepNetwork, StepSpec};
 
 const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
@@ -150,13 +150,13 @@ fn find_program(argv: &[String], path: &str) -> std::result::Result<PathBuf, Fai
     path.split(':').map(|dir| Path::new(if dir.is_empty() { "." } else { dir }).join(name)).find(runs).ok_or_else(missing)
 }
 
-/// Roda um `RUN` do Dockerfile, com a rede do computador e a saída na tela.
+/// Roda um `RUN` do Dockerfile, com a saída na tela.
 pub fn run_step(step: &StepSpec, listen: Option<Listen>) -> Result<i32> {
     let (from, to) = match &listen {
         Some(_) => io::pipe().map(|(from, to)| (Some(from), Some(to))).map_err(|e| Error::other(e.to_string()))?,
         None => (None, None),
     };
-    let network = if step.no_network { libc::CLONE_NEWNET } else { 0 };
+    let network = if matches!(step.network, StepNetwork::Host) { 0 } else { libc::CLONE_NEWNET };
     let user = if sys::is_root() { 0 } else { libc::CLONE_NEWUSER };
     let mut run = launch("__init", ISOLATED | user | network, |cmd| {
         cmd.stdin(Stdio::null());
@@ -165,11 +165,16 @@ pub fn run_step(step: &StepSpec, listen: Option<Listen>) -> Result<i32> {
         }
     })
     .map_err(|e| Error::other(format!("preparar o passo: {e}")))?;
+    let failed = |e: io::Error| Error::other(format!("dar rede ao passo: {e}"));
+    let (_cable, bridges) = match &step.network {
+        StepNetwork::Own(net, ends) => (Some(host_net::Cable::plug(net, 0, "passo", run.pid(), &mut Vec::new()).map_err(failed)?), vec![ends.clone()]),
+        _ => (None, Vec::new()),
+    };
     let spec = InitSpec {
         rootfs: Rootfs::Folder(step.rootfs.clone()),
         hostname: "rustdock-build".into(),
         mounts: step.mounts.clone(),
-        bridges: Vec::new(),
+        bridges,
         program: step.program.clone(),
         extra: Default::default(),
         share_pid: None,

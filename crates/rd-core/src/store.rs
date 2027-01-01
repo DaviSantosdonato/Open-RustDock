@@ -3,6 +3,7 @@
 //! ```text
 //! config.json                 entradas nos registros
 //! repositories.json           nome -> etiqueta -> manifesto
+//! equipes/<equipe>/           os nomes e o cache de build só de uma equipe
 //! blobs/sha256/<hex>          manifestos, configurações e camadas compactadas
 //! rootfs/<id>/                a imagem aberta, base dos contêineres
 //! containers/<id>/            cada contêiner
@@ -44,11 +45,22 @@ pub fn random_id() -> String {
 #[derive(Clone, Debug)]
 pub struct Store {
     root: PathBuf,
+    reach: Option<String>,
+}
+
+/// Um nome de imagem. Sem equipe, é de todos.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Name {
+    pub team: String,
+    pub reference: Reference,
+    pub digest: Digest,
 }
 
 /// Uma linha de `rustdock images`.
 #[derive(Clone, Debug, Serialize)]
 pub struct ImageSummary {
+    /// De que equipe é o nome; vazio é de todos.
+    pub team: String,
     /// `docker.io/library/alpine`
     pub repository: String,
     /// `alpine`
@@ -81,12 +93,53 @@ impl Store {
     }
 
     pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
-        let store = Store { root: root.into() };
+        let store = Store { root: root.into(), reach: None };
         for dir in [store.blobs_dir(), store.rootfs_dir(), store.containers_dir(), store.volumes_dir(), store.tmp_dir()] {
             fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
         }
         store.keep_reserve();
         Ok(store)
+    }
+
+    /// O mesmo lugar, visto só por uma equipe. Vazio é quem não tem nenhuma.
+    pub fn only(&self, team: &str) -> Store {
+        Store { root: self.root.clone(), reach: Some(team.into()) }
+    }
+
+    /// Até onde este enxerga: nada é tudo, e vazio é o que não é de ninguém.
+    pub fn reach(&self) -> Option<&str> {
+        self.reach.as_deref()
+    }
+
+    /// Enxerga o que é desta equipe?
+    pub fn sees(&self, team: &str) -> bool {
+        self.reach().is_none_or(|r| r == team)
+    }
+
+    /// A equipe deste, ou vazio.
+    pub fn team(&self) -> &str {
+        self.reach().unwrap_or_default()
+    }
+
+    /// Onde ficam as coisas de uma equipe.
+    fn home(&self, team: &str) -> PathBuf {
+        if team.is_empty() { self.root.clone() } else { self.root.join("equipes").join(team) }
+    }
+
+    /// Os passos prontos de outra equipe contariam o que ela constrói, e quem é
+    /// do time poderia deixar algo no cache que o dono do computador usa.
+    pub fn build_cache_dir(&self) -> PathBuf {
+        let home = if self.reach() == Some("") { self.root.join("equipes/-") } else { self.home(self.team()) };
+        home.join("buildcache")
+    }
+
+    /// Os que este pode limpar.
+    pub fn build_cache_dirs(&self) -> Vec<PathBuf> {
+        let mut all = vec![self.build_cache_dir()];
+        if self.reach.is_none() {
+            all.extend(fs::read_dir(self.root.join("equipes")).into_iter().flatten().flatten().map(|e| e.path().join("buildcache")));
+        }
+        all
     }
 
     fn reserve(&self) -> PathBuf {
@@ -219,8 +272,8 @@ impl Store {
 
     // ---------- nomes ----------
 
-    fn load_repositories(&self) -> Result<Repositories> {
-        let path = self.root.join("repositories.json");
+    fn load_repositories(&self, team: &str) -> Result<Repositories> {
+        let path = self.home(team).join("repositories.json");
         match fs::read(&path) {
             Ok(bytes) if !bytes.is_empty() => serde_json::from_slice(&bytes).map_err(|e| Error::Corrupt(format!("repositories.json: {e}"))),
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::io(&path, e)),
@@ -228,48 +281,87 @@ impl Store {
         }
     }
 
-    fn change_repositories<T>(&self, change: impl FnOnce(&mut Repositories) -> T) -> Result<T> {
+    fn change_repositories<T>(&self, team: &str, change: impl FnOnce(&mut Repositories) -> T) -> Result<T> {
         locked(&self.root.join("repositories.lock"), || {
-            let mut map = self.load_repositories()?;
+            let mut map = self.load_repositories(team)?;
             let done = change(&mut map);
             map.retain(|_, tags| !tags.is_empty());
-            write_atomic(&self.root.join("repositories.json"), &serde_json::to_vec_pretty(&map)?)?;
+            write_atomic(&self.home(team).join("repositories.json"), &serde_json::to_vec_pretty(&map)?)?;
             Ok(done)
         })
     }
 
     /// Dá o nome `reference` ao manifesto. Quem vem pelo digest fica guardado
-    /// com ele no lugar da etiqueta.
+    /// com ele no lugar da etiqueta. O de uma equipe não mexe no de mais ninguém.
     pub fn set_name(&self, reference: &Reference, manifest: &Digest) -> Result<()> {
-        self.change_repositories(|map| {
+        self.change_repositories(self.team(), |map| {
             map.entry(reference.name()).or_default().insert(reference.reference_or_tag(), manifest.clone());
         })
     }
 
     /// Diz se o nome existia.
-    pub fn remove_name(&self, reference: &Reference) -> Result<bool> {
-        self.change_repositories(|map| map.get_mut(&reference.name()).and_then(|tags| tags.remove(&reference.reference_or_tag())).is_some())
+    pub fn remove_name(&self, team: &str, reference: &Reference) -> Result<bool> {
+        if !self.sees(team) {
+            return Ok(false);
+        }
+        self.change_repositories(team, |map| map.get_mut(&reference.name()).and_then(|tags| tags.remove(&reference.reference_or_tag())).is_some())
     }
 
     /// O manifesto que tem esse nome.
     pub fn resolve(&self, reference: &Reference) -> Result<Digest> {
-        let missing = || Error::ImageNotFound(reference.display());
-        let repositories = self.load_repositories()?;
-        let tags = repositories.get(&reference.name()).ok_or_else(missing)?;
-        let same = |d: &Digest| tags.values().find(|v| *v == d);
-        let found = tags.get(&reference.reference_or_tag()).or_else(|| reference.digest.as_ref().and_then(same));
-        found.cloned().ok_or_else(missing)
+        Ok(self.resolve_name(reference)?.digest)
     }
 
-    /// Todos os nomes, com o manifesto de cada um.
-    pub fn names(&self) -> Result<Vec<(Reference, Digest)>> {
+    /// Uma equipe acha primeiro o dela. Quem vê tudo só acha pelo nome o que é
+    /// de todos: uma equipe poderia dar à imagem dela o nome de outra.
+    pub fn resolve_name(&self, reference: &Reference) -> Result<Name> {
+        let mut teams = vec![self.team()];
+        if !self.team().is_empty() {
+            teams.push("");
+        }
+        for team in teams {
+            let repositories = self.load_repositories(team)?;
+            let Some(tags) = repositories.get(&reference.name()) else { continue };
+            let same = |d: &Digest| tags.values().find(|v| *v == d);
+            if let Some(digest) = tags.get(&reference.reference_or_tag()).or_else(|| reference.digest.as_ref().and_then(same)) {
+                return Ok(Name { team: team.into(), reference: reference.clone(), digest: digest.clone() });
+            }
+        }
+        Err(Error::ImageNotFound(reference.display()))
+    }
+
+    /// Os nomes que este enxerga.
+    pub fn names(&self) -> Result<Vec<Name>> {
+        match self.reach() {
+            None => self.every_name(),
+            Some("") => self.names_of(""),
+            Some(team) => {
+                let mut own = self.names_of(team)?;
+                let shared = self.names_of("")?;
+                own.extend(shared.into_iter().filter(|n| !own.iter().any(|o| o.reference == n.reference)).collect::<Vec<_>>());
+                Ok(own)
+            }
+        }
+    }
+
+    /// Os de todo mundo.
+    fn every_name(&self) -> Result<Vec<Name>> {
+        let mut all = self.names_of("")?;
+        for entry in fs::read_dir(self.root.join("equipes")).into_iter().flatten().flatten() {
+            all.extend(self.names_of(&entry.file_name().to_string_lossy())?);
+        }
+        Ok(all)
+    }
+
+    fn names_of(&self, team: &str) -> Result<Vec<Name>> {
         let mut out = Vec::new();
-        for (repo, tags) in self.load_repositories()? {
+        for (repo, tags) in self.load_repositories(team)? {
             let (registry, repository) = repo.split_once('/').unwrap_or(("docker.io", &repo));
             for (tag, manifest) in tags {
                 let digest: Option<Digest> = tag.parse().ok();
                 let tag = digest.is_none().then_some(tag);
-                out.push((Reference { registry: registry.into(), repository: repository.into(), tag, digest }, manifest));
+                let reference = Reference { registry: registry.into(), repository: repository.into(), tag, digest };
+                out.push(Name { team: team.into(), reference, digest: manifest });
             }
         }
         Ok(out)
@@ -344,7 +436,7 @@ impl Store {
 
     pub fn list_images(&self) -> Result<Vec<ImageSummary>> {
         let names = self.names()?;
-        let mut out: Vec<_> = names.iter().filter_map(|(r, d)| self.summarize(r, d).ok()).collect();
+        let mut out: Vec<_> = names.iter().filter_map(|n| Some(ImageSummary { team: n.team.clone(), ..self.summarize(&n.reference, &n.digest).ok()? })).collect();
         out.sort_by(|a, b| (&a.name, &a.tag).cmp(&(&b.name, &b.tag)));
         Ok(out)
     }
@@ -352,6 +444,7 @@ impl Store {
     pub fn summarize(&self, reference: &Reference, digest: &Digest) -> Result<ImageSummary> {
         let (manifest, cfg) = self.load_image(digest)?;
         Ok(ImageSummary {
+            team: String::new(),
             repository: reference.name(),
             name: reference.short_name(),
             tag: reference.tag.clone().unwrap_or_else(|| "<none>".into()),
@@ -392,7 +485,7 @@ impl Store {
             return Ok(GcReport::default());
         }
         let (mut blobs, mut rootfs) = (BTreeSet::new(), in_use);
-        for (_, digest) in self.names()? {
+        for digest in self.every_name()?.into_iter().map(|n| n.digest) {
             blobs.insert(digest.hex().to_string());
             // Um manifesto que não abre não diz o que usa: melhor não apagar nada.
             let children = self.load_index(&digest)?.map(|i| i.manifests.into_iter().map(|d| d.digest).filter(|d| self.has_blob(d)).collect());
@@ -556,7 +649,7 @@ mod tests {
         drop(busy);
         assert_eq!(store.gc_unused(BTreeSet::from(["usada".into()])).unwrap().blobs_removed, 2);
         assert!(!store.has_blob(&loose) && store.rootfs_dir().join("usada").exists());
-        assert!(store.remove_name(&tagged).unwrap() && !store.remove_name(&tagged).unwrap());
+        assert!(store.remove_name("", &tagged).unwrap() && !store.remove_name("", &tagged).unwrap());
         assert!(store.resolve(&tagged).is_err());
         let _ = fs::remove_dir_all(store.root());
     }

@@ -402,6 +402,19 @@ fn random_v6(seed: &str) -> Range {
     Range { base: Ipv6Addr::from((0xfd << 120) | (start << 80)).into(), prefix: 64 }
 }
 
+/// A rede de um passo de build. Some com ele; a trava diz que está em uso.
+pub(crate) struct StepNet {
+    pub net: Network,
+    pub ends: BridgeNet,
+    _lock: std::fs::File,
+}
+
+impl Drop for StepNet {
+    fn drop(&mut self) {
+        crate::runtime::remove_bridge(&self.net.bridge_name());
+    }
+}
+
 /// Uma faixa particular que ninguém usa. Nunca uma da internet: os
 /// contêineres deixariam de alcançar os sites que moram nela.
 fn free_range(taken: &[Range]) -> Result<Range> {
@@ -417,6 +430,13 @@ fn free_range(taken: &[Range]) -> Result<Range> {
 
 impl Engine {
     pub fn list_networks(&self) -> Result<Vec<Network>> {
+        let mut list = self.every_network()?;
+        list.retain(|n| self.sees(&n.labels) || n.builtin && n.name != "bridge");
+        Ok(list)
+    }
+
+    /// As de todas as equipes, para quem cuida das faixas de endereços.
+    fn every_network(&self) -> Result<Vec<Network>> {
         let saved: Vec<Network> = match std::fs::read(self.store.networks_file()) {
             Ok(bytes) if !bytes.is_empty() => serde_json::from_slice(&bytes).map_err(|e| Error::Corrupt(format!("networks.json: {e}")))?,
             _ => Vec::new(),
@@ -434,15 +454,40 @@ impl Engine {
             let id = self.resolve_container(owner)?;
             return Ok(Network::blank(&format!("container:{id}"), "container", ""));
         }
+        if name == "bridge" && !self.store.team().is_empty() {
+            return self.team_network();
+        }
         let list = self.list_networks()?;
         let by_id = |n: &&Network| name.len() >= 12 && n.id().starts_with(name);
         let found = list.iter().find(|n| n.name == name).or_else(|| list.iter().find(by_id)).cloned();
         found.ok_or_else(|| Error::other(format!("a rede não existe: {name}")))
     }
 
+    /// Uma rede de que algum contêiner já faz parte, seja de quem for.
+    pub(crate) fn known_network(&self, name: &str) -> Result<Network> {
+        if let Some(owner) = name.strip_prefix("container:") {
+            return Ok(Network::blank(&format!("container:{owner}"), "container", ""));
+        }
+        self.every_network()?.into_iter().find(|n| n.name == name).ok_or_else(|| Error::other(format!("a rede não existe: {name}")))
+    }
+
+    /// A `bridge` de uma equipe, feita na primeira vez. Na de todos, uma
+    /// equipe alcançaria os contêineres da outra.
+    fn team_network(&self) -> Result<Network> {
+        let name = format!("equipe-{}", self.store.team());
+        let ours = || self.every_network().ok()?.into_iter().find(|n| n.name == name && self.sees(&n.labels));
+        ours().map_or_else(|| self.create_network(&name, NewNetwork::default()).or_else(|e| ours().ok_or(e)), Ok)
+    }
+
+    pub(crate) fn network_event(&self, action: &str, net: &Network, more: &[(&str, &str)]) {
+        let team = net.labels.get(crate::TEAM).map(|t| (crate::TEAM, t.as_str()));
+        let all = [("name", net.name.as_str())].into_iter().chain(team).chain(more.iter().copied());
+        self.event("network", action, &net.name, all.map(|(k, v)| (k.to_string(), v.to_string())).collect());
+    }
+
     fn change_networks<T>(&self, change: impl FnOnce(&mut Vec<Network>) -> Result<T>) -> Result<T> {
         locked(&self.store.root().join("networks.lock"), || {
-            let mut list = self.list_networks()?;
+            let mut list = self.every_network()?;
             let done = change(&mut list)?;
             write_atomic(&self.store.networks_file(), &serde_json::to_vec_pretty(&list)?)?;
             Ok(done)
@@ -462,9 +507,15 @@ impl Engine {
             return Err(Error::other("o gateway isolado só funciona em rede interna; use também --internal"));
         }
         self.change_networks(|list| {
-            if list.iter().any(|n| n.name == name) {
-                return Err(Error::other(format!("já existe uma rede chamada {name}")));
+            if let Some(same) = list.iter().find(|n| n.name == name) {
+                let text = if self.sees(&same.labels) { format!("já existe uma rede chamada {name}") } else { format!("o nome {name} já existe fora da sua equipe; escolha outro para a rede") };
+                return Err(Error::other(text));
             }
+            if self.store.reach().is_some_and(|t| name.starts_with("equipe-") && name != format!("equipe-{t}")) {
+                return Err(Error::other("redes que começam com equipe- são feitas pelo motor; escolha outro nome"));
+            }
+            let mut labels = wanted.labels;
+            self.sign(&mut labels);
             let created = now_rfc3339();
             let taken: Vec<Range> = list.iter().flat_map(Network::lanes).map(|l| l.range).collect();
             let v4 = v4.pop().unwrap_or_default().settle(|| {
@@ -480,7 +531,7 @@ impl Engine {
                 reserved: v4.reserved,
                 v6,
                 internal: wanted.internal,
-                labels: wanted.labels,
+                labels,
                 options,
                 ..Network::blank(name, "custom", &created)
             };
@@ -488,7 +539,7 @@ impl Engine {
                 return Err(Error::other(format!("a faixa {} já é usada por outra rede", lane.range)));
             }
             list.push(net.clone());
-            self.event("network", "create", &net.name, [("name".to_string(), net.name.clone())].into());
+            self.network_event("create", &net, &[]);
             Ok(net)
         })
     }
@@ -507,14 +558,42 @@ impl Engine {
             Ok(())
         })?;
         crate::runtime::remove_bridge(&net.bridge_name());
-        self.event("network", "destroy", name, [("name".to_string(), name.to_string())].into());
+        self.network_event("destroy", &net, &[]);
         Ok(())
+    }
+
+    /// Uma rede só para um passo, com saída para a internet. São sempre as
+    /// mesmas 256: a que sobrou de um build derrubado volta a ser usada.
+    pub(crate) fn step_net(&self) -> Result<StepNet> {
+        let dir = self.store.root().join("passos");
+        std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+        locked(&self.store.root().join("networks.lock"), || {
+            let (known, host) = (self.every_network()?, host_ranges());
+            for n in 0..=255u8 {
+                let range = Range::new(Ipv4Addr::new(10, 255, n, 0), 24);
+                let net = Network::isolated(&format!("passo:{}:{n}", self.store.root().display()), "custom", range, &now_rfc3339());
+                let ours = net.bridge_name();
+                if known.iter().flat_map(Network::lanes).any(|l| l.range.overlaps(range)) || host.iter().any(|(card, r)| *card != ours && r.overlaps(range)) {
+                    continue;
+                }
+                let path = dir.join(n.to_string());
+                let lock = std::fs::File::options().create(true).write(true).truncate(false).open(&path).map_err(|e| Error::io(&path, e))?;
+                if fs2::FileExt::try_lock_exclusive(&lock).is_err() {
+                    continue;
+                }
+                crate::runtime::raise_bridge(&net).map_err(|e| Error::other(format!("fazer a rede do build: {e}")))?;
+                let ip = Ipv4Addr::new(10, 255, n, 2);
+                let ends = BridgeNet { mac: mac_of(ip), ends: vec![End { ip: ip.into(), prefix: 24, gateway: Some(range.gateway()) }] };
+                return Ok(StepNet { net, ends, _lock: lock });
+            }
+            Err(Error::other("há builds demais ao mesmo tempo; tente de novo daqui a pouco"))
+        })
     }
 
     /// Quantos contêineres, ligados ou não, estão em cada rede.
     pub fn network_usage(&self) -> Result<BTreeMap<String, usize>> {
         let mut usage = BTreeMap::new();
-        for c in self.list_containers(true)? {
+        for c in self.every_container(true)? {
             for network in c.config.networks() {
                 *usage.entry(network.clone()).or_insert(0) += 1;
             }
@@ -526,11 +605,11 @@ impl Engine {
     /// um dia para o outro (o WSL sorteia o dele); se cair em cima da nossa
     /// rede padrão, é ela que muda.
     pub(crate) fn usable_network(&self, name: &str) -> Result<Network> {
-        let net = self.get_network(name)?;
+        let net = self.known_network(name)?;
         let Some(range) = net.range().filter(|_| net.builtin) else { return Ok(net) };
         let ours = net.bridge_name();
         let host: Vec<Range> = host_ranges().into_iter().filter(|(iface, _)| *iface != ours).map(|(_, r)| r).collect();
-        let busy = || self.list_containers(false).is_ok_and(|l| l.iter().any(|c| c.config.networks().any(|n| n == name)));
+        let busy = || self.every_container(false).is_ok_and(|l| l.iter().any(|c| c.config.networks().any(|n| n == name)));
         if !host.iter().any(|h| h.overlaps(range)) || busy() {
             return Ok(net);
         }
@@ -550,7 +629,7 @@ impl Engine {
     /// contêiner já tinha, se ainda servir, ou o primeiro livre. Os parados
     /// guardam o seu, mas quem pediu um fixo passa na frente.
     pub(crate) fn allocate(&self, net: &Network, id: &str, fixed: &Fixed) -> Result<(String, Option<String>)> {
-        let all = self.list_containers(true)?;
+        let all = self.every_container(true)?;
         let (mine, others): (Vec<_>, Vec<_>) = all.iter().filter(|c| c.config.id == id || c.config.networks().any(|n| *n == net.name)).partition(|c| c.config.id == id);
         let read = |c: &ContainerRecord, v6: bool| -> Option<IpAddr> { if v6 { c.address6(&net.name) } else { c.address(&net.name) }?.parse().ok() };
         let mut out = Vec::new();

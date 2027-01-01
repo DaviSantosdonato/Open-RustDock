@@ -208,8 +208,9 @@ pub fn typed(command: &Cmd) -> Option<(&'static str, String)> {
         Cmd::Team(c) => match c {
             TeamCmd::On { .. } => ("ligar o acesso do time", String::new()),
             TeamCmd::Off => ("desligar o acesso do time", String::new()),
-            TeamCmd::Add { name, papel, .. } => ("criar usuário", format!("{name} ({})", papel.name())),
+            TeamCmd::Add { name, papel, equipe, .. } => ("criar usuário", format!("{name} ({}{})", papel.name(), in_team(equipe))),
             TeamCmd::Role { name, papel } => ("mudar o papel do usuário", format!("{name} ({})", papel.name())),
+            TeamCmd::Group { name, equipe } => ("mudar a equipe do usuário", format!("{name}{}", in_team(equipe))),
             TeamCmd::Renew { name, .. } => ("trocar a chave do usuário", name.clone()),
             TeamCmd::Block { name } => ("bloquear usuário", name.clone()),
             TeamCmd::Unblock { name } => ("desbloquear usuário", name.clone()),
@@ -267,8 +268,9 @@ pub fn clicked(request: &serde_json::Value) -> Option<(&'static str, String)> {
         "kube_restart" => ("trocar os pods", both("kind", " ", "name")),
         "team_on" => ("ligar o acesso do time", String::new()),
         "team_off" => ("desligar o acesso do time", String::new()),
-        "team_add" => ("criar usuário", format!("{} ({})", get("name"), get("role"))),
+        "team_add" => ("criar usuário", format!("{} ({}{})", get("name"), get("role"), in_team(&get("team")))),
         "team_role" => ("mudar o papel do usuário", format!("{} ({})", get("name"), get("role"))),
+        "team_group" => ("mudar a equipe do usuário", format!("{}{}", get("name"), in_team(&get("team")))),
         "team_renew" => ("trocar a chave do usuário", get("name")),
         "team_block" if request["blocked"] == true => ("bloquear usuário", get("name")),
         "team_block" => ("desbloquear usuário", get("name")),
@@ -285,6 +287,10 @@ pub fn mark(store: &Path) -> u64 {
 /// Estes podem não voltar: o histórico anota no começo.
 pub fn is_long(command: &Cmd) -> bool {
     matches!(command, Cmd::Run(_) | Cmd::Exec(_) | Cmd::Attach(_) | Cmd::Start(_) | Cmd::Compose(_))
+}
+
+fn in_team(team: &str) -> String {
+    if team.is_empty() { String::new() } else { format!(", equipe {team}") }
 }
 
 /// Quem está neste terminal, com o endereço se veio por SSH.
@@ -319,7 +325,7 @@ mod tests {
     fn turns_the_page_and_keeps_the_order() {
         let root = std::env::temp_dir().join(format!("rd-hist-{}", rd_core::store::random_hex(6)));
         std::fs::create_dir(&root).unwrap();
-        let ana = Who { name: "ana".into(), role: crate::team::Role::Leitor, from: "10.0.0.2".into() };
+        let ana = Who { name: "ana".into(), role: crate::team::Role::Leitor, team: String::new(), from: "10.0.0.2".into() };
         write(&root, &ana, "um", "a\nb\u{1b}[31m", "ok", "");
         let first = file(&root.join("team"), 0);
         std::fs::OpenOptions::new().append(true).open(&first).unwrap().write_all(b"{cortado\n").unwrap();

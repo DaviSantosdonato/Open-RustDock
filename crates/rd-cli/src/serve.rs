@@ -40,9 +40,9 @@ pub const API: &str = "1.47";
 pub const API_MIN: &str = "1.24";
 
 pub struct Api {
-    pub engine: Engine,
-    /// Para quem não é administrador.
-    guest: Engine,
+    pub engine: Arc<Engine>,
+    /// Para quem não é administrador: um para cada equipe.
+    guests: Mutex<HashMap<String, Arc<Engine>>>,
     pub execs: Mutex<HashMap<String, Arc<exec::Exec>>>,
     pub buildkit: Arc<buildkit::Hub>,
     /// Pedidos no meio da resposta. Uma conexão parada não conta.
@@ -50,8 +50,15 @@ pub struct Api {
 }
 
 impl Api {
-    pub fn engine_for(&self, who: &Who) -> &Engine {
-        if permit::is_free(who) { &self.engine } else { &self.guest }
+    pub fn engine_for(&self, who: &Who) -> Result<Arc<Engine>> {
+        if permit::is_free(who) {
+            return Ok(self.engine.clone());
+        }
+        let mut guests = self.guests.lock().map_err(|_| anyhow!("os motores das equipes se perderam"))?;
+        if !guests.contains_key(&who.team) {
+            guests.insert(who.team.clone(), Arc::new(self.engine.for_guest(&who.team)?));
+        }
+        Ok(guests[&who.team].clone())
     }
 }
 
@@ -66,7 +73,7 @@ pub fn serve(socket: Option<PathBuf>, restore: bool, metrics: Option<SocketAddr>
             std::thread::spawn(move || after_boot(&again));
         }
     })?;
-    let api = Arc::new(Api { guest: engine.for_guest()?, engine, execs: Mutex::default(), buildkit: Arc::default(), open: AtomicUsize::new(0) });
+    let api = Arc::new(Api { guests: Mutex::default(), engine: Arc::new(engine), execs: Mutex::default(), buildkit: Arc::default(), open: AtomicUsize::new(0) });
     let _ = crate::parse::SOCKET.set(std::path::absolute(&socket)?);
     println!("atendendo em unix://{}", socket.display());
     let asked = std::env::var("RUSTDOCK_METRICS").ok().filter(|m| !m.is_empty());
@@ -164,7 +171,7 @@ fn answer(api: &Arc<Api>, request: &mut Request, conn: &mut Conn) -> std::io::Re
     let mut told = record::asked(&request.method, &parts);
     // Muitos programas só usam o ID, que não diz nada a quem lê depois.
     if let (Some((_, on)), Some(&"containers")) = (&mut told, parts.first()) {
-        if let Ok(found) = api.engine.get_container(on) {
+        if let Ok(found) = api.engine_for(&conn.who).and_then(|e| Ok(e.get_container(on)?)) {
             *on = found.config.name;
         }
     }
@@ -250,7 +257,7 @@ fn route(api: &Arc<Api>, r: &Request, c: &mut Conn) -> Result<()> {
         ("GET" | "HEAD", ["_ping"]) => system::ping(r, c),
         ("GET", ["version"]) => system::version(c),
         ("GET", ["info"]) => system::info(api, c),
-        ("GET", ["metrics"]) => Ok(c.typed(&metrics::page(&api.engine)?, metrics::KIND)?),
+        ("GET", ["metrics"]) => Ok(c.typed(&metrics::page(&*api.engine_for(&c.who)?)?, metrics::KIND)?),
         ("GET", ["events"]) => system::events(api, r, c),
         ("GET", ["system", "df"]) => system::df(api, c),
         ("POST", ["auth"]) => system::login(api, c),
@@ -259,9 +266,9 @@ fn route(api: &Arc<Api>, r: &Request, c: &mut Conn) -> Result<()> {
         ("GET", ["networks"]) => system::networks(api, r, c),
         ("POST", ["networks", "create"]) => system::create_network(api, c),
         ("POST", ["networks", "prune"]) => system::prune_networks(api, r, c),
-        ("GET", ["networks", id]) => Ok(c.json(200, &api.engine.network_view(&api.engine.get_network(id)?)?)?),
+        ("GET", ["networks", id]) => Ok(c.json(200, &api.engine_for(&c.who)?.network_view(&api.engine_for(&c.who)?.get_network(id)?)?)?),
         ("DELETE", ["networks", id]) => {
-            api.engine.remove_network(id)?;
+            api.engine_for(&c.who)?.remove_network(id)?;
             Ok(c.empty(204)?)
         }
         ("POST", ["networks", id, "connect"]) => system::connect(api, id, c),
@@ -269,9 +276,9 @@ fn route(api: &Arc<Api>, r: &Request, c: &mut Conn) -> Result<()> {
         ("GET", ["volumes"]) => system::volumes(api, r, c),
         ("POST", ["volumes", "create"]) => system::create_volume(api, c),
         ("POST", ["volumes", "prune"]) => system::prune_volumes(api, r, c),
-        ("GET", ["volumes", name]) => Ok(c.json(200, &api.engine.volume_view(&api.engine.get_volume(name)?))?),
+        ("GET", ["volumes", name]) => Ok(c.json(200, &api.engine_for(&c.who)?.volume_view(&api.engine_for(&c.who)?.get_volume(name)?))?),
         ("DELETE", ["volumes", name]) => {
-            api.engine.remove_volume(name, r.yes("force"))?;
+            api.engine_for(&c.who)?.remove_volume(name, r.yes("force"))?;
             Ok(c.empty(204)?)
         }
 
@@ -279,7 +286,7 @@ fn route(api: &Arc<Api>, r: &Request, c: &mut Conn) -> Result<()> {
         ("POST", ["containers", "create"]) => create::create(api, r, c),
         ("POST", ["containers", "prune"]) => containers::prune(api, r, c),
         ("DELETE", ["containers", id]) => {
-            api.engine.remove_container(name(id), r.yes("force"), r.yes("v"))?;
+            api.engine_for(&c.who)?.remove_container(name(id), r.yes("force"), r.yes("v"))?;
             Ok(c.empty(204)?)
         }
         (method, ["containers", id, what]) => containers::one(api, r, c, method, name(id), what),

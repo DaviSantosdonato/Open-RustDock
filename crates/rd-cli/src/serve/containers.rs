@@ -21,11 +21,12 @@ const MIXED: &str = "application/vnd.docker.multiplexed-stream";
 
 pub fn list(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
     let limit = r.q("limit").parse::<usize>().ok().filter(|n| *n > 0);
-    let mut found = api.engine.filter_containers(r.yes("all") || limit.is_some(), &filters(r)?)?;
+    let mut found = api.engine_for(&c.who)?.filter_containers(r.yes("all") || limit.is_some(), &filters(r)?)?;
     found.truncate(limit.unwrap_or(usize::MAX));
-    let sizes = if r.yes("size") { api.engine.df()?.containers } else { Vec::new() };
+    let sizes = if r.yes("size") { api.engine_for(&c.who)?.df()?.containers } else { Vec::new() };
+    let engine = api.engine_for(&c.who)?;
     let rows = found.iter().map(|x| {
-        let mut row = api.engine.container_row(x);
+        let mut row = engine.container_row(x);
         if let Some(size) = sizes.iter().find(|s| s.name == x.config.name) {
             row["SizeRw"] = json!(size.size);
             row["SizeRootFs"] = json!(size.size);
@@ -37,8 +38,8 @@ pub fn list(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
 
 pub fn prune(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
     let f = filters(r)?;
-    let go: Vec<String> = api.engine.filter_containers(true, &f)?.into_iter().filter(|x| permit::is_free(&c.who) || !permit::is_strong(&x.config)).map(|x| x.config.id).collect();
-    let (removed, freed) = api.engine.prune_containers(&|x| !go.contains(&x.config.id))?;
+    let go: Vec<String> = api.engine_for(&c.who)?.filter_containers(true, &f)?.into_iter().filter(|x| permit::is_free(&c.who) || !permit::is_strong(&x.config)).map(|x| x.config.id).collect();
+    let (removed, freed) = api.engine_for(&c.who)?.prune_containers(&|x| !go.contains(&x.config.id))?;
     Ok(c.json(200, &json!({"ContainersDeleted": removed, "SpaceReclaimed": freed}))?)
 }
 
@@ -51,12 +52,12 @@ pub fn commit(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
         pause: r.q("pause").is_empty() || r.yes("pause"),
     };
     c.note = format!("{} em {}", r.q("container"), options.name.clone().unwrap_or_default());
-    let id = api.engine.commit_container(name(r.q("container")), &options)?;
+    let id = api.engine_for(&c.who)?.commit_container(name(r.q("container")), &options)?;
     Ok(c.json(201, &json!({"Id": format!("sha256:{id}")}))?)
 }
 
 pub fn one(api: &Api, r: &Request, c: &mut Conn, method: &str, id: &str, what: &str) -> Result<()> {
-    let e = &api.engine;
+    let e = &api.engine_for(&c.who)?;
     let time = |name: &str| r.q(name).parse::<i64>().ok().map(|t| if t < 0 { u64::from(u32::MAX) } else { t as u64 });
     match (method, what) {
         ("GET", "json") => {
@@ -152,12 +153,12 @@ fn chosen(r: &Request) -> Result<Option<u8>> {
 }
 
 fn logs(api: &Api, id: &str, r: &Request, c: &mut Conn) -> Result<()> {
-    let tty = api.engine.get_container(id)?.config.tty;
+    let tty = api.engine_for(&c.who)?.get_container(id)?.config.tty;
     let when = |name: &str| r.some(name).filter(|t| t != "0").and_then(|t| parse_when(&t));
     let options = LogOptions { tail: tail(r.some("tail").as_deref())?, follow: r.yes("follow"), since: when("since"), until: when("until"), stream: chosen(r)? };
     let mut out = c.stream(&[("Content-Type", if tty { RAW } else { MIXED })])?;
     let (mut fresh, stamps) = (true, r.yes("timestamps"));
-    api.engine.log_pieces(id, &options, &mut |p| {
+    api.engine_for(&c.who)?.log_pieces(id, &options, &mut |p| {
         let sent = out.write_all(&piece(p, tty, stamps && fresh)).is_ok();
         fresh = p.bytes.ends_with(b"\n");
         sent
@@ -166,20 +167,21 @@ fn logs(api: &Api, id: &str, r: &Request, c: &mut Conn) -> Result<()> {
 }
 
 fn attach(api: &Api, id: &str, r: &Request, c: &mut Conn) -> Result<()> {
-    let rec = api.engine.get_container(id)?;
+    let rec = api.engine_for(&c.who)?.get_container(id)?;
     let (id, tty) = (rec.config.id.clone(), rec.config.tty);
     let live = r.yes("stream");
     let only = if live && !r.yes("stdout") && !r.yes("stderr") { Some(0) } else { chosen(r)? };
     // Antes de responder: o cliente liga o contêiner assim que vê a resposta.
-    let mut hub = if live && rec.state.status.is_active() { Some(runtime::attach(&api.engine, &id)?) } else { None };
-    let door = if live && hub.is_none() { Some(runtime::wait_attach(&api.engine, &id)?) } else { None };
+    let engine = api.engine_for(&c.who)?;
+    let mut hub = if live && rec.state.status.is_active() { Some(runtime::attach(&engine, &id)?) } else { None };
+    let door = if live && hub.is_none() { Some(runtime::wait_attach(&engine, &id)?) } else { None };
     if live {
-        api.engine.note_attach(&rec);
+        api.engine_for(&c.who)?.note_attach(&rec);
     }
     let mut out = c.take_over(r, if tty { RAW } else { MIXED })?;
     if r.yes("logs") {
         let options = LogOptions { stream: only, ..Default::default() };
-        api.engine.log_pieces(&id, &options, &mut |p| out.write_all(&piece(p, tty, false)).is_ok())?;
+        api.engine_for(&c.who)?.log_pieces(&id, &options, &mut |p| out.write_all(&piece(p, tty, false)).is_ok())?;
     }
     if let Some((door, path)) = door {
         door.set_nonblocking(true)?;
@@ -242,10 +244,11 @@ fn sample(s: &Sample, base: Instant) -> Value {
 }
 
 fn stats(api: &Api, id: &str, r: &Request, c: &mut Conn) -> Result<()> {
-    let rec = api.engine.get_container(id)?;
+    let rec = api.engine_for(&c.who)?.get_container(id)?;
     let live = r.q("stream").is_empty() || r.yes("stream");
     let base = Instant::now();
-    let measure = || api.engine.container_stats(&rec.config.id).ok();
+    let engine = api.engine_for(&c.who)?;
+    let measure = || engine.container_stats(&rec.config.id).ok();
     let mut before = measure();
     let mut out = c.stream(&[("Content-Type", "application/json")])?;
     loop {
@@ -301,17 +304,17 @@ use rd_engine::util::Moment;
 fn archive(api: &Api, id: &str, r: &Request, c: &mut Conn, method: &str) -> Result<()> {
     let path = r.q("path");
     if method == "PUT" {
-        api.engine.stat_file(id, path)?;
-        api.engine.copy_in(id, path, &mut *c)?;
+        api.engine_for(&c.who)?.stat_file(id, path)?;
+        api.engine_for(&c.who)?.copy_in(id, path, &mut *c)?;
         return Ok(c.empty(200)?);
     }
-    let stat = stat_header(&api.engine.stat_file(id, path)?);
+    let stat = stat_header(&api.engine_for(&c.who)?.stat_file(id, path)?);
     let headers = [("Content-Type", "application/x-tar"), ("X-Docker-Container-Path-Stat", stat.as_str())];
     if method == "HEAD" {
         return Ok(c.only_head(&headers)?);
     }
     let mut out = c.stream(&headers)?;
-    api.engine.copy_out(id, path, false, None, std::io::BufWriter::new(&mut out))?;
+    api.engine_for(&c.who)?.copy_out(id, path, false, None, std::io::BufWriter::new(&mut out))?;
     Ok(out.finish()?)
 }
 

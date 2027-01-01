@@ -90,7 +90,7 @@ impl Engine {
     fn endpoints(&self, c: &ContainerRecord) -> Value {
         let mut map = Map::new();
         for name in c.config.networks() {
-            let net = self.get_network(name).ok();
+            let net = self.known_network(name).ok();
             let active = c.state.status.is_active();
             let (ip6, fixed) = (c.address6(name).filter(|_| active).unwrap_or(""), c.config.fixed.get(name));
             let v6 = net.as_ref().filter(|_| !ip6.is_empty()).and_then(|n| n.lanes().into_iter().nth(1));

@@ -19,7 +19,7 @@ mod linux;
 pub use linux::{enter, exec_main, first_time_since_boot, init_main, is_root, overlay_works, remove_bridge, run_step, signal, start_detached, supervise, with_files, View};
 #[cfg(target_os = "linux")]
 pub use crate::nft::{Pass, Wall, Zone};
-pub(crate) use linux::{clear, freeze, plug_live, refresh_hosts, set_limits, unplug_live};
+pub(crate) use linux::{clear, freeze, plug_live, refresh_hosts, raise_bridge, resolvers, set_limits, unplug_live};
 #[cfg(target_os = "linux")]
 pub use linux::{answer_for, attach, attach_here, call_attendant, default_socket, guard, in_net, route_through, wait_attach, Relay};
 
@@ -131,7 +131,16 @@ pub struct StepSpec {
     pub rootfs: PathBuf,
     pub mounts: Vec<BindMount>,
     pub program: Program,
-    pub no_network: bool,
+    pub network: StepNetwork,
+}
+
+#[derive(Clone, Debug)]
+pub enum StepNetwork {
+    /// A do computador.
+    Host,
+    None,
+    /// Só dele, com saída para a internet.
+    Own(Box<crate::network::Network>, BridgeNet),
 }
 
 /// Quem acompanha um passo de perto.

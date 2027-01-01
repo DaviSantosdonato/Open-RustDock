@@ -100,9 +100,12 @@ impl Engine {
         self.open_owner(id).is_some_and(|f| FileExt::try_lock_shared(&f).is_err())
     }
 
-    /// Acha por ID, nome ou começo do ID.
+    /// Acha por ID, nome ou começo do ID. O de outra equipe não existe.
     pub fn resolve_container(&self, key: &str) -> Result<String> {
-        let ids = self.container_ids();
+        let mut ids = self.container_ids();
+        if self.store.reach().is_some() {
+            ids.retain(|id| self.read_record(id).is_ok_and(|r| self.sees(&r.config.labels)));
+        }
         if ids.iter().any(|id| id == key) {
             return Ok(key.to_string());
         }
@@ -124,6 +127,14 @@ impl Engine {
 
     /// Os mais novos primeiro. Com `all` falso, só os que estão rodando.
     pub fn list_containers(&self, all: bool) -> Result<Vec<ContainerRecord>> {
+        let mut list = self.every_container(all)?;
+        list.retain(|c| self.sees(&c.config.labels));
+        Ok(list)
+    }
+
+    /// Os de todas as equipes: nomes, endereços e o que está em uso valem para
+    /// o computador inteiro. Não é para mostrar.
+    pub fn every_container(&self, all: bool) -> Result<Vec<ContainerRecord>> {
         let records = self.container_ids().into_iter().filter_map(|id| self.read_record(&id).ok());
         let mut list: Vec<_> = records.map(|r| self.checked(r)).filter(|r| all || r.state.status.is_active()).collect();
         list.sort_by(|a, b| b.config.created.cmp(&a.config.created).then_with(|| a.config.name.cmp(&b.config.name)));

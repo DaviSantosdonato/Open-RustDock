@@ -1807,6 +1807,9 @@ pub enum TeamCmd {
         /// O que ele pode fazer
         #[arg(long, value_enum, default_value = "leitor")]
         papel: Role,
+        /// A equipe dele; só vê o que é dela
+        #[arg(long, value_name = "EQUIPE", default_value = "", hide_default_value = true)]
+        equipe: String,
         /// Por quantos dias a chave vale
         #[arg(long, default_value_t = crate::team::DAYS)]
         dias: u32,
@@ -1820,6 +1823,13 @@ pub enum TeamCmd {
         name: String,
         #[arg(value_enum, value_name = "PAPEL")]
         papel: Role,
+    },
+    /// Muda a equipe de um usuário; sem dizer qual, tira da que ele está
+    Group {
+        #[arg(value_name = "NOME")]
+        name: String,
+        #[arg(value_name = "EQUIPE", default_value = "", hide_default_value = true)]
+        equipe: String,
     },
     /// Dá uma chave nova; a antiga para de valer
     Renew {

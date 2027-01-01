@@ -27,9 +27,10 @@ pub const ROLES: [(&str, &str, &str); 3] = [
     ("administrador", "Administrador", "Faz tudo. É como entregar o computador inteiro."),
 ];
 
-const PEOPLE: [Column; 5] = [
+const PEOPLE: [Column; 6] = [
     Column("Nome", 130.0, 2.0, 9),
     Column("Papel", 130.0, 0.6, 9),
+    Column("Equipe", 100.0, 0.6, 6),
     Column("Chave até", 92.0, 0.4, 4),
     Column("Visto", 84.0, 0.4, 5),
     Column("Ações", 132.0, 0.0, 9),
@@ -68,7 +69,7 @@ impl App {
     }
 
     fn new_person(&mut self) {
-        self.open(Dialog::Person { name: String::new(), role: "operador", folder: first_folder(), renew: false });
+        self.open(Dialog::Person { name: String::new(), role: "operador", team: String::new(), folder: first_folder(), renew: false });
     }
 
     pub fn team_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -104,7 +105,7 @@ impl App {
         ui.add_space(6.0);
         theme::search(ui, &p, &mut self.search, "Buscar", 260.0);
         ui.add_space(4.0);
-        let shown: Vec<_> = people.iter().filter(|u| self.matches(&[text(u, "name"), text(u, "role")])).collect();
+        let shown: Vec<_> = people.iter().filter(|u| self.matches(&[text(u, "name"), text(u, "role"), text(u, "team")])).collect();
         if shown.is_empty() {
             return self.nothing_found(ui);
         }
@@ -119,16 +120,22 @@ impl App {
                         }
                     }
                     1 => theme::cell(ui, &p, shown_role(role)),
-                    2 => theme::cell(ui, &p, day(text(user, "until"))),
-                    3 => theme::cell(ui, &p, when::ago(when::seconds(text(user, "seen")))),
-                    _ => self.person_actions(ui, ctx, name, role, blocked),
+                    2 => theme::cell(ui, &p, match text(user, "team") {
+                        _ if role == "administrador" => "Todas",
+                        "" => "–",
+                        team => team,
+                    }),
+                    3 => theme::cell(ui, &p, day(text(user, "until"))),
+                    4 => theme::cell(ui, &p, when::ago(when::seconds(text(user, "seen")))),
+                    _ => self.person_actions(ui, ctx, user),
                 });
             }
         });
     }
 
-    fn person_actions(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, name: &str, role: &str, blocked: bool) {
+    fn person_actions(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, user: &Value) {
         let p = self.palette;
+        let (name, role, blocked) = (text(user, "name"), text(user, "role"), user["blocked"] == true);
         if self.busy(name) {
             ui.add(egui::Spinner::new().size(18.0).color(p.primary));
             return;
@@ -159,8 +166,11 @@ impl App {
                     }
                 }
             }
+            if role != "administrador" && menu_item(ui, ph::USERS, "Mudar a equipe") {
+                self.open(Dialog::Group { name: name.into(), team: text(user, "team").into() });
+            }
             if menu_item(ui, ph::KEY, "Trocar a chave") {
-                self.open(Dialog::Person { name: name.into(), role: "", folder: first_folder(), renew: true });
+                self.open(Dialog::Person { name: name.into(), role: "", team: String::new(), folder: first_folder(), renew: true });
             }
         });
     }

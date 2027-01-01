@@ -82,8 +82,9 @@ impl Repo {
     }
 
     /// Põe os arquivos em `to`, que não existe, e devolve o commit.
-    pub fn download(&self, http: &Client, token: Option<&str>, to: &Path) -> Result<String> {
-        let server = Server { http, url: self.url.clone(), token: token.map(String::from) };
+    pub fn download(&self, http: &Client, check: Check, token: Option<&str>, to: &Path) -> Result<String> {
+        check(&self.url)?;
+        let server = Server { http, check, url: self.url.clone(), token: token.map(String::from) };
         let version = self.version.as_deref().or(self.commit.as_deref());
         let commit = server.resolve(version)?;
         let full = hex::encode(commit);
@@ -103,8 +104,12 @@ impl Repo {
     }
 }
 
+/// Diz se dá para usar um endereço.
+type Check<'a> = &'a dyn Fn(&str) -> Result<()>;
+
 struct Server<'a> {
     http: &'a Client,
+    check: Check<'a>,
     url: String,
     token: Option<String>,
 }
@@ -235,7 +240,8 @@ impl Server<'_> {
             }
             let url = join_url(&self.url, &url);
             let same = url.split('/').take(3).eq(self.url.split('/').take(3));
-            let server = Server { http: self.http, url, token: self.token.clone().filter(|_| same) };
+            (self.check)(&url)?;
+            let server = Server { http: self.http, check: self.check, url, token: self.token.clone().filter(|_| same) };
             server.checkout(commit, &to.join(&path), depth + 1)?;
         }
         Ok(())

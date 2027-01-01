@@ -14,7 +14,7 @@ use super::files::{self, Put, Source};
 use super::parse::Instr;
 use super::stage::{Point, Stage};
 use super::{BuildEvent, Builder};
-use crate::runtime::{self, BindMount, Listen, Program, StepSpec};
+use crate::runtime::{self, BindMount, Listen, Program, StepNetwork, StepSpec};
 
 /// O Docker entrega estas ao `RUN` mesmo sem `ARG`, e elas não mudam o cache.
 pub const PROXY_ARGS: &[&str] =
@@ -70,6 +70,8 @@ impl Builder<'_> {
             return Err(ins.fail("só um administrador pode construir com a rede do computador"));
         }
         let alone = network == "none";
+        // Quem é do time não chega nos programas deste computador por aqui.
+        let apart = self.engine.guest && !alone;
         if ins.flag("security").is_some_and(|s| s != "sandbox") {
             return Err(ins.fail("--security=insecure não é aceito"));
         }
@@ -148,13 +150,18 @@ impl Builder<'_> {
             files::adjust(&source, (0, 0), 0o755)?;
             binds.push(BindMount { source, target: argv[0].clone(), read_only: true, in_memory: false });
         }
+        let own = apart.then(|| self.engine.step_net()).transpose()?;
         // O passo usa a rede do computador, então os nomes também. Vão cópias:
         // o sistema pode trocar os arquivos dele no meio do passo.
-        let mut names = Vec::from(["/etc/resolv.conf", "/etc/hosts"].map(|path| (path, crate::util::read_system_file(path))));
+        let mut names = match &own {
+            Some(own) => vec![("/etc/resolv.conf", Some(runtime::resolvers(&own.net))), ("/etc/hosts", Some("127.0.0.1\tlocalhost\n::1\tlocalhost\n".into()))],
+            None => Vec::from(["/etc/resolv.conf", "/etc/hosts"].map(|path| (path, crate::util::read_system_file(path)))),
+        };
+        let gateway_ip = own.as_ref().and_then(|o| o.net.gateway.clone()).unwrap_or_else(|| "127.0.0.1".into());
         if !self.opts.hosts.is_empty() {
             let text = names[1].1.get_or_insert_default();
             for (name, ip) in self.opts.hosts.iter().filter_map(|h| h.split_once([':', '='])) {
-                let gateway = if ip == "host-gateway" { "127.0.0.1" } else { ip.trim_matches(['[', ']']) };
+                let gateway = if ip == "host-gateway" { gateway_ip.as_str() } else { ip.trim_matches(['[', ']']) };
                 text.push_str(&format!("\n{gateway}\t{name}\n"));
             }
         }
@@ -181,16 +188,21 @@ impl Builder<'_> {
                 env.entry(name.to_string()).or_insert_with(|| value.clone());
             }
         }
-        let own = ["/proc", "/dev", "/sys"];
-        let mut points: Vec<Point> = own.iter().map(|p| Point { path: p.to_string(), is_dir: true }).collect();
-        let in_image = |b: &&BindMount| !own.iter().any(|p| b.target.starts_with(&format!("{p}/")));
+        let system = ["/proc", "/dev", "/sys"];
+        let mut points: Vec<Point> = system.iter().map(|p| Point { path: p.to_string(), is_dir: true }).collect();
+        let in_image = |b: &&BindMount| !system.iter().any(|p| b.target.starts_with(&format!("{p}/")));
         points.extend(binds.iter().filter(in_image).map(|b| Point { path: b.target.clone(), is_dir: b.source.is_dir() }));
 
+        let network = match &own {
+            Some(own) => StepNetwork::Own(Box::new(own.net.clone()), own.ends.clone()),
+            None if alone => StepNetwork::None,
+            None => StepNetwork::Host,
+        };
         let (cache, on_event, opts) = (self.cache(), &mut *self.on_event, self.opts);
         stage.change(&cache, &[key], &ins.text(), &points, |root| {
             let guard = crate::runtime::Guard::new(&Default::default())?;
             let program = Program { argv, env, workdir, user, tty: false, guard };
-            let step = StepSpec { rootfs: root.into(), mounts: binds, program, no_network: alone };
+            let step = StepSpec { rootfs: root.into(), mounts: binds, program, network };
             let stopped = || opts.client.as_ref().is_some_and(|c| c.stopped());
             let mut say = |text: &[u8]| on_event(BuildEvent::Log(text.to_vec()));
             let listen = opts.capture.then_some(Listen { say: &mut say, stopped: &stopped });

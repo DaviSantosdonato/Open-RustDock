@@ -36,7 +36,9 @@ pub enum Dialog {
     Login { user: String, password: String },
     Send { image: String, images: Vec<String>, target: Target, name: String },
     /// Alguém do time: uma pessoa nova, ou só a chave dela de novo.
-    Person { name: String, role: &'static str, folder: String, renew: bool },
+    Person { name: String, role: &'static str, team: String, folder: String, renew: bool },
+    /// A equipe de alguém; vazia tira a pessoa da que ela está.
+    Group { name: String, team: String },
     Confirm { title: String, text: String, yes: &'static str, payloads: Vec<Value> },
 }
 
@@ -176,7 +178,16 @@ impl App {
                     }
                     "Enviar"
                 }
-                Dialog::Person { name, role, folder, renew } => {
+                Dialog::Group { name, team } => {
+                    ui.label(theme::strong(format!("Equipe de {name}"), 18.0));
+                    let field = theme::field(ui, &p, "Equipe", team, "loja");
+                    if focus {
+                        field.request_focus();
+                    }
+                    ui.add(egui::Label::new(theme::note(&p, "A pessoa só vê o que é da equipe dela. Vazio, só o que não é de nenhuma. O que ela já criou continua onde está.")).wrap());
+                    "Salvar"
+                }
+                Dialog::Person { name, role, team, folder, renew } => {
                     if *renew {
                         ui.label(theme::strong(format!("Trocar a chave de {name}"), 18.0));
                         ui.label(theme::muted(&p, "A chave antiga para de valer na hora."));
@@ -196,6 +207,10 @@ impl App {
                                     ui.add(egui::Label::new(theme::note(&p, about)).wrap());
                                 });
                             });
+                        }
+                        // O administrador vê todas.
+                        if *role != "administrador" {
+                            theme::field(ui, &p, "Equipe, se houver: só vê o que é dela", team, "loja");
                         }
                     }
                     theme::field(ui, &p, "Onde guardar a pasta com a chave", folder, "");
@@ -325,15 +340,19 @@ impl App {
                 };
                 self.act(ctx, image, &format!("Enviando {name}"), payload);
             }
-            Dialog::Person { name, role, folder, renew } => {
+            Dialog::Group { name, team } => {
+                self.act(ctx, name, "Mudando a equipe", json!({"action": "team_group", "name": name, "team": team.trim()}));
+            }
+            Dialog::Person { name, role, team, folder, renew } => {
                 let (name, folder) = (name.trim(), folder.trim());
+                let team = if *role == "administrador" { "" } else { team.trim() };
                 if name.is_empty() || folder.is_empty() {
                     return Err("Preencha o nome e a pasta".into());
                 }
                 let folder = if cfg!(windows) { backend::linux_path(folder) } else { folder.to_string() };
                 let payload = match renew {
                     true => json!({"action": "team_renew", "name": name, "folder": folder}),
-                    false => json!({"action": "team_add", "name": name, "role": role, "folder": folder}),
+                    false => json!({"action": "team_add", "name": name, "role": role, "team": team, "folder": folder}),
                 };
                 self.act(ctx, name, "Fazendo a chave", payload);
             }

@@ -22,8 +22,19 @@ use crate::hub::{wait_for, State};
 /// A porta de sempre do Docker com criptografia.
 pub const PORT: u16 = 2376;
 pub const DAYS: u32 = 365;
-/// Para um build pedido por alguém do time.
+/// Para um build pedido por alguém do time. Diz também a equipe.
 pub const GUEST: &str = "RUSTDOCK_GUEST";
+
+pub fn as_guest(team: &str) -> String {
+    format!("equipe:{team}")
+}
+
+/// A equipe de quem pediu, se não foi um administrador.
+pub fn guest() -> Option<String> {
+    let text = std::env::var(GUEST).ok().filter(|g| !g.is_empty())?;
+    // Sem entender quem é, fica como quem não tem equipe.
+    Some(text.strip_prefix("equipe:").unwrap_or_default().into())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -67,6 +78,9 @@ impl Default for Config {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct User {
     pub role: Role,
+    /// Só vê o que é da equipe dele; vazio é o que não é de nenhuma.
+    #[serde(default)]
+    pub team: String,
     #[serde(default)]
     pub blocked: bool,
     pub created: String,
@@ -84,15 +98,15 @@ pub struct Who {
     /// Vazio é este computador.
     pub name: String,
     pub role: Role,
+    pub team: String,
     pub from: String,
 }
 
 impl Who {
     /// Quem já está neste computador, com os poderes do root.
     pub fn here(from: &str) -> Who {
-        Who { name: String::new(), role: Role::Administrador, from: from.into() }
+        Who { name: String::new(), role: Role::Administrador, team: String::new(), from: from.into() }
     }
-
 }
 
 /// Escreve um arquivo que só o dono lê, em uma pasta só dele.
@@ -113,6 +127,13 @@ pub fn keep_secret(file: &Path, bytes: &[u8]) -> Result<()> {
 
 pub fn good_name(name: &str) -> bool {
     (1..=40).contains(&name.len()) && name.starts_with(|c: char| c.is_ascii_alphanumeric()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+/// Vira pasta e nome de rede, e lá maiúsculas podem não fazer diferença.
+fn good_team(name: &str) -> Result<()> {
+    let good = name.is_empty() || good_name(name) && name.len() <= 30 && !name.bytes().any(|b| b.is_ascii_uppercase());
+    ensure!(good, "nome de equipe inválido: {name} (use até 30 letras minúsculas sem acento, números, ponto, traço ou _)");
+    Ok(())
 }
 
 pub struct Team {
@@ -178,12 +199,12 @@ impl Team {
     pub fn who(&self, key: &str, from: &str) -> Option<Who> {
         let (name, user) = self.users().ok()?.into_iter().find(|(_, u)| u.key == key)?;
         let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
-        (!user.blocked && today <= user.until).then(|| Who { name, role: user.role, from: from.into() })
+        (!user.blocked && today <= user.until).then(|| Who { name, role: user.role, team: user.team, from: from.into() })
     }
 
     /// Cria a pessoa, ou troca a chave de quem já existe, e deixa os arquivos
     /// dela em uma pasta nova dentro de `place`.
-    fn give_key(&self, name: &str, role: Option<Role>, days: u32, place: &Path) -> Result<PathBuf> {
+    fn give_key(&self, name: &str, new: Option<(Role, &str)>, days: u32, place: &Path) -> Result<PathBuf> {
         ensure!(good_name(name), "nome inválido: {name} (use até 40 letras sem acento, números, ponto, traço ou _)");
         ensure!((1..=3650).contains(&days), "a chave vale de 1 a 3650 dias");
         ensure!(place.is_dir(), "a pasta não existe: {}", place.display());
@@ -191,13 +212,13 @@ impl Team {
         ensure!(!folder.exists(), "já existe {}; tire de lá ou escolha outra pasta", folder.display());
         let (key, until) = make_key(&self.root, name, days, &folder, &self.config())?;
         let done = self.change(|users| {
-            match (users.get_mut(name), role) {
+            match (users.get_mut(name), new) {
                 (Some(_), Some(_)) => bail!("{name} já existe; para mudar o papel: rustdock team role {name} PAPEL"),
                 (None, None) => bail!("{name} não existe; veja quem há com: rustdock team ls"),
                 (Some(user), None) => (user.key, user.until) = (key, until),
-                (None, Some(role)) => {
+                (None, Some((role, team))) => {
                     let created = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-                    users.insert(name.into(), User { role, blocked: false, created, key, until });
+                    users.insert(name.into(), User { role, team: team.into(), blocked: false, created, key, until });
                 }
             }
             Ok(())
@@ -209,8 +230,9 @@ impl Team {
         done.map(|()| folder)
     }
 
-    pub fn add(&self, name: &str, role: Role, days: u32, place: &Path) -> Result<PathBuf> {
-        self.give_key(name, Some(role), days, place)
+    pub fn add(&self, name: &str, role: Role, team: &str, days: u32, place: &Path) -> Result<PathBuf> {
+        good_team(team)?;
+        self.give_key(name, Some((role, team)), days, place)
     }
 
     pub fn renew(&self, name: &str, days: u32, place: &Path) -> Result<PathBuf> {
@@ -222,6 +244,12 @@ impl Team {
             act(users.get_mut(name).with_context(|| format!("{name} não existe; veja quem há com: rustdock team ls"))?);
             Ok(())
         })
+    }
+
+    /// Vazio tira a pessoa da equipe.
+    pub fn group(&self, name: &str, team: &str) -> Result<()> {
+        good_team(team)?;
+        self.edit(name, |u| u.team = team.into())
     }
 
     pub fn remove(&self, name: &str) -> Result<()> {
@@ -252,7 +280,7 @@ impl Team {
             _ => state.state.as_str(),
         };
         let users: Vec<Value> = self.users()?.iter().map(|(name, u)| {
-            json!({"name": name, "role": u.role, "blocked": u.blocked, "until": u.until, "created": u.created, "seen": seen.get(name)})
+            json!({"name": name, "role": u.role, "team": u.team, "blocked": u.blocked, "until": u.until, "created": u.created, "seen": seen.get(name)})
         }).collect();
         Ok(json!({"state": now, "error": state.error, "port": config.port, "open": config.open, "users": users, "history": self.root.parent().map_or(0, record::mark)}))
     }
@@ -325,13 +353,13 @@ mod tests {
     fn only_a_valid_key_opens() {
         let root = std::env::temp_dir().join(format!("rd-team-{}", random_hex(6)));
         let team = Team::at(&root);
-        let user = |key: &str, until: &str| User { role: Role::Operador, blocked: false, created: String::new(), key: key.into(), until: until.into() };
+        let user = |key: &str, until: &str| User { role: Role::Operador, team: "loja".into(), blocked: false, created: String::new(), key: key.into(), until: until.into() };
         team.change(|users| {
             users.insert("ana".into(), user("a", "2999-01-01"));
             users.insert("beto".into(), user("b", "2020-01-01"));
             Ok(())
         }).unwrap();
-        assert_eq!(team.who("a", "x"), Some(Who { name: "ana".into(), role: Role::Operador, from: "x".into() }));
+        assert_eq!(team.who("a", "x"), Some(Who { name: "ana".into(), role: Role::Operador, team: "loja".into(), from: "x".into() }));
         // Vencida, desconhecida, bloqueada e apagada.
         assert!(team.who("b", "").is_none() && team.who("", "").is_none());
         team.edit("ana", |u| u.blocked = true).unwrap();
@@ -348,6 +376,7 @@ mod tests {
     #[test]
     fn names() {
         assert!(good_name("ana.maria-2"));
+        assert!(good_team("").is_ok() && good_team("loja-2").is_ok() && good_team("Loja").is_err() && good_team("../x").is_err());
         for bad in ["", "..", "-x", "a/b", "ana maria", "joão"] {
             assert!(!good_name(bad), "{bad}");
         }

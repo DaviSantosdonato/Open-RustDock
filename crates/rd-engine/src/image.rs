@@ -7,7 +7,7 @@ use rd_core::error::{Error, Result};
 use rd_core::oci::{ImageConfig, ImageManifest};
 use rd_core::reference::Reference;
 use rd_core::registry::{ProgressEvent, PulledImage};
-use rd_core::store::ImageSummary;
+use rd_core::store::{ImageSummary, Name};
 use rd_core::{Digest, Platform};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -74,25 +74,25 @@ impl Engine {
     }
 
     /// Os nomes da imagem cujo ID começa com `key`.
-    fn names_by_id(&self, key: &str) -> Result<Vec<(Reference, Digest)>> {
+    fn names_by_id(&self, key: &str) -> Result<Vec<Name>> {
         let start = key.strip_prefix("sha256:").unwrap_or(key).to_ascii_lowercase();
         if start.len() < 4 || !start.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Ok(Vec::new());
         }
         let (mut found, mut ids) = (Vec::new(), BTreeSet::new());
-        for (reference, digest) in self.store.names()? {
+        for name in self.store.names()? {
             // A imagem que tem várias versões também atende pelo ID de cada uma.
-            let Ok(first) = self.store.load_manifest(&digest) else { continue };
-            if first.config.digest.hex().starts_with(&start) || digest.hex().starts_with(&start) {
+            let Ok(first) = self.store.load_manifest(&name.digest) else { continue };
+            if first.config.digest.hex().starts_with(&start) || name.digest.hex().starts_with(&start) {
                 ids.insert(first.config.digest);
-                found.push((reference, digest));
+                found.push(name);
                 continue;
             }
-            for (_, one) in self.store.versions(&digest)? {
+            for (_, one) in self.store.versions(&name.digest)? {
                 let Ok(manifest) = self.store.load_manifest(&one) else { continue };
                 if manifest.config.digest.hex().starts_with(&start) || one.hex().starts_with(&start) {
                     ids.insert(manifest.config.digest);
-                    found.push((reference.clone(), one));
+                    found.push(Name { digest: one, ..name.clone() });
                 }
             }
         }
@@ -104,10 +104,12 @@ impl Engine {
 
     /// Acha pelo nome ou pelo começo do ID.
     pub(crate) fn find_image(&self, key: &str) -> Result<(Reference, Digest)> {
-        if let Ok(reference) = Reference::parse(key) {
-            if let Ok(digest) = self.store.resolve(&reference) {
-                return Ok((reference, digest));
-            }
+        self.find_name(key).map(|n| (n.reference, n.digest))
+    }
+
+    fn find_name(&self, key: &str) -> Result<Name> {
+        if let Some(name) = Reference::parse(key).ok().and_then(|r| self.store.resolve_name(&r).ok()) {
+            return Ok(name);
         }
         self.names_by_id(key)?.into_iter().next().ok_or_else(|| Error::ImageNotFound(key.to_string()))
     }
@@ -143,13 +145,19 @@ impl Engine {
 
     /// Tira a etiqueta e, se era a última, a imagem. Devolve o que foi feito.
     pub fn remove_image(&self, key: &str, force: bool) -> Result<Vec<String>> {
-        let (reference, digest) = self.find_image(key)?;
-        let id = self.store.load_manifest(&digest)?.config.digest.hex().to_string();
-        let ids = self.store.versions(&digest)?.iter().map(|(_, d)| Ok(self.store.load_manifest(d)?.config.digest.hex().to_string())).collect::<Result<BTreeSet<_>>>()?;
-        let names: Vec<Reference> = self.names_by_id(&id)?.into_iter().map(|(r, _)| r).collect();
+        let found = self.find_name(key)?;
+        let (reference, digest) = (&found.reference, &found.digest);
+        let id = self.store.load_manifest(digest)?.config.digest.hex().to_string();
+        let ids = self.store.versions(digest)?.iter().map(|(_, d)| Ok(self.store.load_manifest(d)?.config.digest.hex().to_string())).collect::<Result<BTreeSet<_>>>()?;
+        let names = self.names_by_id(&id)?;
+        let same = |n: &Name| n.reference == *reference && n.team == found.team;
         // Pelo nome sai só aquele nome; pelo ID, a imagem toda.
-        let by_name = Reference::parse(key).is_ok_and(|r| r == reference && names.contains(&r));
-        let (go, stay): (Vec<_>, Vec<_>) = names.into_iter().partition(|r| !by_name || *r == reference);
+        let by_name = Reference::parse(key).is_ok_and(|r| r == *reference) && names.iter().any(same);
+        // O que é de todos não sai pela mão de uma equipe.
+        let (go, stay): (Vec<_>, Vec<_>) = names.into_iter().partition(|n| (!by_name || same(n)) && self.store.sees(&n.team));
+        if go.is_empty() {
+            return Err(Error::other(format!("só um administrador pode remover {}, que é de todos", reference.display())));
+        }
 
         if stay.is_empty() && !force {
             let users: Vec<String> = self.list_containers(true)?.into_iter().filter(|c| ids.contains(&c.config.image_id)).map(|c| c.config.name).collect();
@@ -160,24 +168,29 @@ impl Engine {
                 )));
             }
         }
+        self.untag(&id, &go, stay.is_empty())
+    }
+
+    /// Tira estes nomes da imagem. `last` diz que ninguém mais a vê.
+    pub(crate) fn untag(&self, id: &str, names: &[Name], last: bool) -> Result<Vec<String>> {
         let mut done = Vec::new();
-        for name in &go {
-            if self.store.remove_name(name)? {
-                self.event("image", "untag", &format!("sha256:{id}"), [("name".to_string(), name.display())].into());
-                done.push(format!("etiqueta removida: {}", name.display()));
+        for Name { team, reference, .. } in names {
+            if self.store.remove_name(team, reference)? {
+                self.event("image", "untag", &format!("sha256:{id}"), [("name".to_string(), reference.display())].into());
+                done.push(format!("etiqueta removida: {}", reference.display()));
             }
         }
-        if stay.is_empty() {
+        if last {
             self.store.gc_unused(self.images_in_use()?)?;
             self.event("image", "delete", &format!("sha256:{id}"), Default::default());
-            done.push(format!("imagem removida: {}", short(&id)));
+            done.push(format!("imagem removida: {}", short(id)));
         }
         Ok(done)
     }
 
     /// IDs das imagens que servem de base para algum contêiner.
     pub(crate) fn images_in_use(&self) -> Result<BTreeSet<String>> {
-        Ok(self.list_containers(true)?.into_iter().map(|c| c.config.image_id).collect())
+        Ok(self.every_container(true)?.into_iter().map(|c| c.config.image_id).collect())
     }
 
     pub fn tag_image(&self, source: &str, target: &str) -> Result<()> {
@@ -197,7 +210,7 @@ impl Engine {
         let (manifest, config) = self.store.load_image(&digest)?;
         let summary = self.store.summarize(&reference, &digest)?;
         let names = self.names_by_id(&summary.id)?;
-        let tags: Vec<String> = names.iter().filter(|(r, _)| r.tag.is_some()).map(|(r, _)| r.display()).collect();
+        let tags: Vec<String> = names.iter().filter(|n| n.reference.tag.is_some()).map(|n| n.reference.display()).collect();
         Ok(json!({
             "Id": format!("sha256:{}", summary.id),
             "RepoTags": tags,

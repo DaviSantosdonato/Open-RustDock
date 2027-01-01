@@ -71,18 +71,19 @@ pub fn run(engine: &Engine, command: TeamCmd) -> Result<i32> {
         }
         TeamCmd::Ls => {
             let seen = team.seen();
-            let mut table = Table::new(["NOME", "PAPEL", "ESTADO", "CHAVE ATÉ", "VISTO"], &[]);
+            let mut table = Table::new(["NOME", "PAPEL", "EQUIPE", "ESTADO", "CHAVE ATÉ", "VISTO"], &[]);
             let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
             for (name, user) in team.users()? {
                 let state = if user.blocked { "bloqueado" } else if user.until < today { "chave vencida" } else { "ativo" };
                 let last = seen.get(&name).map_or("nunca".into(), |t| local(t));
-                table.row([name, user.role.name().into(), state.into(), date(&user.until), last]);
+                let group = if user.role == Role::Administrador { "todas".into() } else if user.team.is_empty() { "nenhuma".into() } else { user.team };
+                table.row([name, user.role.name().into(), group, state.into(), date(&user.until), last]);
             }
             table.print();
         }
-        TeamCmd::Add { name, papel, dias, pasta } => {
-            let folder = team.add(&name, papel, dias, &place(pasta)?)?;
-            println!("{name} entrou no time como {}.", papel.name());
+        TeamCmd::Add { name, papel, equipe, dias, pasta } => {
+            let folder = team.add(&name, papel, &equipe, dias, &place(pasta)?)?;
+            println!("{name} entrou no time como {}{}.", papel.name(), if equipe.is_empty() { String::new() } else { format!(", na equipe {equipe}") });
             if papel == Role::Administrador {
                 println!("Aviso: um administrador manda no computador inteiro, como o root.");
             }
@@ -94,6 +95,14 @@ pub fn run(engine: &Engine, command: TeamCmd) -> Result<i32> {
         TeamCmd::Role { name, papel } => {
             team.edit(&name, |u| u.role = papel)?;
             println!("{name} agora é {}.", papel.name());
+        }
+        TeamCmd::Group { name, equipe } => {
+            team.group(&name, &equipe)?;
+            if equipe.is_empty() {
+                println!("{name} não é mais de nenhuma equipe.");
+            } else {
+                println!("{name} agora é da equipe {equipe}. O que foi criado antes continua onde estava.");
+            }
         }
         TeamCmd::Renew { name, dias, pasta } => {
             let folder = team.renew(&name, dias, &place(pasta)?)?;

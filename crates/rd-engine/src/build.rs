@@ -212,7 +212,7 @@ pub fn build(engine: &Engine, opts: &BuildOptions, on_event: &mut dyn FnMut(Buil
         fs::create_dir_all(&folder).map_err(|e| Error::io(&folder, e))?;
         let mut builder = Builder {
             filter: filter.clone(),
-            cache_dir: engine.store.root().join("buildcache"),
+            cache_dir: engine.store.build_cache_dir(),
             engine,
             prefix: if many { format!("{platform} ") } else { String::new() },
             ours: (n > 0).then(|| (since, SystemTime::now())),

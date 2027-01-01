@@ -413,7 +413,7 @@ fn resolvers(net: &Network, extra: &Extra) -> String {
     out
 }
 
-fn own_resolvers(net: &Network) -> String {
+pub fn own_resolvers(net: &Network) -> String {
     let own = |text: String| -> String {
         let useful = |l: &&str| !l.trim_start().starts_with("nameserver") || net.kind == "host" || !l.contains(" 127.");
         text.lines().filter(useful).map(|l| format!("{l}\n")).collect()

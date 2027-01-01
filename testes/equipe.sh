@@ -5,7 +5,7 @@ rm -rf /var/tmp/ow-dock/casa-equipe /var/tmp/ow-dock/chaves-equipe; mkdir -p $T
 quero(){ if [ "$2" = "$3" ]; then echo "ok    $1 (${SECONDS}s)"; else falhas=$((falhas+1)); echo "FALHA $1: veio [$2], queria [$3]"; fi; }
 tem(){ case "$2" in *"$3"*) echo "ok    $1 (${SECONDS}s)";; *) falhas=$((falhas+1)); echo "FALHA $1: [$2] não tem [$3]";; esac; }
 nao(){ case "$2" in *"$3"*) falhas=$((falhas+1)); echo "FALHA $1: [$2] tem [$3]";; *) echo "ok    $1 (${SECONDS}s)";; esac; }
-export DOCKER_CONFIG=/var/tmp/ow-dock/docker-cli; D=$DOCKER_CONFIG/docker
+D=/var/tmp/ow-dock/docker-cli/docker; export DOCKER_CONFIG=$T/cfg; mkdir -p $T/cfg/cli-plugins; ln -s /var/tmp/ow-dock/docker-cli/plugins/docker-buildx $T/cfg/cli-plugins/
 d(){ local quem=$1; shift; DOCKER_HOST=tcp://localhost:$P DOCKER_TLS_VERIFY=1 DOCKER_CERT_PATH=$T/$quem timeout 40 $D "$@" 2>&1; }
 pede(){ local quem=$1 metodo=$2 rota=$3; shift 3; curl -s -m 20 -w ' %{http_code}' -X "$metodo" --cacert $T/$quem/ca.pem --cert $T/$quem/cert.pem --key $T/$quem/key.pem "https://localhost:$P$rota" "$@"; }
 # Põe a pasta que o comando criou em $T/NOME, que ainda não existe.

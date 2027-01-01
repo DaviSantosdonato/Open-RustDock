@@ -6,7 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use rd_core::error::{Error, Result};
-use rd_core::store::{random_hex, write_atomic};
+use rd_core::store::{locked, random_hex, write_atomic};
 use serde::{Deserialize, Serialize};
 
 use crate::util::{now_rfc3339, valid_name};
@@ -49,23 +49,35 @@ impl Engine {
     }
 
     /// As etiquetas só valem para um volume que ainda não existia.
-    pub fn ensure_labeled_volume(&self, name: Option<&str>, anonymous: bool, labels: BTreeMap<String, String>) -> Result<VolumeMeta> {
+    pub fn ensure_labeled_volume(&self, name: Option<&str>, anonymous: bool, mut labels: BTreeMap<String, String>) -> Result<VolumeMeta> {
         let name = name.map_or_else(|| random_hex(32), str::to_string);
         if !valid_name(&name) {
             return Err(Error::other(format!("nome de volume inválido: {name}")));
         }
-        if let Ok(meta) = self.get_volume(&name) {
-            return Ok(meta);
-        }
-        let data = self.volume_data_dir(&name);
-        fs::create_dir_all(&data).map_err(|e| Error::io(&data, e))?;
-        let meta = VolumeMeta { name, created: now_rfc3339(), anonymous, labels };
-        write_atomic(&self.volume_dir(&meta.name).join("volume.json"), &serde_json::to_vec_pretty(&meta)?)?;
-        self.event("volume", "create", &meta.name, Default::default());
-        Ok(meta)
+        self.sign(&mut labels);
+        // Duas equipes pedindo o mesmo nome juntas: só uma fica com ele.
+        locked(&self.store.root().join("volumes.lock"), || {
+            if let Ok(meta) = self.read_volume(&name) {
+                return if self.sees(&meta.labels) { Ok(meta) } else { Err(Error::other(format!("o nome {name} já existe fora da sua equipe; escolha outro para o volume"))) };
+            }
+            let data = self.volume_data_dir(&name);
+            fs::create_dir_all(&data).map_err(|e| Error::io(&data, e))?;
+            let meta = VolumeMeta { name, created: now_rfc3339(), anonymous, labels };
+            write_atomic(&self.volume_dir(&meta.name).join("volume.json"), &serde_json::to_vec_pretty(&meta)?)?;
+            self.volume_event("create", &meta);
+            Ok(meta)
+        })
+    }
+
+    fn volume_event(&self, action: &str, volume: &VolumeMeta) {
+        self.event("volume", action, &volume.name, volume.labels.get_key_value(crate::TEAM).map(|(k, v)| (k.clone(), v.clone())).into_iter().collect());
     }
 
     pub fn get_volume(&self, name: &str) -> Result<VolumeMeta> {
+        self.read_volume(name).ok().filter(|v| self.sees(&v.labels)).ok_or_else(|| Error::other(format!("o volume não existe: {name}")))
+    }
+
+    fn read_volume(&self, name: &str) -> Result<VolumeMeta> {
         let missing = || Error::other(format!("o volume não existe: {name}"));
         if !valid_name(name) {
             return Err(missing());
@@ -77,7 +89,8 @@ impl Engine {
     /// Nomes dos contêineres que usam o volume.
     fn volume_users(&self, name: &str) -> Result<Vec<String>> {
         let uses = |c: &crate::ContainerRecord| c.config.mounts.iter().any(|m| m.kind == "volume" && m.source == name);
-        let mut users: Vec<String> = self.list_containers(true)?.into_iter().filter(uses).map(|c| c.config.name).collect();
+        let shown = |c: crate::ContainerRecord| if self.sees(&c.config.labels) { c.config.name } else { "um contêiner de fora da sua equipe".into() };
+        let mut users: Vec<String> = self.every_container(true)?.into_iter().filter(uses).map(shown).collect();
         // O cluster guarda os dados mesmo desligado e sem pod nenhum.
         if let Some(claim) = self.get_volume(name)?.labels.get(crate::KUBE_CLAIM) {
             users.push(format!("Kubernetes ({claim})"));
@@ -86,7 +99,7 @@ impl Engine {
     }
 
     pub fn list_volumes(&self) -> Result<Vec<Volume>> {
-        let containers = self.list_containers(true)?;
+        let containers = self.every_container(true)?;
         let mounts: Vec<_> = containers.iter().flat_map(|c| &c.config.mounts).filter(|m| m.kind == "volume").collect();
         let names = fs::read_dir(self.store.volumes_dir()).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok());
         let mut out: Vec<Volume> = names
@@ -109,7 +122,7 @@ impl Engine {
     }
 
     pub fn remove_volume(&self, name: &str, force: bool) -> Result<()> {
-        self.get_volume(name)?;
+        let volume = self.get_volume(name)?;
         let users = if force { Vec::new() } else { self.volume_users(name)? };
         if !users.is_empty() {
             return Err(Error::other(format!("o volume {name} está em uso por: {}", users.join(", "))));
@@ -117,7 +130,7 @@ impl Engine {
         let gone = self.store.temp_path("volume");
         let dir = self.volume_dir(name);
         fs::rename(&dir, &gone).map_err(|e| Error::io(&dir, e))?;
-        self.event("volume", "destroy", name, Default::default());
+        self.volume_event("destroy", &volume);
         fs::remove_dir_all(&gone).map_err(|e| Error::io(&gone, e))
     }
 }

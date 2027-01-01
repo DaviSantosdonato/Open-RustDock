@@ -28,6 +28,8 @@ pub mod netlink;
 mod nft;
 
 /// Etiquetas do Compose, as mesmas do Docker.
+/// De que equipe é. O motor é quem escreve, para quem entra pelo time.
+pub const TEAM: &str = "openworld.rustdock.team";
 /// Marca o que faz parte do Kubernetes: contêineres, redes e volumes.
 pub const KUBE: &str = "openworld.rustdock.kube";
 /// De qual PersistentVolumeClaim é o volume.

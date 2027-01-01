@@ -75,6 +75,8 @@ impl Engine {
     /// Guarda uma imagem nova e devolve o ID. Sem nome, ganha um provisório.
     pub(crate) fn keep_image(&self, mut manifest: ImageManifest, mut config: ImageConfig, names: &[Reference]) -> Result<String> {
         config.created = Some(now_rfc3339());
+        // De quem é o contêiner não vai junto com a imagem dele.
+        config.config.labels.get_or_insert_default().remove(crate::TEAM);
         let bytes = serde_json::to_vec(&config)?;
         manifest.config = descriptor(MEDIA_TYPE_OCI_CONFIG, self.store.put_blob_bytes(&bytes)?, bytes.len() as u64);
         manifest.media_type = Some(MEDIA_TYPE_OCI_MANIFEST.into());
@@ -84,7 +86,7 @@ impl Engine {
 
     fn name_image(&self, digest: &Digest, names: &[Reference]) -> Result<String> {
         let id = self.store.load_manifest(digest)?.config.digest.hex().to_string();
-        if names.is_empty() && !self.store.names()?.iter().any(|(_, d)| d == digest) {
+        if names.is_empty() && !self.store.names()?.iter().any(|n| n.digest == *digest) {
             self.store.set_name(&Reference::parse(&format!("{UNNAMED}{}", &id[..12]))?, digest)?;
         }
         for name in names {
@@ -353,12 +355,19 @@ impl Engine {
         let before = self.store.blobs_size();
         let used = self.images_in_use()?;
         let (mut done, mut seen) = (Vec::new(), BTreeSet::new());
-        for image in self.list_images()?.into_iter().filter(|i| !used.contains(&i.id)) {
-            let unnamed = image.tag == "<none>" || format!("{}:{}", image.name, image.tag).starts_with(UNNAMED);
-            if (all || unnamed) && seen.insert(image.id.clone()) {
+        for name in self.store.names()?.into_iter().filter(|n| self.store.sees(&n.team)) {
+            let Ok(manifest) = self.store.load_manifest(&name.digest) else { continue };
+            let id = manifest.config.digest.hex().to_string();
+            let unnamed = name.reference.tag.is_none() || name.reference.display().starts_with(UNNAMED);
+            if used.contains(&id) || !(all || unnamed) || !seen.insert((id.clone(), name.team.clone())) {
+                continue;
+            }
+            if all {
+                done.extend(self.remove_image(&id, false).unwrap_or_default());
+            } else {
                 // Pelo ID sairiam também os outros nomes, que alguém pode querer.
-                let key = if all { image.id.clone() } else { format!("{}:{}", image.name, image.tag) };
-                done.extend(self.remove_image(&key, false).unwrap_or_default());
+                let last = !self.store.names()?.iter().any(|n| *n != name && self.store.load_manifest(&n.digest).is_ok_and(|m| m.config.digest == manifest.config.digest));
+                done.extend(self.untag(&id, &[name], last)?);
             }
         }
         self.store.gc_unused(used)?;

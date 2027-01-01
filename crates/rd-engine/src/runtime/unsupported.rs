@@ -20,6 +20,12 @@ pub fn overlay_works(_: &std::path::Path) -> bool {
 }
 pub fn clear(_: &str) {}
 pub fn remove_bridge(_: &str) {}
+pub fn raise_bridge(_: &crate::network::Network) -> std::io::Result<()> {
+    Ok(())
+}
+pub fn resolvers(_: &crate::network::Network) -> String {
+    String::new()
+}
 pub fn signal(_: i32, _: i32) -> Result<()> {
     refuse()
 }

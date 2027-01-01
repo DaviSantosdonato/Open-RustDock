@@ -73,6 +73,7 @@ impl RegistryClient {
         if !realm.starts_with("https://") && !self.is_plain(r) {
             return Err(denied("o registro mandou enviar a senha por uma conexão sem proteção".into()));
         }
+        self.check(realm)?;
         let mut query = Vec::new();
         query.extend(service.as_deref().map(|s| ("service", s)));
         query.extend((!scope.is_empty()).then_some(("scope", scope)));
@@ -104,6 +105,7 @@ impl RegistryClient {
     pub fn verify_login(&self, registry: &str) -> Result<()> {
         let r = Reference { registry: registry.into(), repository: String::new(), tag: None, digest: None };
         let ask = |grant: Option<String>| {
+            self.check(&self.url(&r, ""))?;
             let request = self.http.get(self.url(&r, ""));
             let request = if let Some(g) = grant { request.header(AUTHORIZATION, g) } else { request };
             request.send().map_err(|e| network(&r, e))

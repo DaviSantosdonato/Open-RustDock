@@ -30,7 +30,11 @@ pub struct Event {
 
 impl Engine {
     /// Anota. Não conseguir anotar nunca atrapalha o que foi feito.
-    pub(crate) fn event(&self, kind: &str, action: &str, id: &str, attributes: BTreeMap<String, String>) {
+    pub(crate) fn event(&self, kind: &str, action: &str, id: &str, mut attributes: BTreeMap<String, String>) {
+        // As imagens não têm etiqueta de dono: quem mexeu é que diz.
+        if kind == "image" {
+            self.sign(&mut attributes);
+        }
         let event = Event { time: Utc::now(), kind: kind.into(), action: action.into(), id: id.into(), attributes };
         let path = self.store.root().join("events.jsonl");
         if fs::metadata(&path).is_ok_and(|m| m.len() > MAX) {
@@ -56,7 +60,7 @@ impl Engine {
     }
 
     /// Entrega o que aconteceu desde `since` e continua até `until`, ou para
-    /// sempre. Sem `since`, só o que acontecer daqui em diante. `on_event`
+    /// sempre, só do que este motor enxerga. Sem `since`, só o que acontecer daqui em diante. `on_event`
     /// devolve `false` para parar; com `None` só diz que o tempo passou.
     pub fn events(&self, since: Option<DateTime<Utc>>, until: Option<DateTime<Utc>>, on_event: &mut dyn FnMut(Option<&Event>) -> bool) -> Result<()> {
         let path = self.store.root().join("events.jsonl");
@@ -70,6 +74,9 @@ impl Engine {
             let rest = bytes.split_off(whole);
             for line in bytes.split(|b| *b == b'\n') {
                 let Ok(event) = serde_json::from_slice::<Event>(line) else { continue };
+                if !self.sees(&event.attributes) {
+                    continue;
+                }
                 if event.time >= from && until.is_none_or(|u| event.time <= u) && !on_event(Some(&event)) {
                     return Ok(());
                 }

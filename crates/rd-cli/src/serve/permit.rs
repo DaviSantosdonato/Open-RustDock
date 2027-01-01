@@ -15,6 +15,11 @@ use crate::team::{Role, Who};
 /// Os rótulos que o próprio motor entende.
 const OURS: &str = "openworld.rustdock.";
 
+/// O da equipe só diz de quem é: quem o escreve é o motor.
+fn is_ours(label: &str) -> bool {
+    label.starts_with(OURS) && label != rd_engine::TEAM
+}
+
 fn no(text: impl Into<String>) -> anyhow::Error {
     wrong(403, text)
 }
@@ -37,7 +42,7 @@ fn reaches(mounts: &[MountSpec], networks: &[&str], extra: &Extra, labels: &BTre
         (joins(&extra.pid_mode), "--pid"),
         (joins(&extra.ipc_mode), "--ipc"),
         (extra.oom_score_adj.is_some_and(|n| n < 0), "--oom-score-adj negativo"),
-        (labels.keys().any(|l| l.starts_with(OURS)), "rótulos do próprio motor"),
+        (labels.keys().any(|l| is_ours(l)), "rótulos do próprio motor"),
     ];
     all.into_iter().find(|(yes, _)| *yes).map(|(_, what)| what)
 }
@@ -54,9 +59,9 @@ pub fn is_free(who: &Who) -> bool {
 
 /// Um volume do cluster ou de um contêiner forte leva até eles.
 fn volume(engine: &Engine, volume: &str) -> Result<()> {
-    let claimed = engine.get_volume(volume).is_ok_and(|v| v.labels.keys().any(|l| l.starts_with(OURS)));
+    let claimed = engine.get_volume(volume).is_ok_and(|v| v.labels.keys().any(|l| is_ours(l)));
     let uses = |c: &ContainerConfig| c.mounts.iter().any(|m| m.kind == "volume" && m.source == volume);
-    if claimed || engine.list_containers(true)?.iter().any(|c| uses(&c.config) && is_strong(&c.config)) {
+    if claimed || engine.every_container(true)?.iter().any(|c| uses(&c.config) && is_strong(&c.config)) {
         bail!(only_admin(&format!("o volume {volume}, que é de um contêiner com poderes sobre o computador")));
     }
     Ok(())
@@ -64,7 +69,7 @@ fn volume(engine: &Engine, volume: &str) -> Result<()> {
 
 fn network(engine: &Engine, key: &str) -> Result<String> {
     let net = engine.get_network(key)?;
-    if net.name == "host" || net.labels.keys().any(|l| l.starts_with(OURS)) {
+    if net.name == "host" || net.labels.keys().any(|l| is_ours(l)) {
         return Err(only_admin(&format!("a rede {}", net.name)));
     }
     Ok(net.name)
@@ -112,7 +117,7 @@ pub fn check(api: &Api, r: &mut Request, c: &Conn) -> Result<()> {
     let looks = match (method, parts.as_slice()) {
         ("GET" | "HEAD", ["_ping"]) => true,
         ("GET", ["version" | "info" | "metrics" | "events" | "plugins" | "networks" | "volumes"]) => true,
-        ("GET", ["system", "df"] | ["networks" | "volumes", _] | ["containers", "json"] | ["exec", _, "json"]) => true,
+        ("GET", ["system", "df"] | ["networks" | "volumes", _] | ["containers", "json"] | ["exec" | "plugins", _, "json"]) => true,
         ("GET", ["containers", _, "json" | "logs" | "stats" | "top" | "changes"]) | ("POST", ["containers", _, "wait"]) => true,
         ("GET", ["images", "json" | "search"] | ["images", _, .., "json" | "history"]) => true,
         _ => false,
@@ -123,7 +128,7 @@ pub fn check(api: &Api, r: &mut Request, c: &Conn) -> Result<()> {
     if c.who.role == Role::Leitor {
         return Err(no("o seu papel é leitor: dá para ver, mas não para mudar. Fale com um administrador"));
     }
-    let e = &api.engine;
+    let e = &api.engine_for(&c.who)?;
     match (method, parts.as_slice()) {
         ("POST", ["auth"] | ["commit"] | ["build"] | ["build", "prune"] | ["session"] | ["grpc"]) => {
             if parts[0] == "commit" {
@@ -216,7 +221,7 @@ mod tests {
 
     #[test]
     fn hides_values() {
-        let who = Who { name: "ana".into(), role: Role::Leitor, from: String::new() };
+        let who = Who { name: "ana".into(), role: Role::Leitor, team: String::new(), from: String::new() };
         let mut v = json!({"Config": {"Env": ["SENHA=a=b", "X"]}, "Env": null, "History": [{"created_by": "/bin/sh #(nop) ENV SENHA=a"}]});
         hide_image(&who, &mut v);
         assert!(!v.to_string().contains("=a"), "{v}");

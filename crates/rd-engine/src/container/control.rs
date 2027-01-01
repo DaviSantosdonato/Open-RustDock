@@ -56,11 +56,8 @@ impl Engine {
         }
         let id = self.resolve_container(key)?;
         let (old, rec) = locked(&self.containers_lock(), || {
-            let list = self.list_containers(true)?;
-            if list.iter().any(|c| c.config.name == name) {
-                return Err(Error::other(format!("já existe um contêiner chamado {name}")));
-            }
-            let old = list.into_iter().find(|c| c.config.id == id).map(|c| c.config.name).unwrap_or_default();
+            self.free_name(name)?;
+            let old = self.read_record(&id)?.config.name;
             Ok((old, self.update_record(&id, |r| r.config.name = name.into())?))
         })?;
         runtime::refresh_hosts(self, &self.networks_of(&rec));
@@ -69,7 +66,7 @@ impl Engine {
     }
 
     fn networks_of(&self, rec: &ContainerRecord) -> Vec<Network> {
-        rec.config.networks().filter_map(|n| self.get_network(n).ok()).collect()
+        rec.config.networks().filter_map(|n| self.known_network(n).ok()).collect()
     }
 
     /// Troca limites e política de reinício, valendo na hora. Devolve avisos.
@@ -137,7 +134,7 @@ impl Engine {
             }
             runtime::refresh_hosts(self, &self.networks_of(&rec));
         }
-        self.event("network", "connect", &net.name, [("container".into(), id.clone()), ("name".into(), net.name.clone())].into());
+        self.network_event("connect", &net, &[("container", id)]);
         Ok(warnings)
     }
 
@@ -172,10 +169,10 @@ impl Engine {
             runtime::unplug_live(&net, id, pid, &left).map_err(|e| Error::other(format!("tirar {} da rede {network}: {e}", rec.config.name)))?;
             // Os vizinhos que ficaram deixam de ver o nome dele.
             let mut nets = self.networks_of(&after);
-            nets.push(net);
+            nets.push(net.clone());
             runtime::refresh_hosts(self, &nets);
         }
-        self.event("network", "disconnect", network, [("container".into(), id.clone()), ("name".into(), network.to_string())].into());
+        self.network_event("disconnect", &net, &[("container", id)]);
         Ok(())
     }
 

@@ -167,7 +167,7 @@ fn refuse(door: &Door, mut stream: UnixStream, key: &str, from: &str) {
         refused.insert(key.into(), Instant::now()).is_none()
     };
     if fresh {
-        let who = Who { name, role: Role::Leitor, from: from.into() };
+        let who = Who { name, role: Role::Leitor, team: String::new(), from: from.into() };
         record::write(door.api.engine.store.root(), &who, "entrar", "", "negado", "a chave não vale mais");
     }
     // Responder antes de ler derrubaria a conexão no meio do pedido.
