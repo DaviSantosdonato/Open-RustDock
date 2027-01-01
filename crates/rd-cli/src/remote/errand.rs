@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::there::{GONE, MARK, PROJECT, VARIABLES};
 use super::{Copy, PLACE};
-use crate::args::{BuildArgs, Cmd, CommonRunArgs, ComposeArgs, ComposeCmd, CpArgs, KubeCmd, SecretCmd};
+use crate::args::{BuildArgs, Cmd, CommonRunArgs, ComposeArgs, ComposeCmd, CpArgs, KubeCmd, SecretCmd, TrustCmd};
 use crate::context::Host;
 use crate::parse::{self, Source};
 
@@ -184,6 +184,15 @@ impl Errand {
                 }
                 Ok(())
             }
+            Cmd::Trust(TrustCmd::Sign { chave: Some(file), .. }) => {
+                // A chave que assina também não fica em um arquivo de lá.
+                if file != Path::new("-") {
+                    swap(&mut self.args, &["--chave"], &text(file), Some("-"))?;
+                    self.input = Some(file.clone());
+                }
+                Ok(())
+            }
+            Cmd::Trust(TrustCmd::Verify { chaves, .. } | TrustCmd::Require { chaves, .. }) => chaves.iter().filter(|f| **f != Path::new("-")).try_for_each(|f| self.carry_option(&["--chave"], f)),
             Cmd::Compose(a) => self.compose(a),
             Cmd::Kube(KubeCmd::Apply { file, .. } | KubeCmd::Delete { file: Some(file), .. }) if file != "-" && !is_address(file) => {
                 self.carry_option(&["--file", "-f"], Path::new(file))

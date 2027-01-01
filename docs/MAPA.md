@@ -73,7 +73,8 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 - [ ] Trocar a chave dos segredos por outra, e segredos na tela do aplicativo.
 - [x] Registro de imagens próprio, neste computador (`rustdock hub`).
 - [x] Registro próprio para o time, na rede, com senha por pessoa e imagens separadas por equipe (`rustdock hub on --rede`).
-- [ ] Assinatura e busca de falhas conhecidas nas imagens do registro.
+- [x] Imagens assinadas, e só as assinadas podendo rodar, se você quiser (`rustdock trust`).
+- [ ] Regras de assinatura na tela do aplicativo, e as assinaturas sem chave do Sigstore.
 - [x] No Windows, outros computadores chegando ao time e ao Hub, com o aplicativo aberto.
 - [x] Usuários com papéis, chave própria para cada um e histórico de quem fez o quê (`rustdock team`).
 - [x] Equipes separadas: cada uma só vê e alcança o que é dela.

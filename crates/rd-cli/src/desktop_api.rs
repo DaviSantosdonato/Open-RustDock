@@ -184,6 +184,9 @@ enum Request {
         image: String,
         name: String,
     },
+    HubSign {
+        image: String,
+    },
     HubRemove {
         name: String,
         tag: String,
@@ -690,6 +693,15 @@ fn execute(request: Request) -> Result<Value> {
             required(&image, "imagem")?;
             hub::turn_on(&engine, &hub::Wish::default())?;
             json!({"message": format!("Guardada em {}", hub::push(&engine, &image, &name, &mut Progress::default().sink())?)})
+        }
+        Request::HubSign { image } => {
+            // Assina-se o que já está aqui; o que outra pessoa guardou vem antes.
+            if engine.inspect_image(&image).is_err() {
+                engine.pull(&image, None, &mut |_| {})?;
+            }
+            let key = rd_core::sign::PrivateKey::own(engine.store.root())?;
+            engine.sign_image(&image, &key, true)?;
+            json!({"message": format!("{} assinada", image.split_once('/').map_or(&*image, |i| i.1))})
         }
         Request::HubRemove { name, tag } => {
             required(&tag, "versão")?;

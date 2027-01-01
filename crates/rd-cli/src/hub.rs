@@ -3,11 +3,14 @@
 //! o time, pela rede, em `serve/hub/door.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use rd_core::platform::Platform;
+use rd_core::registry::signature::{self, signed_by_tag, tag_of};
+use rd_core::sign::{self, PublicKey, Signature};
 use rd_core::store::{locked, random_hex, write_atomic};
 use rd_core::Digest;
 use rd_engine::Engine;
@@ -102,6 +105,15 @@ impl Repo {
             found.insert(digest);
         }
         found
+    }
+
+    /// Tira as assinaturas de imagens que já não estão em `alive`.
+    fn forget_signatures(&mut self, alive: &BTreeSet<String>) -> Vec<Kept> {
+        let lost = |tag: &String| signed_by_tag(tag).is_some_and(|hex| !alive.contains(&format!("sha256:{hex}")));
+        let gone: Vec<String> = self.tags.iter().filter(|(tag, _)| lost(tag)).map(|(_, at)| at.digest.clone()).collect();
+        self.tags.retain(|tag, _| !lost(tag));
+        let reached = self.reached();
+        gone.iter().filter(|d| !reached.contains(*d)).filter_map(|d| self.manifests.remove(d).map(|k| with_itself(d, k))).collect()
     }
 
     /// Tira os manifestos que nenhum nome alcança mais.
@@ -325,7 +337,7 @@ impl Hub {
         let unknown = || refused(404, "MANIFEST_UNKNOWN", format!("{name}{} não existe no seu Hub", reference.map(|r| format!(":{r}")).unwrap_or_default()));
         self.change(|index| {
             let repo = index.get_mut(name).ok_or_else(unknown)?;
-            let gone = match reference {
+            let mut gone: Vec<Kept> = match reference {
                 None => std::mem::take(&mut repo.manifests).into_iter().map(|(d, k)| with_itself(&d, k)).collect(),
                 Some(digest) if digest.contains(':') => {
                     let kept = repo.manifests.remove(digest).ok_or_else(unknown)?;
@@ -341,6 +353,8 @@ impl Hub {
                     mine.iter().filter_map(|d| repo.manifests.remove(d).map(|k| with_itself(d, k))).collect()
                 }
             };
+            let alive = repo.manifests.keys().cloned().collect();
+            gone.extend(repo.forget_signatures(&alive));
             if repo.manifests.is_empty() || reference.is_none() {
                 index.remove(name);
             }
@@ -352,7 +366,10 @@ impl Hub {
     /// envios que não terminaram.
     pub fn prune(&self) -> Result<u64> {
         self.change(|index| {
-            let gone = index.values_mut().flat_map(Repo::forget_loose).collect();
+            let gone = index.values_mut().flat_map(|repo| {
+                let alive = repo.reached();
+                repo.forget_signatures(&alive).into_iter().chain(repo.forget_loose()).collect::<Vec<_>>()
+            }).collect();
             index.retain(|_, r| !r.manifests.is_empty());
             Ok(self.sweep(index, gone) + self.leftovers(index))
         })
@@ -376,12 +393,36 @@ impl Hub {
         freed
     }
 
+    /// As chaves em que este computador confia: a dele e as das regras.
+    fn known_keys(&self) -> Vec<PublicKey> {
+        let Some(store) = self.root.parent() else { return Vec::new() };
+        let rules = sign::rules(store).unwrap_or_default();
+        sign::own_public(store).into_iter().chain(rules.iter().flat_map(|r| r.public_keys().unwrap_or_default())).collect()
+    }
+
+    /// `yes` é assinada por uma dessas chaves; `other`, por alguém que este
+    /// computador não conhece, o que não prova nada.
+    fn signed(&self, repo: &Repo, digest: &str, keys: &[PublicKey]) -> &'static str {
+        let Ok(digest) = digest.parse::<Digest>() else { return "" };
+        let Some(at) = repo.tags.get(&tag_of(&digest)) else { return "" };
+        let read = |d: &Digest| std::fs::File::open(self.blob(d)).and_then(|f| std::io::read_to_string(f.take(1 << 20))).ok();
+        let manifest: Option<Value> = at.digest.parse().ok().and_then(|d| serde_json::from_str(&read(&d)?).ok());
+        let layers = manifest.as_ref().and_then(|m| m["layers"].as_array()).map(Vec::as_slice).unwrap_or_default();
+        let good = layers.iter().take(50).any(|l| {
+            let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+            let payload = text(&l["digest"]).parse().ok().and_then(|d| read(&d));
+            payload.is_some_and(|payload| sign::signer(&digest, &[Signature { payload, signature: text(&l["annotations"][signature::MARK]) }], keys).is_some())
+        });
+        if good { "yes" } else { "other" }
+    }
+
     /// Tudo o que a tela mostra.
     pub fn view(&self) -> Result<Value> {
         let (config, state, index) = (self.config(), self.state(), self.index()?);
         let here = Platform::host().to_string();
         let (mut named, mut loose) = (BTreeMap::new(), BTreeMap::new());
         let mut repos = Vec::new();
+        let keys = self.known_keys();
         for (name, repo) in &index {
             let reached = repo.reached();
             for (digest, kept) in &repo.manifests {
@@ -389,14 +430,15 @@ impl Hub {
                 to.insert(digest.clone(), kept.size);
                 to.extend(kept.parts.iter().map(|(d, n)| (d.clone(), *n)));
             }
-            let mut tags: Vec<Value> = repo.tags.iter().map(|(tag, at)| {
+            // A assinatura aparece na imagem dela, e não como outra versão.
+            let mut tags: Vec<Value> = repo.tags.iter().filter(|(tag, _)| signed_by_tag(tag).is_none()).map(|(tag, at)| {
                 let whole = |d: &String| repo.manifests.get(d).map(|k| (k.platform.clone(), k.parts.values().sum::<u64>()));
                 let versions: Vec<(String, u64)> = match repo.manifests.get(&at.digest).map(|k| &k.children).filter(|c| !c.is_empty()) {
                     Some(children) => children.iter().filter_map(whole).filter(|(p, _)| !p.contains("unknown")).collect(),
                     None => whole(&at.digest).into_iter().collect(),
                 };
                 let mine = versions.iter().find(|(p, _)| *p == here).or(versions.first()).map_or(0, |v| v.1);
-                json!({"name": tag, "digest": at.digest, "updated": at.pushed, "size": mine, "platforms": versions.iter().map(|v| &v.0).collect::<Vec<_>>()})
+                json!({"name": tag, "digest": at.digest, "updated": at.pushed, "size": mine, "signed": self.signed(repo, &at.digest, &keys), "platforms": versions.iter().map(|v| &v.0).collect::<Vec<_>>()})
             }).collect();
             tags.sort_by(|a, b| b["updated"].as_str().cmp(&a["updated"].as_str()));
             repos.push(json!({"name": name, "tags": tags}));
@@ -578,10 +620,10 @@ pub fn run(engine: &Engine, command: HubCmd) -> Result<i32> {
         }
         HubCmd::Ls => {
             let view = hub.view()?;
-            let mut table = Table::new(["IMAGEM", "VERSÃO", "TAMANHO", "PLATAFORMAS"], &[2]);
+            let mut table = Table::new(["IMAGEM", "VERSÃO", "TAMANHO", "ASSINADA", "PLATAFORMAS"], &[2]);
             for (repo, tag) in view["repos"].as_array().into_iter().flatten().flat_map(|r| r["tags"].as_array().into_iter().flatten().map(move |t| (r, t))) {
                 let platforms: Vec<&str> = tag["platforms"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-                table.row([full(&hub, repo["name"].as_str().unwrap_or("")), tag["name"].as_str().unwrap_or("").into(), rd_engine::util::human_size(tag["size"].as_u64().unwrap_or(0)), platforms.join(", ")]);
+                table.row([full(&hub, repo["name"].as_str().unwrap_or("")), tag["name"].as_str().unwrap_or("").into(), rd_engine::util::human_size(tag["size"].as_u64().unwrap_or(0)), match tag["signed"].as_str() { Some("yes") => "sim", Some("other") => "chave desconhecida", _ => "-" }.into(), platforms.join(", ")]);
             }
             table.print();
         }
@@ -660,6 +702,19 @@ mod tests {
         assert_eq!(files(&hub), 3);
         assert!(hub.remove("loja/web", Some("latest")).is_err());
 
+        // A assinatura não conta como versão e sai junto com a imagem.
+        let about = image(&root, "assinatura", Value::Null);
+        let at = Digest::sha256_bytes(&two);
+        put(&hub, "loja/web", &tag_of(&at), "k", &about).unwrap();
+        put(&hub, "loja/web", "3", "k", &one).unwrap();
+        let view = hub.view().unwrap();
+        let tags = view["repos"][0]["tags"].as_array().unwrap();
+        assert!(tags.len() == 2 && tags.iter().any(|t| t["name"] == "2" && t["signed"] == "other") && tags.iter().any(|t| t["name"] == "3" && t["signed"] == ""));
+        hub.remove("loja/web", Some("2")).unwrap();
+        assert!(!hub.index().unwrap()["loja/web"].tags.contains_key(&tag_of(&at)) && files(&hub) == 3);
+        put(&hub, "loja/web", "2", "k", &two).unwrap();
+        hub.remove("loja/web", Some("3")).unwrap();
+
         // Uma versão nova no lugar deixa a antiga sem nome, até limpar.
         put(&hub, "loja/web", "2", "k", &one).unwrap();
         assert!(hub.view().unwrap()["loose"].as_u64().unwrap() > 0 && files(&hub) == 5);
@@ -669,7 +724,7 @@ mod tests {
         hub.remove("loja/web", None).unwrap();
         assert_eq!((files(&hub), hub.index().unwrap().len()), (0, 0));
         // O que é do motor continua com ele.
-        assert_eq!(std::fs::read_dir(root.join("blobs").join("sha256")).unwrap().count(), 3);
+        assert_eq!(std::fs::read_dir(root.join("blobs").join("sha256")).unwrap().count(), 4);
         std::fs::remove_dir_all(root).unwrap();
     }
 

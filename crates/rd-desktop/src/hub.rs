@@ -141,7 +141,7 @@ const KEPT: [Column; 5] = [
     Column("Versão", 90.0, 0.8, 9),
     Column("Guardada", 84.0, 0.0, 4),
     Column("Tamanho", 76.0, 0.0, 5),
-    Column("Ações", 132.0, 0.0, 9),
+    Column("Ações", 168.0, 0.0, 9),
 ];
 
 /// `1,2 mil`, `46 mi`, `5,4 bi`.
@@ -700,7 +700,19 @@ impl App {
                     0 => {
                         ui.add(egui::Label::new(theme::strong(name, 14.0)).truncate());
                     }
-                    1 => theme::cell(ui, &p, version),
+                    1 => {
+                        // O selo só vale para uma chave que este computador conhece.
+                        match text(tag, "signed") {
+                            "yes" => {
+                                ui.label(RichText::new(ph::SEAL_CHECK).size(16.0).color(p.success)).on_hover_text("Assinada por quem este computador confia");
+                            }
+                            "other" => {
+                                ui.label(RichText::new(ph::SEAL_QUESTION).size(16.0).color(p.text3)).on_hover_text("Tem assinatura de uma chave que este computador não conhece");
+                            }
+                            _ => {}
+                        }
+                        theme::cell(ui, &p, version);
+                    }
                     2 => theme::cell(ui, &p, when::ago(when::seconds(text(tag, "updated")))),
                     3 => theme::cell(ui, &p, size(tag["size"].as_u64().unwrap_or(0))),
                     _ => {
@@ -711,6 +723,9 @@ impl App {
                                 yes: "Apagar",
                                 payloads: vec![json!({"action": "hub_remove", "name": name, "tag": version})],
                             });
+                        }
+                        if text(tag, "signed") != "yes" && theme::icon(ui, &p, ph::SEAL_CHECK, "Assinar com a chave deste computador").clicked() {
+                            self.act(ctx, &image, "Assinando", json!({"action": "hub_sign", "image": image}));
                         }
                         if theme::icon(ui, &p, ph::COPY, "Copiar o nome completo").clicked() {
                             ui.ctx().copy_text(image.clone());

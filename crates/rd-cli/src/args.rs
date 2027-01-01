@@ -123,6 +123,9 @@ pub enum Cmd {
     /// Senhas e chaves guardadas com criptografia
     #[command(subcommand)]
     Secret(SecretCmd),
+    /// Assina imagens, confere quem assinou e exige assinatura
+    #[command(subcommand)]
+    Trust(TrustCmd),
     /// Redes de contêineres
     #[command(subcommand)]
     Network(NetworkCmd),
@@ -1619,6 +1622,53 @@ pub enum VolumeCmd {
         #[arg(short = 'f', long)]
         force: bool,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum TrustCmd {
+    /// Mostra a chave pública deste computador (cria na primeira vez)
+    Key,
+    /// Assina uma imagem que já está no registro
+    Sign {
+        #[arg(required = true, value_name = "IMAGEM")]
+        images: Vec<String>,
+        /// Outra chave particular, em PEM (ECDSA P-256)
+        #[arg(long, value_name = "ARQUIVO")]
+        chave: Option<PathBuf>,
+        /// Assina a imagem daqui, sem falar com o registro
+        #[arg(long)]
+        local: bool,
+    },
+    /// Diz se a imagem tem uma assinatura que vale
+    Verify {
+        #[arg(value_name = "IMAGEM")]
+        image: String,
+        /// Chave pública de quem deveria ter assinado; pode repetir
+        #[arg(long = "chave", value_name = "ARQUIVO")]
+        chaves: Vec<PathBuf>,
+    },
+    /// Passa a exigir assinatura destas imagens (*, loja/*, ghcr.io/loja/web)
+    Require {
+        #[arg(value_name = "IMAGENS")]
+        images: String,
+        /// Chave pública de quem pode assinar; pode repetir (padrão: a deste computador)
+        #[arg(long = "chave", value_name = "ARQUIVO")]
+        chaves: Vec<PathBuf>,
+    },
+    /// Abre uma exceção: estas não precisam de assinatura
+    Allow {
+        #[arg(value_name = "IMAGENS")]
+        images: String,
+    },
+    /// Apaga uma regra
+    #[command(alias = "remove")]
+    Rm {
+        #[arg(value_name = "IMAGENS")]
+        images: String,
+    },
+    /// Lista as regras
+    #[command(alias = "list")]
+    Ls,
 }
 
 #[derive(Subcommand, Debug)]

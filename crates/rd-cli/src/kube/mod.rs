@@ -269,6 +269,7 @@ fn tar_of(name: &str, bytes: &[u8]) -> Vec<u8> {
 fn ensure_pause(engine: &Engine) -> Result<()> {
     if engine.ensure_image(PAUSE, None, PullPolicy::Never, None).is_err() {
         engine.import_image(&tar_of("pause", &pause_program())[..], Some(PAUSE), None, &["ENTRYPOINT [\"/pause\"]".into()]).context("preparar a imagem que segura a rede")?;
+        engine.sign_image(PAUSE, &rd_core::sign::PrivateKey::own(engine.store.root())?, false)?;
     }
     Ok(())
 }

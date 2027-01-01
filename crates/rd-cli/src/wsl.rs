@@ -16,7 +16,7 @@ use windows_sys::Win32::System::JobObjects::{
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
 };
 
-use crate::args::{Cmd, CommonRunArgs, ComposeCmd, CpArgs, KubeCmd, SecretCmd, SsoArgs, SsoCmd, TeamCmd};
+use crate::args::{Cmd, CommonRunArgs, ComposeCmd, CpArgs, KubeCmd, SecretCmd, SsoArgs, SsoCmd, TeamCmd, TrustCmd};
 use crate::context::HERE;
 use crate::parse::{self, Source};
 use crate::remote::{swap, swap_loose};
@@ -232,6 +232,11 @@ fn paths(command: &Cmd, args: &mut Vec<String>) -> Result<()> {
         Cmd::Team(TeamCmd::Add { pasta: Some(folder), .. } | TeamCmd::Renew { pasta: Some(folder), .. }) => change(&["--pasta"], &text(folder), moved(&text(folder))?),
         Cmd::Team(TeamCmd::Sso(SsoCmd::Oidc { mais: SsoArgs { ca: Some(file), .. }, .. } | SsoCmd::Ldap { mais: SsoArgs { ca: Some(file), .. }, .. })) => change(&["--ca"], &text(file), moved(&text(file))?),
         Cmd::Secret(SecretCmd::Create { file, .. }) => loose(args, &text(file)),
+        Cmd::Trust(TrustCmd::Sign { chave: Some(file), .. }) => change(&["--chave"], &text(file), moved(&text(file))?),
+        Cmd::Trust(TrustCmd::Verify { chaves, .. } | TrustCmd::Require { chaves, .. }) => {
+            files!(&["--chave"], chaves);
+            Ok(())
+        }
         Cmd::Secret(SecretCmd::Key { pasta: Some(folder) }) => loose(args, &text(folder)),
         Cmd::Kube(KubeCmd::Apply { file, .. } | KubeCmd::Delete { file: Some(file), .. }) => change(&["--file", "-f"], file, moved(file)?),
         _ => Ok(()),
@@ -303,6 +308,7 @@ mod tests {
             (r"save -o C:\a.tar alpine", "save -o /mnt/c/a.tar alpine"),
             (r"kube apply -f .\k\a.yaml", "kube apply -f ./k/a.yaml"),
             (r"team add ana --pasta C:\x", "team add ana --pasta /mnt/c/x"),
+            (r"trust require * --chave C:\a.pub --chave=C:\b.pub", "trust require * --chave /mnt/c/a.pub --chave=/mnt/c/b.pub"),
             (r"team sso ldap --endereco ldaps://x --base dc=x --grupo *=leitor --ca C:\x", "team sso ldap --endereco ldaps://x --base dc=x --grupo *=leitor --ca /mnt/c/x"),
             (r"exec site type C:\a", r"exec site type C:\a"),
         ] {

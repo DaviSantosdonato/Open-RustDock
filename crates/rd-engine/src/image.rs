@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use rd_core::error::{Error, Result};
 use rd_core::oci::{ImageConfig, ImageManifest};
 use rd_core::reference::Reference;
+use rd_core::sign::{self, PrivateKey, PublicKey};
 use rd_core::registry::{ProgressEvent, PulledImage};
 use rd_core::store::{ImageSummary, Name};
 use rd_core::{Digest, Platform};
@@ -13,6 +14,9 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::Engine;
+
+/// A imagem que o próprio programa faz para o Kubernetes; quem a assina é ele.
+const OURS: &str = "docker.io/openworld/pause";
 
 /// Quando baixar a imagem antes de usar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,9 +142,80 @@ impl Engine {
                 (reference, version(&digest)?.unwrap_or(digest))
             }
         };
+        self.demand_signature(key, &reference, &manifest_digest)?;
         let (manifest, config) = self.store.load_image(&manifest_digest)?;
         let rootfs = self.store.materialize_rootfs(&manifest, &config)?;
         Ok(ResolvedImage { image_id: manifest.config.digest.hex().to_string(), reference, manifest_digest, manifest, config, rootfs })
+    }
+
+    /// Com regra para esta imagem, só passa a que tem assinatura guardada. Vale
+    /// também para a que foi feita, importada ou renomeada aqui.
+    fn demand_signature(&self, key: &str, reference: &Reference, version: &Digest) -> Result<()> {
+        let root = self.store.root();
+        if sign::rules(root)?.iter().all(|r| r.keys.is_empty()) {
+            return Ok(());
+        }
+        let named = Reference::parse(key).is_ok_and(|r| self.store.resolve_name(&r).is_ok());
+        let (mut names, mut subjects) = (vec![reference.clone()], vec![version.clone()]);
+        for name in self.store.names()? {
+            if name.digest == *version || self.store.load_index(&name.digest)?.is_some_and(|i| i.manifests.iter().any(|d| d.digest == *version)) {
+                subjects.push(name.digest);
+                names.push(name.reference);
+            }
+        }
+        // Quem pede pelo ID não escapa da regra de nenhum dos nomes.
+        names.truncate(if named { 1 } else { names.len() });
+        for name in names {
+            let Some(rule) = sign::rule(root, &name)?.filter(|r| !r.keys.is_empty()) else { continue };
+            let keys = if name.name() == OURS { vec![PrivateKey::own(root)?.public()] } else { rule.public_keys()? };
+            if !subjects.iter().any(|d| sign::signer(d, &sign::kept(root, d), &keys).is_some()) {
+                return Err(sign::refused(&name, &rule));
+            }
+        }
+        Ok(())
+    }
+
+    /// Assina com esta chave. `there` guarda a assinatura também no registro;
+    /// sem ele, ela vale só neste computador e vai junto no próximo envio.
+    pub fn sign_image(&self, image: &str, key: &PrivateKey, there: bool) -> Result<Digest> {
+        let (reference, here) = self.find_image(image)?;
+        let digest = if there {
+            let remote = self.registry.digest_there(&reference)?;
+            if remote != here && remote != self.store.whole(&here)? {
+                return Err(Error::other(format!("a imagem {} do registro não é a que está aqui; baixe ou envie de novo antes de assinar", reference.display())));
+            }
+            remote
+        } else {
+            self.store.whole(&here)?
+        };
+        // Quem já assinou não assina de novo; só leva a assinatura aonde falta.
+        let kept = sign::kept(self.store.root(), &digest).into_iter().find(|s| s.holds(&digest, &key.public()));
+        let signature = kept.map_or_else(|| key.sign(&reference.name(), &digest), Ok)?;
+        if there {
+            self.registry.put_signatures(&reference, &digest, std::slice::from_ref(&signature))?;
+        }
+        sign::keep(self.store.root(), &digest, &[signature])?;
+        self.event("image", "sign", &reference.display(), [("name".to_string(), reference.display())].into());
+        Ok(digest)
+    }
+
+    /// Quem assinou a imagem, entre estas chaves.
+    pub fn signed_by<'a>(&self, image: &str, keys: &'a [PublicKey]) -> Result<(Digest, Option<&'a PublicKey>)> {
+        let found = self.find_image(image).ok();
+        let (reference, digest) = match found {
+            Some((reference, digest)) => (reference, digest),
+            None => {
+                let reference = Reference::parse(image)?;
+                let digest = self.registry.digest_there(&reference)?;
+                (reference, digest)
+            }
+        };
+        let whole = self.store.whole(&digest).unwrap_or_else(|_| digest.clone());
+        if let Some(key) = sign::signer(&whole, &sign::kept(self.store.root(), &whole), keys) {
+            return Ok((whole, Some(key)));
+        }
+        let key = self.registry.signer(&reference, &digest, None, keys)?;
+        Ok((digest, key))
     }
 
     /// Tira a etiqueta e, se era a última, a imagem. Devolve o que foi feito.

@@ -4,6 +4,7 @@
 mod auth;
 pub mod hub;
 mod outside;
+pub mod signature;
 mod transfer;
 pub mod trust;
 
@@ -237,6 +238,7 @@ impl RegistryClient {
         let _in_use = self.store.in_use()?;
         on_event(ProgressEvent::Resolving { reference: r.display() });
         let (manifest_digest, manifest) = self.manifest(r, platform)?;
+        self.demand(r, &manifest_digest, platform)?;
 
         let config_digest = manifest.config.digest.clone();
         let bytes = match self.store.read_blob(&config_digest) {
@@ -363,6 +365,11 @@ impl RegistryClient {
             self.put_manifest(r, &r.reference_or_tag(), &digest, index.media_type.as_deref().unwrap_or(MEDIA_TYPE_OCI_INDEX))?;
         } else {
             self.put_manifest(r, &r.reference_or_tag(), &digest, manifests[0].media_type_or_default())?;
+        }
+        // A assinatura acompanha a imagem para onde ela for.
+        let signed = crate::sign::kept(self.store.root(), &digest);
+        if !signed.is_empty() {
+            self.put_signatures(r, &digest, &signed)?;
         }
         on_event(ProgressEvent::Done);
         Ok(digest)

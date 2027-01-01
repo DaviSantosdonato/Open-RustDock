@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::Who;
-use crate::args::{Cmd, ComposeCmd, HubCmd, KubeCmd, NetworkCmd, SecretCmd, SystemCmd, TeamCmd, VolumeCmd};
+use crate::args::{Cmd, ComposeCmd, HubCmd, KubeCmd, NetworkCmd, SecretCmd, SystemCmd, TeamCmd, TrustCmd, VolumeCmd};
 
 /// Quem chama o próprio programa de novo já contou o que está fazendo.
 pub const TOLD: &str = "RUSTDOCK_HISTORY_TOLD";
@@ -182,6 +182,10 @@ pub fn typed(command: &Cmd) -> Option<(&'static str, String)> {
         Cmd::Secret(SecretCmd::Create { name, trocar, .. }) => (if *trocar { "trocar segredo" } else { "criar segredo" }, name.clone()),
         Cmd::Secret(SecretCmd::Rm { names }) => ("remover segredo", many(names)),
         Cmd::Secret(SecretCmd::Key { pasta: Some(_) }) => ("mudar a chave dos segredos de lugar", String::new()),
+        Cmd::Trust(TrustCmd::Sign { images, .. }) => ("assinar imagem", many(images)),
+        Cmd::Trust(TrustCmd::Require { images, .. }) => ("exigir assinatura", images.clone()),
+        Cmd::Trust(TrustCmd::Allow { images }) => ("dispensar assinatura", images.clone()),
+        Cmd::Trust(TrustCmd::Rm { images }) => ("apagar regra de assinatura", images.clone()),
         Cmd::Network(NetworkCmd::Create { name, .. }) => ("criar rede", name.clone()),
         Cmd::Network(NetworkCmd::Rm { names, .. }) => ("remover rede", many(names)),
         Cmd::Network(NetworkCmd::Connect { network, container, .. }) => ("ligar contêiner à rede", format!("{container} em {network}")),
@@ -274,6 +278,7 @@ pub fn clicked(request: &serde_json::Value) -> Option<(&'static str, String)> {
         "hub_on" => ("ligar o Hub", String::new()),
         "hub_off" => ("desligar o Hub", String::new()),
         "hub_keep" => ("guardar imagem no Hub", get("name")),
+        "hub_sign" => ("assinar imagem", get("image")),
         "hub_remove" => ("apagar imagem do Hub", both("name", ":", "tag")),
         "hub_prune" => ("limpar o Hub", String::new()),
         "kube_on" => ("ligar o Kubernetes", String::new()),

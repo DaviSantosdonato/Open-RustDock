@@ -119,7 +119,27 @@ rustdock pull 10.0.0.5:5443/loja/web:1.0
 - Bloquear, remover, mudar o papel ou a equipe e trocar a senha valem na hora, até para quem está no meio de um download. `rustdock team password ana --tirar` só tira a senha. Ela vale enquanto a chave da pessoa valer.
 - O histórico do time mostra o que foi enviado, apagado e negado.
 - `rustdock hub on --local` fecha a porta do time, e `--porta-rede` muda a 5443. No Windows, deixe o aplicativo aberto: é ele que traz os outros computadores. Se o Windows perguntar, permita o acesso em redes privadas.
-- As imagens ainda não são assinadas nem passam por uma busca de falhas conhecidas.
+
+### Imagens assinadas
+
+Uma assinatura prova quem fez a imagem e que ninguém mexeu nela. Assine no seu Hub com um clique, no selo ao lado da versão, ou pelo terminal, em qualquer registro:
+
+```sh
+rustdock trust sign ghcr.io/loja/web:1.0
+rustdock trust key > loja.pub
+```
+
+O segundo comando guarda a sua chave pública, que não é segredo. Em outro computador, ela diz de quem aceitar imagens:
+
+```sh
+rustdock trust require "ghcr.io/loja/*" --chave loja.pub
+```
+
+- Dali em diante, as imagens com esse começo só baixam e só viram contêiner com a assinatura certa. Isso vale também no Compose, no Kubernetes, nos builds e para os programas do Docker. Os contêineres que já existem continuam.
+- `rustdock trust require "*"` vale para todas, inclusive as feitas aqui e as usadas pelo ID. `rustdock trust allow "library/*"` abre uma exceção. Para proteger de verdade, use `"*"` com exceções: a regra de um nome só vale para aquele nome.
+- `rustdock trust verify IMAGEM` diz quem assinou, e `rustdock trust ls` mostra as regras.
+- A chave que assina fica no cofre, junto com os [segredos](#segredos). Para assinar com outra, use `--chave arquivo.pem` (ECDSA P-256).
+- A assinatura mora no registro, ao lado da imagem, no formato clássico do cosign (`sha256-....sig`), e acompanha a imagem quando você a envia para outro lugar. As assinaturas sem chave do cosign (Sigstore) não são conferidas.
 
 ## Time
 
@@ -275,6 +295,7 @@ rustdock compose up -d
 | Imagens | `pull`, `push`, `search`, `build`, `images`, `tag`, `rmi`, `history`, `commit`, `save`, `load`, `export`, `import` |
 | Hub próprio | `hub` (`on`, `off`, `status`, `ls`, `push`, `rm`, `prune`) |
 | Time | `team` (`on`, `off`, `status`, `ls`, `add`, `role`, `group`, `renew`, `password`, `block`, `unblock`, `rm`, `sso`, `login`, `history`) |
+| Assinatura | `trust` (`key`, `sign`, `verify`, `require`, `allow`, `rm`, `ls`) |
 | Segredos | `secret` (`create`, `ls`, `inspect`, `rm`, `key`) |
 | Redes e volumes | `network` (com `connect` e `disconnect`), `volume` |
 | Outros computadores | `context` |
@@ -398,7 +419,7 @@ Para o aplicativo do Windows levar o motor dentro:
 
 O aplicativo conversa com o motor pela entrada e saída do programa, sem abrir portas. Os programas do Docker são atendidos por um socket no Linux e por um pipe no Windows, também sem portas. O Kubernetes, quando ligado, atende em `127.0.0.1:6443`, com HTTPS e chave, e só abre portas na rede se você convidar outro servidor. O seu Hub, quando ligado, atende em `127.0.0.1:5000`, só para este computador e sem senha: outros usuários da mesma máquina também chegam nele. Aberto para o time, ele atende também na 5443, com HTTPS e a senha de cada pessoa. A porta do time, quando ligada, atende na 2376, com HTTPS, e só aceita quem tem uma chave feita por este motor. No Windows, quando uma dessas duas está aberta na rede, o aplicativo atende no endereço do Windows e leva a conexão até o motor, sem ler o que passa.
 
-`cargo test --workspace --locked` roda os testes de código. Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `tela.sh` (o que o aplicativo pede ao motor), `construtor.sh`, `compose.sh`, `compose-mais.sh` (`include`, `watch` e os outros comandos), os `docker-*.sh`, `boot.sh`, `motor-dificil.sh`, `seg.sh` e os demais. O `hub.sh` testa o Hub próprio, o `hub-time.sh`, o Hub do time pela rede, o `ponte.sh`, a chegada pelo Windows, e o `equipe.sh`, os papéis do time, e o `equipes.sh`, a separação entre as equipes, com tentativas de burlar cada coisa, e o `empresa.sh`, o login da empresa; os cinco rodam sozinhos. O `segredos.sh` procura os valores em todo o disco, e roda sozinho também. O `atendente.sh` confere quem atende com o aplicativo aberto, fechado e atualizado; ele e o `servico.sh` rodam sozinhos. Os `motor-*`, `net` e `seg*` usam a mesma pasta e rodam um de cada vez; o `contextos.sh` imita o SSH dentro do mesmo Linux; o `plataformas.sh` precisa do cliente do Docker; o `docker-rede` e o `redes` rodam sozinhos, porque testes juntos podem repetir endereços; o `compose.sh` e o `compose-mais.sh` não rodam ao mesmo tempo, pelo mesmo motivo; o `carga.sh` (muitos contêineres; `bash testes/carga.sh 400`) e o `quedas.sh` também; os outros podem ir juntos, e no Windows o `bash testes/varios.sh docker-comandos comandos` faz isso. O `kubernetes.sh`, o `kubernetes-mais.sh`, o `kubernetes-rede.sh` (Ingress e NetworkPolicy) e o `kubernetes-tipos.sh` (CRD e escala automática) usam o `kubectl` oficial do Docker Desktop e rodam sozinhos. O `servidores.sh` junta três motores em redes separadas, também com o `kubectl`, e o `servidores-quedas.sh` derruba um de cada vez; os dois podem ir juntos. O `windows.sh` roda no Git Bash, com o aplicativo aberto e o `docker.exe` oficial, e o `windows-comando.sh` testa ali o comando `rustdock`. O `docker-api.sh` usa o cliente oficial do Docker, que precisa estar em `/var/tmp/ow-dock/docker-cli` (`docker` e `plugins/docker-compose`). O `compose.sh` e o `compose-mais.sh` criam uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apagam.
+`cargo test --workspace --locked` roda os testes de código. Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `tela.sh` (o que o aplicativo pede ao motor), `construtor.sh`, `compose.sh`, `compose-mais.sh` (`include`, `watch` e os outros comandos), os `docker-*.sh`, `boot.sh`, `motor-dificil.sh`, `seg.sh` e os demais. O `hub.sh` testa o Hub próprio, o `hub-time.sh`, o Hub do time pela rede, o `ponte.sh`, a chegada pelo Windows, o `assinatura.sh`, as imagens assinadas, e o `equipe.sh`, os papéis do time, e o `equipes.sh`, a separação entre as equipes, com tentativas de burlar cada coisa, e o `empresa.sh`, o login da empresa; os cinco rodam sozinhos. O `segredos.sh` procura os valores em todo o disco, e roda sozinho também. O `atendente.sh` confere quem atende com o aplicativo aberto, fechado e atualizado; ele e o `servico.sh` rodam sozinhos. Os `motor-*`, `net` e `seg*` usam a mesma pasta e rodam um de cada vez; o `contextos.sh` imita o SSH dentro do mesmo Linux; o `plataformas.sh` precisa do cliente do Docker; o `docker-rede` e o `redes` rodam sozinhos, porque testes juntos podem repetir endereços; o `compose.sh` e o `compose-mais.sh` não rodam ao mesmo tempo, pelo mesmo motivo; o `carga.sh` (muitos contêineres; `bash testes/carga.sh 400`) e o `quedas.sh` também; os outros podem ir juntos, e no Windows o `bash testes/varios.sh docker-comandos comandos` faz isso. O `kubernetes.sh`, o `kubernetes-mais.sh`, o `kubernetes-rede.sh` (Ingress e NetworkPolicy) e o `kubernetes-tipos.sh` (CRD e escala automática) usam o `kubectl` oficial do Docker Desktop e rodam sozinhos. O `servidores.sh` junta três motores em redes separadas, também com o `kubectl`, e o `servidores-quedas.sh` derruba um de cada vez; os dois podem ir juntos. O `windows.sh` roda no Git Bash, com o aplicativo aberto e o `docker.exe` oficial, e o `windows-comando.sh` testa ali o comando `rustdock`. O `docker-api.sh` usa o cliente oficial do Docker, que precisa estar em `/var/tmp/ow-dock/docker-cli` (`docker` e `plugins/docker-compose`). O `compose.sh` e o `compose-mais.sh` criam uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apagam.
 
 ## Documentação
 

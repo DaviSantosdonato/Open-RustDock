@@ -12,5 +12,6 @@ pub mod registry;
 pub mod secrets;
 pub mod service;
 pub mod system;
+pub mod trust;
 pub mod volumes;
 pub mod watch;
