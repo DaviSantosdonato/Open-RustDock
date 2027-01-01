@@ -72,7 +72,7 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 - [ ] Registro próprio para o time, na rede, com senha, assinatura e busca de falhas conhecidas.
 - [x] Usuários com papéis, chave própria para cada um e histórico de quem fez o quê (`rustdock team`).
 - [x] Equipes separadas: cada uma só vê e alcança o que é dela.
-- [ ] Login da empresa (OIDC e LDAP).
+- [x] Login da empresa (OIDC e LDAP), com o papel e a equipe pelos grupos de lá (`rustdock team sso`).
 - [x] Aguenta centenas de contêineres, programas mortos no meio, cadastro estragado e disco cheio (`testes/carga.sh` e `testes/quedas.sh`).
 - [ ] Teste com queda de energia de verdade e dias seguidos de uso.
 - [x] Métricas no formato do Prometheus.

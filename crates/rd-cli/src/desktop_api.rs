@@ -703,7 +703,7 @@ fn execute(request: Request) -> Result<Value> {
             json!({"message": format!("{}. A antiga parou de valer", key_ready(&Team::of(&engine).renew(&name, team::DAYS, folder.as_ref())?))})
         }
         Request::TeamRole { name, role } => {
-            Team::of(&engine).edit(&name, |u| u.role = role)?;
+            Team::of(&engine).set_role(&name, role)?;
             json!({"message": format!("{name} agora é {}", role.name())})
         }
         Request::TeamGroup { name, team } => {

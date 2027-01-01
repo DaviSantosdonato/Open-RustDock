@@ -115,6 +115,9 @@ impl App {
                 table.row(ui, &p, name, false, |ui, column| match column {
                     0 => {
                         ui.add(egui::Label::new(theme::strong(name, 14.0)).truncate());
+                        if user["company"] == true {
+                            theme::badge(ui, "Empresa", p.primary_subtle, p.primary_ink);
+                        }
                         if blocked {
                             theme::badge(ui, "Bloqueado", p.danger_subtle, p.danger_ink);
                         }
@@ -151,6 +154,10 @@ impl App {
         let (icon, about) = if blocked { (ph::LOCK_OPEN, "Desbloquear") } else { (ph::PROHIBIT, "Bloquear") };
         if theme::icon(ui, &p, icon, about).clicked() {
             self.act(ctx, name, about, json!({"action": "team_block", "name": name, "blocked": !blocked}));
+        }
+        // O papel, a equipe e a chave de quem entra pela empresa vêm de lá.
+        if user["company"] == true {
+            return;
         }
         let more = theme::icon(ui, &p, ph::DOTS_THREE_VERTICAL, "Mais");
         egui::Popup::menu(&more).show(|ui| {

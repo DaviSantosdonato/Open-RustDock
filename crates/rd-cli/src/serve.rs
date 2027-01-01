@@ -5,6 +5,7 @@
 mod buildkit;
 mod containers;
 pub mod create;
+mod entrance;
 pub mod exec;
 pub mod http;
 mod hub;

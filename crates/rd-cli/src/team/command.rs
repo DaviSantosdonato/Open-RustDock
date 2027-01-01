@@ -5,8 +5,9 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use rd_engine::Engine;
 
+use super::company::{Company, Kind};
 use super::{record, turn_off, turn_on, Role, Team, Wish};
-use crate::args::TeamCmd;
+use crate::args::{SsoArgs, SsoCmd, TeamCmd};
 use crate::output::Table;
 
 /// O horário daqui, sem os segundos quebrados.
@@ -30,6 +31,77 @@ fn tell_key(name: &str, folder: &std::path::Path) {
 /// No WSL, o Windows não deixa outros computadores chegarem.
 fn inside_windows() -> bool {
     std::fs::read_to_string("/proc/version").is_ok_and(|v| v.to_ascii_lowercase().contains("microsoft"))
+}
+
+fn secret(question: &str, stdin: bool) -> Result<String> {
+    if !stdin {
+        return rpassword::prompt_password(question).context("não deu para ler o segredo");
+    }
+    let mut text = String::new();
+    std::io::stdin().read_line(&mut text)?;
+    Ok(text.trim_end_matches(['\r', '\n']).into())
+}
+
+/// Confere com a empresa antes de guardar: um endereço errado só apareceria
+/// quando alguém tentasse entrar.
+fn start_sso(team: &Team, mut company: Company, more: SsoArgs) -> Result<i32> {
+    company.hours = more.horas;
+    company.rules = more.grupos.iter().map(|g| g.parse().with_context(|| format!("--grupo {g}"))).collect::<Result<_>>()?;
+    if let Some(file) = more.ca {
+        company.ca = std::fs::read_to_string(&file).with_context(|| format!("ler {}", file.display()))?;
+    }
+    company.check()?;
+    #[cfg(target_os = "linux")]
+    match company.kind {
+        Kind::Oidc => super::company::oidc::Provider::open(&company).map(drop)?,
+        Kind::Ldap => super::company::ldap::test(&company)?,
+    }
+    team.set_company(Some(&company))?;
+    println!("Login da empresa ligado.");
+    if company.rules.iter().any(|r| r.role == Role::Administrador) {
+        println!("Aviso: um administrador manda no computador inteiro, como o root.");
+    }
+    sso(team, SsoCmd::Status)
+}
+
+fn sso(team: &Team, command: SsoCmd) -> Result<i32> {
+    match command {
+        SsoCmd::Oidc { endereco, cliente, com_segredo, escopos, campo, mais } => {
+            let secret = if com_segredo { secret("Segredo do aplicativo: ", mais.senha_stdin)? } else { String::new() };
+            let company = Company { kind: Kind::Oidc, address: endereco.trim_end_matches('/').into(), secret, client: cliente, scopes: escopos, claim: campo, ..Default::default() };
+            return start_sso(team, company, mais);
+        }
+        SsoCmd::Ldap { endereco, base, conta, campo, mais } => {
+            let secret = if conta.is_empty() { String::new() } else { secret(&format!("Senha de {conta}: "), mais.senha_stdin)? };
+            let company = Company { kind: Kind::Ldap, address: endereco.trim_end_matches('/').into(), secret, base, account: conta, attribute: campo, ..Default::default() };
+            return start_sso(team, company, mais);
+        }
+        SsoCmd::Off => {
+            team.set_company(None)?;
+            println!("Login da empresa desligado. Quem entrou por ele saiu.");
+        }
+        SsoCmd::Status => {
+            let Some(company) = team.company() else {
+                println!("Login da empresa: desligado");
+                return Ok(1);
+            };
+            println!("Login da empresa: {}, cada entrada vale {} horas", company.address, company.hours);
+            for rule in &company.rules {
+                let group = if rule.team.is_empty() { String::new() } else { format!(", equipe {}", rule.team) };
+                println!("  {}: {}{group}", if rule.group == "*" { "qualquer pessoa" } else { &rule.group }, rule.role.name());
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let config = team.config();
+                let address = super::keys::addresses(&config).into_iter().skip(2).last().unwrap_or_else(|| "localhost".into());
+                println!("Para entrar, cada pessoa usa:\n  rustdock team login {address}:{} --confere {}", config.port, super::keys::own_print(&team.root)?);
+                if !config.on {
+                    println!("O acesso do time está desligado; ligue com: rustdock team on");
+                }
+            }
+        }
+    }
+    Ok(0)
 }
 
 pub fn run(engine: &Engine, command: TeamCmd) -> Result<i32> {
@@ -93,7 +165,7 @@ pub fn run(engine: &Engine, command: TeamCmd) -> Result<i32> {
             }
         }
         TeamCmd::Role { name, papel } => {
-            team.edit(&name, |u| u.role = papel)?;
+            team.set_role(&name, papel)?;
             println!("{name} agora é {}.", papel.name());
         }
         TeamCmd::Group { name, equipe } => {
@@ -123,6 +195,8 @@ pub fn run(engine: &Engine, command: TeamCmd) -> Result<i32> {
                 Ok(name.to_string())
             })
         }
+        TeamCmd::Sso(command) => return sso(&team, command),
+        TeamCmd::Login { .. } => unreachable!("atendido antes, sem motor"),
         TeamCmd::History { count, usuario, negados, json } => {
             let fits = |e: &record::Entry| usuario.as_ref().is_none_or(|u| e.who == *u) && (!negados || e.result == "negado");
             let list = record::last(engine.store.root(), count.max(1), fits);

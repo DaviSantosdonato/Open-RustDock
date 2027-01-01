@@ -196,6 +196,7 @@ impl Conn {
             415 => "Unsupported Media Type",
             416 => "Range Not Satisfiable",
             422 => "Unprocessable Entity",
+            429 => "Too Many Requests",
             503 => "Service Unavailable",
             _ => "Internal Server Error",
         };

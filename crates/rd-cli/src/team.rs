@@ -3,8 +3,10 @@
 //! pode em `serve/permit.rs` e o histórico em `team/record.rs`.
 
 pub mod command;
+pub mod company;
 #[cfg(target_os = "linux")]
 pub mod keys;
+pub mod login;
 pub mod record;
 
 use std::collections::BTreeMap;
@@ -88,6 +90,12 @@ pub struct User {
     pub key: String,
     /// O último dia da chave, como `2027-01-31`.
     pub until: String,
+    /// A hora exata do fim, em segundos, para quem entrou pela empresa.
+    #[serde(default)]
+    pub ends: i64,
+    /// Quem é a pessoa na empresa; vazio é quem foi criado aqui.
+    #[serde(default)]
+    pub company: String,
 }
 
 pub type Users = BTreeMap<String, User>;
@@ -123,6 +131,12 @@ pub fn keep_secret(file: &Path, bytes: &[u8]) -> Result<()> {
     #[cfg(not(unix))]
     write_atomic(file, bytes)?;
     Ok(())
+}
+
+/// O resumo que diz de quem é uma chave.
+pub fn print(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    hex::encode(sha2::Sha256::digest(bytes))
 }
 
 pub fn good_name(name: &str) -> bool {
@@ -199,7 +213,9 @@ impl Team {
     pub fn who(&self, key: &str, from: &str) -> Option<Who> {
         let (name, user) = self.users().ok()?.into_iter().find(|(_, u)| u.key == key)?;
         let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
-        (!user.blocked && today <= user.until).then(|| Who { name, role: user.role, team: user.team, from: from.into() })
+        let hired = user.company.is_empty() || self.company().is_some_and(|c| user.company.starts_with(&c.mark()));
+        let late = user.ends > 0 && chrono::Utc::now().timestamp() >= user.ends;
+        (!user.blocked && today <= user.until && !late && hired).then(|| Who { name, role: user.role, team: user.team, from: from.into() })
     }
 
     /// Cria a pessoa, ou troca a chave de quem já existe, e deixa os arquivos
@@ -215,10 +231,11 @@ impl Team {
             match (users.get_mut(name), new) {
                 (Some(_), Some(_)) => bail!("{name} já existe; para mudar o papel: rustdock team role {name} PAPEL"),
                 (None, None) => bail!("{name} não existe; veja quem há com: rustdock team ls"),
+                (Some(user), None) if !user.company.is_empty() => bail!("{name} entra pela empresa: a chave vem de lá"),
                 (Some(user), None) => (user.key, user.until) = (key, until),
                 (None, Some((role, team))) => {
                     let created = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-                    users.insert(name.into(), User { role, team: team.into(), blocked: false, created, key, until });
+                    users.insert(name.into(), User { role, team: team.into(), blocked: false, created, key, until, ends: 0, company: String::new() });
                 }
             }
             Ok(())
@@ -246,9 +263,22 @@ impl Team {
         })
     }
 
+    /// Foi criada aqui? O papel de quem vem da empresa é o dos grupos de lá.
+    fn own(&self, name: &str) -> Result<()> {
+        let hired = self.users()?.get(name).is_some_and(|u| !u.company.is_empty());
+        ensure!(!hired, "{name} entra pela empresa: o papel e a equipe vêm dos grupos de lá");
+        Ok(())
+    }
+
+    pub fn set_role(&self, name: &str, role: Role) -> Result<()> {
+        self.own(name)?;
+        self.edit(name, |u| u.role = role)
+    }
+
     /// Vazio tira a pessoa da equipe.
     pub fn group(&self, name: &str, team: &str) -> Result<()> {
         good_team(team)?;
+        self.own(name)?;
         self.edit(name, |u| u.team = team.into())
     }
 
@@ -280,7 +310,7 @@ impl Team {
             _ => state.state.as_str(),
         };
         let users: Vec<Value> = self.users()?.iter().map(|(name, u)| {
-            json!({"name": name, "role": u.role, "team": u.team, "blocked": u.blocked, "until": u.until, "created": u.created, "seen": seen.get(name)})
+            json!({"name": name, "role": u.role, "team": u.team, "blocked": u.blocked, "until": u.until, "created": u.created, "company": !u.company.is_empty(), "seen": seen.get(name)})
         }).collect();
         Ok(json!({"state": now, "error": state.error, "port": config.port, "open": config.open, "users": users, "history": self.root.parent().map_or(0, record::mark)}))
     }
@@ -353,7 +383,7 @@ mod tests {
     fn only_a_valid_key_opens() {
         let root = std::env::temp_dir().join(format!("rd-team-{}", random_hex(6)));
         let team = Team::at(&root);
-        let user = |key: &str, until: &str| User { role: Role::Operador, team: "loja".into(), blocked: false, created: String::new(), key: key.into(), until: until.into() };
+        let user = |key: &str, until: &str| User { role: Role::Operador, team: "loja".into(), blocked: false, created: String::new(), key: key.into(), until: until.into(), ends: 0, company: String::new() };
         team.change(|users| {
             users.insert("ana".into(), user("a", "2999-01-01"));
             users.insert("beto".into(), user("b", "2020-01-01"));
@@ -367,6 +397,17 @@ mod tests {
         team.edit("ana", |u| u.blocked = false).unwrap();
         team.remove("ana").unwrap();
         assert!(team.who("a", "").is_none() && team.remove("ana").is_err());
+        // Da empresa: cai na hora marcada e quando o login dela é desligado.
+        let hired = |ends: i64| team.change(|users| {
+            users.insert("lia".into(), User { ends, company: "https://e 7".into(), ..user("l", "2999-01-01") });
+            Ok(())
+        }).unwrap();
+        hired(i64::MAX);
+        assert!(team.who("l", "").is_none());
+        team.set_company(Some(&company::Company { address: "https://e".into(), ..Default::default() })).unwrap();
+        assert!(team.who("l", "").is_some() && team.set_role("lia", Role::Administrador).is_err());
+        hired(1);
+        assert!(team.who("l", "").is_none());
         // Um cadastro estragado não abre a porta para ninguém.
         std::fs::write(root.join("team").join("users.json"), "{").unwrap();
         assert!(team.who("b", "").is_none() && team.users().is_err());

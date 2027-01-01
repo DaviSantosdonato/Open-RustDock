@@ -1857,6 +1857,27 @@ pub enum TeamCmd {
         #[arg(value_name = "NOME", required = true)]
         names: Vec<String>,
     },
+    /// Entrada com a conta da empresa, por OIDC ou LDAP
+    #[command(subcommand)]
+    Sso(SsoCmd),
+    /// Entra em um servidor com a conta da empresa
+    Login {
+        /// Como servidor.empresa.com ou 10.0.0.5:2376
+        #[arg(value_name = "SERVIDOR")]
+        servidor: String,
+        /// O código do servidor, que quem cuida dele informa
+        #[arg(long, value_name = "CÓDIGO")]
+        confere: Option<String>,
+        /// O seu usuário na empresa (LDAP)
+        #[arg(short, long, value_name = "NOME")]
+        usuario: Option<String>,
+        /// Lê a senha da entrada, em vez de perguntar (LDAP)
+        #[arg(long)]
+        senha_stdin: bool,
+        /// Onde deixar a chave (padrão: uma pasta só deste servidor)
+        #[arg(long, value_name = "PASTA")]
+        pasta: Option<PathBuf>,
+    },
     /// Mostra quem fez o quê
     History {
         /// Quantos mostrar
@@ -1872,6 +1893,67 @@ pub enum TeamCmd {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(Debug, Args)]
+pub struct SsoArgs {
+    /// Quem entra e como: GRUPO=papel ou GRUPO=papel:equipe. Pode repetir; vale o primeiro que servir. O grupo * é qualquer pessoa
+    #[arg(long = "grupo", value_name = "GRUPO=PAPEL", required = true)]
+    pub grupos: Vec<String>,
+    /// Por quantas horas vale cada entrada
+    #[arg(long, default_value_t = 12)]
+    pub horas: u32,
+    /// Certificado da autoridade da empresa, se o sistema não a conhece
+    #[arg(long, value_name = "ARQUIVO")]
+    pub ca: Option<PathBuf>,
+    /// Lê o segredo da entrada, em vez de perguntar
+    #[arg(long)]
+    pub senha_stdin: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SsoCmd {
+    /// Liga com OpenID Connect: Keycloak, Entra ID, Okta e outros
+    Oidc {
+        /// O endereço do login, como https://login.empresa.com/realms/x
+        #[arg(long, value_name = "ENDEREÇO")]
+        endereco: String,
+        /// O ID do aplicativo criado lá
+        #[arg(long, value_name = "ID")]
+        cliente: String,
+        /// O aplicativo também tem um segredo
+        #[arg(long)]
+        com_segredo: bool,
+        /// O que pedir, separado por espaços
+        #[arg(long, default_value = "openid profile email")]
+        escopos: String,
+        /// O campo que traz os grupos da pessoa
+        #[arg(long, default_value = "groups")]
+        campo: String,
+        #[command(flatten)]
+        mais: SsoArgs,
+    },
+    /// Liga com LDAP: Active Directory, OpenLDAP e outros
+    Ldap {
+        /// ldaps://servidor, ou ldap://servidor com StartTLS
+        #[arg(long, value_name = "ENDEREÇO")]
+        endereco: String,
+        /// Onde procurar, como dc=empresa,dc=com
+        #[arg(long, value_name = "NOME")]
+        base: String,
+        /// A conta que faz a procura; a senha dela é pedida
+        #[arg(long, value_name = "NOME", default_value = "", hide_default_value = true)]
+        conta: String,
+        /// O campo com o nome de usuário (no Active Directory, sAMAccountName)
+        #[arg(long, default_value = "uid")]
+        campo: String,
+        #[command(flatten)]
+        mais: SsoArgs,
+    },
+    /// Diz como está e o código que as pessoas conferem
+    Status,
+    /// Desliga; quem entrou por ele sai na hora
+    Off,
 }
 
 #[derive(Debug, Subcommand)]

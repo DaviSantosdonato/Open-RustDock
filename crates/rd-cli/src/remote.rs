@@ -29,6 +29,7 @@ pub fn stays_here(command: &Cmd) -> bool {
     match command {
         Cmd::Update(a) => a.containers.is_empty(),
         Cmd::Context(_) | Cmd::Version | Cmd::Serve { .. } | Cmd::Service { .. } | Cmd::Dial { .. } | Cmd::DesktopApi | Cmd::EngineReplace => true,
+        Cmd::Team(crate::args::TeamCmd::Login { .. }) => true,
         Cmd::Remote(_) | Cmd::Supervise { .. } | Cmd::Init | Cmd::ExecInternal => true,
         _ => false,
     }

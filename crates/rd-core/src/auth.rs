@@ -122,6 +122,11 @@ pub fn from_header(text: &str) -> Option<(String, String)> {
     Some((field("username"), field("password"))).filter(|(user, _)| !user.is_empty())
 }
 
+/// O base64 dos endereços, com `-` e `_`.
+pub fn decode_url(text: &str) -> Option<Vec<u8>> {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(text.trim_end_matches('=')).ok()
+}
+
 pub fn encode(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }

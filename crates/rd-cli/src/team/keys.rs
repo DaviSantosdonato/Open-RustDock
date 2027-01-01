@@ -12,9 +12,8 @@ use rcgen::{date_time_ymd, BasicConstraints, CertificateParams, DnType, Extended
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::WebPkiClientVerifier;
 use rustls::{RootCertStore, ServerConfig};
-use sha2::{Digest, Sha256};
 
-use super::{keep_secret, Config};
+use super::{keep_secret, print, Config};
 
 fn authority() -> CertificateParams {
     let mut p = CertificateParams::default();
@@ -44,11 +43,6 @@ fn own_authority(root: &Path) -> Result<(String, KeyPair)> {
         Ok(())
     })?;
     made.context("nada foi feito")?
-}
-
-/// O resumo que diz de quem é uma chave.
-pub fn print(certificate: &[u8]) -> String {
-    hex::encode(Sha256::digest(certificate))
 }
 
 fn day(p: &mut CertificateParams, days: u32) -> chrono::NaiveDate {
@@ -97,8 +91,21 @@ fn own_ips() -> Vec<Ipv4Addr> {
     found
 }
 
-/// Faz a chave de uma pessoa e a deixa em `folder`. Aqui só fica o resumo.
-pub fn for_user(root: &Path, name: &str, days: u32, folder: &Path, config: &Config) -> Result<(String, String)> {
+/// Uma chave de pessoa. Aqui só fica o resumo dela.
+pub struct Made {
+    pub ca: String,
+    pub cert: String,
+    pub key: String,
+    pub print: String,
+    pub until: String,
+}
+
+/// O certificado da nossa autoridade, para conferir com quem se fala.
+pub fn own_print(root: &Path) -> Result<String> {
+    Ok(print(own_authority(root)?.0.trim().as_bytes()))
+}
+
+pub fn make(root: &Path, name: &str, days: u32) -> Result<Made> {
     let (ca, ca_key) = own_authority(root)?;
     let mut p = CertificateParams::default();
     p.distinguished_name.push(DnType::CommonName, name);
@@ -107,27 +114,35 @@ pub fn for_user(root: &Path, name: &str, days: u32, folder: &Path, config: &Conf
     let until = day(&mut p, days);
     let pair = KeyPair::generate()?;
     let cert = p.signed_by(&pair, &Issuer::new(authority(), ca_key))?;
+    Ok(Made { ca, cert: cert.pem(), key: pair.serialize_pem(), print: print(cert.der()), until: until.format("%Y-%m-%d").to_string() })
+}
+
+/// Faz a chave e a deixa em `folder`.
+pub fn for_user(root: &Path, name: &str, days: u32, folder: &Path, config: &Config) -> Result<(String, String)> {
+    let made = make(root, name, days)?;
+    let until = chrono::NaiveDate::parse_from_str(&made.until, "%Y-%m-%d")?;
     let address = addresses(config).into_iter().skip(2).last().unwrap_or_else(|| "localhost".into());
     let port = config.port;
     let help = format!(
         "Chave de {name} para o Open RustDock\n\nEsta pasta vale como uma senha: não mande por grupo nem guarde em lugar público.\nVale até {}.\n\nCom o programa docker, no Linux ou no macOS:\n\n  export DOCKER_HOST=tcp://{address}:{port} DOCKER_TLS_VERIFY=1 DOCKER_CERT_PATH=\"$PWD\"\n  docker ps\n\nNo PowerShell do Windows:\n\n  $env:DOCKER_HOST=\"tcp://{address}:{port}\"; $env:DOCKER_TLS_VERIFY=\"1\"; $env:DOCKER_CERT_PATH=\"$PWD\"\n  docker ps\n\nSe {address} não for o endereço certo, pergunte a quem cuida do servidor.\n",
         until.format("%d/%m/%Y")
     );
-    let made = (|| {
-        keep_secret(&folder.join("ca.pem"), ca.as_bytes())?;
-        keep_secret(&folder.join("cert.pem"), cert.pem().as_bytes())?;
-        keep_secret(&folder.join("key.pem"), pair.serialize_pem().as_bytes())?;
+    let saved = (|| {
+        keep_secret(&folder.join("ca.pem"), made.ca.as_bytes())?;
+        keep_secret(&folder.join("cert.pem"), made.cert.as_bytes())?;
+        keep_secret(&folder.join("key.pem"), made.key.as_bytes())?;
         keep_secret(&folder.join("LEIA-ME.txt"), help.as_bytes())
     })();
-    if made.is_err() {
+    if saved.is_err() {
         let _ = std::fs::remove_dir_all(folder);
     }
-    made.with_context(|| format!("guardar a chave em {}", folder.display()))?;
-    Ok((print(cert.der()), until.format("%Y-%m-%d").to_string()))
+    saved.with_context(|| format!("guardar a chave em {}", folder.display()))?;
+    Ok((made.print, made.until))
 }
 
-/// O lado do motor. Só passa daqui quem tem uma chave assinada por nós.
-pub fn server(root: &Path, config: &Config) -> Result<Arc<ServerConfig>> {
+/// O lado do motor. Só passa daqui quem tem uma chave assinada por nós ou,
+/// com o login da empresa, quem não tem nenhuma e vai pedir uma.
+pub fn server(root: &Path, config: &Config, login: bool) -> Result<Arc<ServerConfig>> {
     let (ca, ca_key) = own_authority(root)?;
     let mut p = CertificateParams::default();
     p.distinguished_name.push(DnType::CommonName, "open-rustdock");
@@ -148,7 +163,8 @@ pub fn server(root: &Path, config: &Config) -> Result<Arc<ServerConfig>> {
     }
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let verifier = WebPkiClientVerifier::builder_with_provider(roots.into(), provider.clone()).build()?;
+    let verifier = WebPkiClientVerifier::builder_with_provider(roots.into(), provider.clone());
+    let verifier = if login { verifier.allow_unauthenticated() } else { verifier }.build()?;
     let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(pair.serialize_der()));
     let mut config = ServerConfig::builder_with_provider(provider).with_safe_default_protocol_versions()?.with_client_cert_verifier(verifier).with_single_cert(vec![cert.der().clone()], key)?;
     config.alpn_protocols = vec![b"http/1.1".to_vec()];

@@ -9,10 +9,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use rustls::ServerConfig;
-use tokio::io::{copy, split, AsyncWriteExt};
+use tokio::io::{copy, split, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
 
+use super::entrance::{self, Entrance};
 use super::http::Conn;
 use super::{attend, Api};
 use crate::hub::State;
@@ -28,6 +29,9 @@ struct Door {
     hello: Semaphore,
     /// Quando cada chave recusada foi anotada, para não encher o histórico.
     refused: Mutex<HashMap<String, Instant>>,
+    entrance: Entrance,
+    /// Quantos sem chave podem estar aqui ao mesmo tempo.
+    strangers: Semaphore,
 }
 
 /// Liga e desliga conforme o que está pedido no arquivo.
@@ -62,12 +66,15 @@ pub fn watch(api: &Arc<Api>) {
 fn open(api: &Arc<Api>, team: &Team, listener: TcpListener, config: &Config, ready: impl FnOnce()) -> Result<()> {
     listener.set_nonblocking(true)?;
     let mut addresses = keys::addresses(config);
+    let mut login = team.company().is_some();
     let door = Arc::new(Door {
         api: api.clone(),
         team: Team { root: team.root.clone() },
-        tls: RwLock::new(keys::server(&team.root, config)?),
+        tls: RwLock::new(keys::server(&team.root, config, login)?),
         hello: Semaphore::new(128),
         refused: Mutex::default(),
+        entrance: Entrance::default(),
+        strangers: Semaphore::new(32),
     });
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let listener = {
@@ -89,9 +96,10 @@ fn open(api: &Arc<Api>, team: &Team, listener: TcpListener, config: &Config, rea
         std::thread::sleep(EVERY);
         turns += 1;
         // O computador pode ganhar outro endereço: o certificado acompanha.
-        if turns % 20 == 0 && keys::addresses(config) != addresses {
-            if let Ok(new) = keys::server(&team.root, config) {
-                addresses = keys::addresses(config);
+        let wanted = team.company().is_some();
+        if wanted != login || turns % 20 == 0 && keys::addresses(config) != addresses {
+            if let Ok(new) = keys::server(&team.root, config, wanted) {
+                (addresses, login) = (keys::addresses(config), wanted);
                 *door.tls.write().unwrap() = new;
             }
         }
@@ -110,7 +118,12 @@ async fn welcome(door: Arc<Door>, client: TcpStream, from: String) {
     let Ok(turn) = door.hello.acquire().await else { return };
     let Ok(Ok(client)) = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(client)).await else { return };
     drop(turn);
-    let Some(key) = client.get_ref().1.peer_certificates().and_then(|c| c.first()).map(|c| keys::print(c)) else { return };
+    let Some(key) = client.get_ref().1.peer_certificates().and_then(|c| c.first()).map(|c| crate::team::print(c)) else {
+        // A empresa pode demorar a responder, mas ninguém fica aqui para sempre.
+        let Ok(_turn) = door.strangers.try_acquire() else { return };
+        let _ = tokio::time::timeout(Duration::from_secs(60), stranger(&door, client, from)).await;
+        return;
+    };
     let who = door.team.who(&key, &from);
 
     let Ok((ours, theirs)) = UnixStream::pair() else { return };
@@ -158,9 +171,35 @@ async fn welcome(door: Arc<Door>, client: TcpStream, from: String) {
     }
 }
 
+/// Sem chave: só dá para pedir uma, pelo login da empresa.
+async fn stranger(door: &Arc<Door>, client: tokio_rustls::server::TlsStream<TcpStream>, from: String) {
+    if door.team.company().is_none() {
+        return;
+    }
+    let Ok((ours, theirs)) = UnixStream::pair() else { return };
+    let Ok(Ok(ours)) = ours.set_nonblocking(true).map(|()| tokio::net::UnixStream::from_std(ours)) else { return };
+    let its = door.clone();
+    std::thread::spawn(move || its.entrance.attend(its.api.engine.store.root(), &its.team, theirs, &from));
+    let ((from_client, mut to_client), (mut from_engine, mut to_engine)) = (split(client), ours.into_split());
+    let up = async {
+        let _ = copy(&mut from_client.take(entrance::MOST_BYTES), &mut to_engine).await;
+        let _ = to_engine.shutdown().await;
+        std::future::pending::<()>().await;
+    };
+    let down = async {
+        let _ = copy(&mut from_engine, &mut to_client).await;
+        let _ = to_client.shutdown().await;
+    };
+    tokio::select! {
+        () = up => {}
+        () = down => {}
+    }
+}
+
 /// A chave é nossa, mas não vale mais.
 fn refuse(door: &Door, mut stream: UnixStream, key: &str, from: &str) {
     let name = door.team.users().ok().and_then(|users| users.into_iter().find(|(_, u)| u.key == key)).map_or("chave antiga".to_string(), |(name, _)| name);
+    let hired = door.team.users().ok().and_then(|users| users.get(&name).map(|u| !u.company.is_empty())).unwrap_or_default();
     let fresh = {
         let mut refused = door.refused.lock().unwrap();
         refused.retain(|_, when| when.elapsed() < Duration::from_secs(60));
@@ -173,7 +212,7 @@ fn refuse(door: &Door, mut stream: UnixStream, key: &str, from: &str) {
     // Responder antes de ler derrubaria a conexão no meio do pedido.
     if let Ok(mut conn) = stream.try_clone().and_then(Conn::new) {
         let _ = conn.next_request();
-        let _ = conn.json(403, &serde_json::json!({"message": "a sua chave não vale mais aqui; peça outra a quem cuida do servidor"}));
+        let _ = conn.json(403, &serde_json::json!({"message": if hired { "a sua chave não vale mais aqui; entre de novo com rustdock team login" } else { "a sua chave não vale mais aqui; peça outra a quem cuida do servidor" }}));
     }
     let _ = stream.flush();
 }

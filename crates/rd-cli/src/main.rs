@@ -118,6 +118,11 @@ fn obey(command: Cmd, context: Option<String>) -> Result<i32> {
             Ok(1)
         }
         Cmd::Hub(c) => hub::run(&engine()?, c),
+        // É de quem entra no servidor de outro: não precisa de motor aqui.
+        Cmd::Team(args::TeamCmd::Login { servidor, confere, usuario, senha_stdin, pasta }) => {
+            let folder = pasta.unwrap_or_else(|| team::login::folder(&servidor));
+            team::login::run(&team::login::Ask { server: servidor, print: confere, user: usuario, password_stdin: senha_stdin, folder })
+        }
         Cmd::Team(c) => team::command::run(&engine()?, c),
         Cmd::Context(c) => context::run(c, context),
         Cmd::Remote(c) => remote::there::run(c, |words| act(["--context".into(), context::HERE.into()].into_iter().chain(words).collect())),

@@ -16,7 +16,7 @@ use windows_sys::Win32::System::JobObjects::{
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
 };
 
-use crate::args::{Cmd, CommonRunArgs, ComposeCmd, CpArgs, KubeCmd, TeamCmd};
+use crate::args::{Cmd, CommonRunArgs, ComposeCmd, CpArgs, KubeCmd, SsoArgs, SsoCmd, TeamCmd};
 use crate::context::HERE;
 use crate::parse::{self, Source};
 use crate::remote::{swap, swap_loose};
@@ -230,6 +230,7 @@ fn paths(command: &Cmd, args: &mut Vec<String>) -> Result<()> {
             Ok(())
         }
         Cmd::Team(TeamCmd::Add { pasta: Some(folder), .. } | TeamCmd::Renew { pasta: Some(folder), .. }) => change(&["--pasta"], &text(folder), moved(&text(folder))?),
+        Cmd::Team(TeamCmd::Sso(SsoCmd::Oidc { mais: SsoArgs { ca: Some(file), .. }, .. } | SsoCmd::Ldap { mais: SsoArgs { ca: Some(file), .. }, .. })) => change(&["--ca"], &text(file), moved(&text(file))?),
         Cmd::Kube(KubeCmd::Apply { file, .. } | KubeCmd::Delete { file: Some(file), .. }) => change(&["--file", "-f"], file, moved(file)?),
         _ => Ok(()),
     }
@@ -298,6 +299,7 @@ mod tests {
             (r"save -o C:\a.tar alpine", "save -o /mnt/c/a.tar alpine"),
             (r"kube apply -f .\k\a.yaml", "kube apply -f ./k/a.yaml"),
             (r"team add ana --pasta C:\x", "team add ana --pasta /mnt/c/x"),
+            (r"team sso ldap --endereco ldaps://x --base dc=x --grupo *=leitor --ca C:\x", "team sso ldap --endereco ldaps://x --base dc=x --grupo *=leitor --ca /mnt/c/x"),
             (r"exec site type C:\a", r"exec site type C:\a"),
         ] {
             let mut args: Vec<String> = given.split(' ').map(String::from).collect();
