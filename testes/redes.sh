@@ -35,8 +35,9 @@ tem "interna não publica" "$($R run --rm --network fechada -p 127.0.0.1:18777:8
 $R run -d --name duas --network fechada --network fixa alpine sleep 90 >/dev/null; quero "interna mais outra sai pela outra" "$(pinga duas 10.77.0.2) $(pinga duas i1)" "sim sim"
 $R network disconnect fixa duas; quero "e deixa de sair" "$(pinga duas 10.77.0.2) $(pinga duas i1)" "nao sim"; $R network connect fixa duas; quero "e volta a sair" "$(pinga duas 10.77.0.2)" sim
 # gateway isolado: nem o computador é alcançado, mesmo criando rota
+nuas(){ ip -o link | grep -o 'rdbr[0-9a-f]*' | sort -u | while read b; do ip -4 -o addr show $b | grep -q inet || echo $b; done; }; ANTES=$(nuas)
 $R network create --internal --ipv6 --subnet 10.72.0.0/24 -o gateway_mode_ipv4=isolated -o gateway_mode_ipv6=isolated selada >/dev/null; liga z1 --network selada; $R run -d --name z2 --network selada --cap-add NET_ADMIN alpine sleep 90 >/dev/null
-BR=$(ip -o link | grep -o 'rdbr[0-9a-f]*' | sort -u | while read b; do ip -4 -o addr show $b | grep -q inet || echo $b; done)
+BR=$(nuas | grep -vxF -e "${ANTES:-nenhuma}")
 quero "isolada: sem endereço na bridge" "$(echo $BR | wc -w) $(ip -o addr show $BR | wc -l)" "1 0"
 quero "isolada: vizinho sim, computador não" "$(pinga z1 z2) $(pinga z1 10.72.0.1)" "sim nao"
 $R exec z2 ip route add default dev eth0; $R exec i2 true; $R exec fura ip route replace 10.77.0.0/24 dev eth0

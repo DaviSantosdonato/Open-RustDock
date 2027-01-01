@@ -1,6 +1,7 @@
 # Vários gerentes: quem manda cai, perde o cabo, volta ou vai embora, e o
 # cluster continua. Cada servidor é uma rede separada dentro deste Linux, com
-# motor e dados próprios. PARTE=1 são as quedas; PARTE=2, o cabo e as saídas; PARTE=3, quedas em série.
+# motor e dados próprios. PARTE=1 são as quedas; PARTE=3, quedas em série; PARTE=2, o cabo
+# e as saídas, que desmontam o cluster e por isso ficam no fim.
 export RUSTDOCK_KEY_DIR=/var/tmp/ow-dock/cofres; R=/var/tmp/ow-dock/src/target/debug/rustdock; cd /var/tmp/ow-dock || exit 1
 rm -rf casa-sg0 casa-sg1 casa-sg2 casa-sg3 cx-sg; for i in 0 1 2 3; do cp -a semente casa-sg$i; mkdir -p cx-sg/s$i; done; falhas=0; PARTE=${PARTE:-123}
 quero(){ if [ "$2" = "$3" ]; then echo "ok    $1 (${SECONDS}s)"; else falhas=$((falhas+1)); echo "FALHA $1: veio [$2], queria [$3]"; fi; }
@@ -79,7 +80,7 @@ if [[ $PARTE = *1* ]]; then
 M=$(manda 0); O=$(outro $M); ANTES=$(for i in 0 1 2 3; do web_em $i; done)
 (for n in $(seq 1 400); do echo -e "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: g$n}\ndata: {n: \"$n\"}" | em $O timeout 25 $R kube apply -f - 2>&1 | grep -q criado && echo g$n; [ -e cx-sg/chega ] && break; done > cx-sg/certos.txt) & F=$!
 sleep 3; mata $M; C=$(date +%s%N)
-until [ -n "$(manda $O)" ]; do sleep 0.1; done; T=$((($(date +%s%N)-C)/1000000)); echo "      outro assumiu em ${T} ms"
+I=$SECONDS; until [ -n "$(manda $O)" ] || [ $((SECONDS-I)) -gt 40 ]; do sleep 0.1; done; T=$((($(date +%s%N)-C)/1000000)); echo "      outro assumiu em ${T} ms"
 quero "outro assume em menos de 15 segundos" "$([ $T -lt 15000 ] && echo sim)" sim
 quero "e não é o que caiu" "$([ "$(manda $O)" != $M ] && echo sim)" sim
 sleep 4; touch cx-sg/chega; wait $F
@@ -103,6 +104,17 @@ tem "e não grava" "$(echo -e 'apiVersion: v1\nkind: ConfigMap\nmetadata: {name:
 quero "mas o que roda continua" "$(for i in 0 1 2 3; do web_em $i; done)" "$ANTES"
 ate "e atende" "curl -s -m2 http://10.79.0.13:30879 | tr -d '\0' | grep -c ." 1
 liga $A; liga $B; V=120 ate "voltam e o cluster também" "prontos $M" 3; quero "sem o que foi recusado" "$(k $M get cm | grep -c perdido)" 0
+fi
+
+if [[ $PARTE = *3* ]]; then
+# Quatro quedas seguidas de quem manda, com três filas de gravação.
+V=120 ate "todos prontos" 'prontos 0' 3; ANTES=$(web_em 3)
+fila(){ for n in $(seq 1 2000); do [ -e cx-sg/chega3 ] && break; echo -e "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: f$1-$n}" | em $1 timeout 15 $R kube apply -f - 2>&1 | grep -q criado && echo f$1-$n; done > cx-sg/fila$1.txt; }
+fila 0 & F0=$!; fila 1 & F1=$!; fila 2 & F2=$!
+for v in 1 2 3 4; do sleep 2; M=$(for i in 0 1 2; do manda $i; done | head -1); mata $M; O=$(outro $M); I=$SECONDS; until N=$(manda $O); [ -n "$N" ] && [ "$N" != "$M" ]; do sleep 0.2; [ $((SECONDS-I)) -gt 30 ] && break; done; quero "queda $v: outro assumiu" "$([ $((SECONDS-I)) -lt 15 ] && echo sim)" sim; liga $M; V=160 ate "queda $v: o que caiu voltou" "prontos $O" 3; done
+touch cx-sg/chega3; wait $F0 $F1 $F2; cat cx-sg/fila[012].txt | sort > cx-sg/f.txt; echo "      $(wc -l < cx-sg/f.txt) gravações confirmadas"
+for i in 0 1 2; do quero "nada se perdeu, visto do $i" "$(k $i get cm | grep '^f' | cut -d' ' -f1 | sort | comm -23 cx-sg/f.txt - | wc -l)" 0; done
+quero "foram muitas" "$([ $(wc -l < cx-sg/f.txt) -gt 60 ] && echo sim)" sim; quero "e os programas nem perceberam" "$(web_em 3)" "$ANTES"
 fi
 
 if [[ $PARTE = *2* ]]; then
@@ -130,15 +142,5 @@ tem "não apaga tudo com outro gerente lá" "$(k $M reset --sim)" "há outros ge
 tem "a cópia sai" "$(em $Q timeout 100 $R kube leave 2>&1 < /dev/null)" "saiu do cluster"
 tem "o último não sai" "$(k $M leave)" "único gerente"
 em $M timeout 100 $R kube reset --sim >/dev/null 2>&1 < /dev/null; ate "mas pode começar de novo" "k $M get nodes | grep -c ' Ready '" 1; quero "vazio" "$(k $M get deploy | grep -c web)" 0
-fi
-if [[ $PARTE = *3* ]]; then
-# Quatro quedas seguidas de quem manda, com três filas de gravação.
-V=120 ate "todos prontos" 'prontos 0' 3; ANTES=$(web_em 3)
-fila(){ for n in $(seq 1 2000); do [ -e cx-sg/chega3 ] && break; echo -e "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: f$1-$n}" | em $1 timeout 15 $R kube apply -f - 2>&1 | grep -q criado && echo f$1-$n; done > cx-sg/fila$1.txt; }
-fila 0 & F0=$!; fila 1 & F1=$!; fila 2 & F2=$!
-for v in 1 2 3 4; do sleep 2; M=$(for i in 0 1 2; do manda $i; done | head -1); mata $M; O=$(outro $M); I=$SECONDS; until N=$(manda $O); [ -n "$N" ] && [ "$N" != "$M" ]; do sleep 0.2; [ $((SECONDS-I)) -gt 30 ] && break; done; quero "queda $v: outro assumiu" "$([ $((SECONDS-I)) -lt 15 ] && echo sim)" sim; liga $M; V=160 ate "queda $v: o que caiu voltou" "prontos $O" 3; done
-touch cx-sg/chega3; wait $F0 $F1 $F2; cat cx-sg/fila[012].txt | sort > cx-sg/f.txt; echo "      $(wc -l < cx-sg/f.txt) gravações confirmadas"
-for i in 0 1 2; do quero "nada se perdeu, visto do $i" "$(k $i get cm | grep '^f' | cut -d' ' -f1 | sort | comm -23 cx-sg/f.txt - | wc -l)" 0; done
-quero "foram muitas" "$([ $(wc -l < cx-sg/f.txt) -gt 60 ] && echo sim)" sim; quero "e os programas nem perceberam" "$(web_em 3)" "$ANTES"
 fi
 echo "FALHAS: $falhas"

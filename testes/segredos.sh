@@ -47,7 +47,7 @@ tem "ana apaga" "$(api ana DELETE /secrets/da-ana)" " 204"
 # contas dos registros e login da empresa
 echo '{"auths":{"antigo.com":{"auth":"'$(printf 'eu:conta-antiga-9' | base64)'","username":"eu"}}}' > $C/config.json; $R logout outro.com >/dev/null 2>&1; quero "conta antiga vai para o cofre" "$(acha 'eu:conta-antiga-9')" ""; tem "e continua lá" "$(cat $C/config.json)" '"sealed": "cofre1:'
 # kubernetes
-$R kube on >/dev/null 2>&1; cat > $T/k.yaml <<'Y'
+$R kube on --porta 7449 --rede 10.248.0.0/16 --servicos 10.96.0.0/16 >/dev/null 2>&1; cat > $T/k.yaml <<'Y'
 apiVersion: v1
 kind: Secret
 metadata: {name: s, annotations: {copia: kube-escondido-77}}
