@@ -38,7 +38,12 @@ struct State {
     version: u64,
     changes: VecDeque<Change>,
     unsaved: bool,
+    /// Só em quem entrou no cluster de outro: o que falta contar ao gerente.
+    pending: Option<Pending>,
 }
+
+/// Como um pod daqui está, ou nada se ele já saiu, com o número dele.
+pub type Pending = BTreeMap<(String, String), (String, Option<Value>)>;
 
 pub struct Store {
     file: PathBuf,
@@ -92,6 +97,13 @@ fn version_of(v: &Value) -> &str {
 }
 
 impl Store {
+    /// A cópia do que o gerente guarda: o que mudar aqui vai para ele.
+    pub fn open_mirror(file: PathBuf, root: PathBuf) -> Result<Store> {
+        let store = Store::open(file, root)?;
+        store.lock().pending = Some(Pending::new());
+        Ok(store)
+    }
+
     pub fn open(file: PathBuf, root: PathBuf) -> Result<Store> {
         let mut saved: Value = match std::fs::read(&file) {
             Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| format!("ler {}", file.display()))?,
@@ -118,7 +130,7 @@ impl Store {
         }
         // Quem acompanhava antes de desligar não pode achar que não perdeu nada.
         let version = saved["version"].as_u64().unwrap_or(0) + 1000;
-        Ok(Store { file, root, state: Mutex::new(State { objects, version, changes: VecDeque::new(), unsaved }), changed: Condvar::new() })
+        Ok(Store { file, root, state: Mutex::new(State { objects, version, changes: VecDeque::new(), unsaved, pending: None }), changed: Condvar::new() })
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -175,8 +187,15 @@ impl Store {
     }
 
     fn note(&self, state: &mut State, kind: &'static Kind, what: &'static str, mut object: Value) -> Value {
+        if let Some(pending) = state.pending.as_mut().filter(|_| kind.id == "Pod") {
+            pending.insert((space(&object).into(), name(&object).into()), (uid(&object).into(), (what != "DELETED").then(|| object["status"].clone())));
+        }
+        object["metadata"]["resourceVersion"] = json!((state.version + 1).to_string());
+        self.announce(state, kind, what, object)
+    }
+
+    fn announce(&self, state: &mut State, kind: &'static Kind, what: &'static str, object: Value) -> Value {
         state.version += 1;
-        object["metadata"]["resourceVersion"] = json!(state.version.to_string());
         state.changes.push_back(Change { version: state.version, kind, what, object: object.clone() });
         if state.changes.len() > MEMORY {
             state.changes.pop_front();
@@ -184,6 +203,64 @@ impl Store {
         state.unsaved = true;
         self.changed.notify_all();
         object
+    }
+
+    /// Fica igual ao que o gerente mandou. De um pod daqui, `node`, o estado
+    /// que vale é o nosso.
+    pub fn mirror(&self, node: &str, set: &[Value], gone: &[(String, String, String)], whole: bool) {
+        let mut state = self.lock();
+        let mut seen = std::collections::HashSet::new();
+        for o in set {
+            let Some(kind) = kinds::of_object(o) else { continue };
+            let key = (kind.id, space(o).to_string(), name(o).to_string());
+            let (mut new, old) = (o.clone(), state.objects.get(&key));
+            if let Some(old) = old.filter(|old| kind.id == "Pod" && uid(old) == uid(o) && text(o, "/spec/nodeName") == node && !old["status"].is_null()) {
+                new["status"] = old["status"].clone();
+            }
+            seen.insert(key.clone());
+            if old != Some(&new) {
+                let what = if old.is_some() { "MODIFIED" } else { "ADDED" };
+                let new = self.announce(&mut state, kind, what, new);
+                state.objects.insert(key, new);
+            }
+        }
+        let named = gone.iter().filter_map(|(kind, ns, name)| Some((kinds::find(kind)?.id, ns.clone(), name.clone())));
+        let left: Vec<Key> = if whole { state.objects.keys().filter(|k| !seen.contains(*k)).cloned().collect() } else { named.collect() };
+        for key in left {
+            if let (Some(old), Some(kind)) = (state.objects.remove(&key), kinds::find(key.0)) {
+                self.announce(&mut state, kind, "DELETED", old);
+            }
+        }
+    }
+
+    pub fn pending(&self) -> bool {
+        self.lock().pending.as_ref().is_some_and(|p| !p.is_empty())
+    }
+
+    pub fn take_pending(&self) -> Pending {
+        self.lock().pending.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// Não deu para contar: volta para a fila, se não houver nada mais novo.
+    pub fn give_back(&self, old: Pending) {
+        if let Some(pending) = &mut self.lock().pending {
+            for (k, v) in old {
+                pending.entry(k).or_insert(v);
+            }
+        }
+    }
+
+    /// Conta de novo como está cada pod daqui.
+    pub fn tell_all(&self, node: &str) {
+        let mut state = self.lock();
+        let all: Pending = state.objects.iter().filter(|((k, ..), o)| *k == "Pod" && text(o, "/spec/nodeName") == node && !o["status"].is_null()).map(|((_, ns, name), o)| ((ns.clone(), name.clone()), (uid(o).to_string(), Some(o["status"].clone())))).collect();
+        if let Some(pending) = &mut state.pending {
+            for (k, v) in all {
+                pending.entry(k).or_insert(v);
+            }
+        }
+        drop(state);
+        self.changed.notify_all();
     }
 
     /// Guarda um objeto novo. `None` se o nome já existe.
@@ -324,6 +401,27 @@ mod tests {
         let seen: Vec<_> = s.since(start, Duration::ZERO).unwrap().iter().map(|c| c.what).collect();
         assert_eq!(seen, ["ADDED", "MODIFIED", "DELETED"]);
         assert!(s.since(start - 1, Duration::ZERO).is_none() && s.since(s.version(), Duration::ZERO).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_copy_tells_only_what_is_ours() {
+        let s = Store::open_mirror(std::env::temp_dir().join(format!("kube-{}/x.json", random_hex(4))), std::env::temp_dir()).unwrap();
+        let pod = |name: &str, node: &str, phase: &str| json!({"kind": "Pod", "apiVersion": "v1", "metadata": {"name": name, "namespace": "n", "uid": name, "resourceVersion": "7"}, "spec": {"nodeName": node}, "status": {"phase": phase}});
+        s.mirror("eu", &[pod("a", "eu", "Pending"), pod("b", "outro", "Pending")], &[], true);
+        assert!(!s.pending());
+        s.change("Pod", "n", "a", |p| p["status"]["phase"] = json!("Running"));
+        // O gerente repete o que sabia: o nosso pod continua como está, o outro muda.
+        s.mirror("eu", &[pod("a", "eu", "Pending"), pod("b", "outro", "Running")], &[], false);
+        assert_eq!(["a", "b"].map(|n| text(&s.get("Pod", "n", n).unwrap(), "/status/phase").to_string()), ["Running", "Running"]);
+        let news = s.take_pending();
+        assert_eq!(news.iter().map(|((_, n), (_, st))| (n.as_str(), st.as_ref().map(|s| text(s, "/phase")))).collect::<Vec<_>>(), [("a", Some("Running"))]);
+        s.give_back(news);
+        s.remove("Pod", "n", "a");
+        assert_eq!(s.take_pending().into_values().next(), Some(("a".into(), None)));
+        s.mirror("eu", &[pod("c", "eu", "Pending")], &[], true);
+        assert!(s.get("Pod", "n", "b").is_none() && s.get("Pod", "n", "c").is_some());
+        s.tell_all("eu");
+        assert!(s.pending());
     }
 
     #[test]

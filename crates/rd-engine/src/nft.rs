@@ -168,13 +168,8 @@ impl Table<'_> {
 
     /// `ip saddr <sub-rede> oifname != <bridge> masquerade`
     fn masquerade(&self, seq: u32, bridge: &[u8], range: Range) -> Vec<u8> {
-        let base = octets(range.base);
-        let size = base.len() as u32;
-        let mask: Vec<u8> = (0..size).map(|i| u8::MAX.checked_shl((8 * (i + 1)).saturating_sub(range.prefix.into())).unwrap_or(0)).collect();
         self.rule(seq, OUT, |m| {
-            header(m, BASE_NETWORK_HEADER, if size == 4 { IPV4_SADDR_OFFSET } else { IPV6_SADDR_OFFSET }, size);
-            keep_bits(m, &mask);
-            compare(m, CMP_EQ, &base);
+            within(m, if range.base.is_ipv4() { IPV4_SADDR_OFFSET } else { IPV6_SADDR_OFFSET }, range);
             interface(m, META_OIFNAME, CMP_NEQ, bridge);
             expr(m, "masq", |_| {});
         })
@@ -196,6 +191,16 @@ impl Table<'_> {
     }
 }
 
+/// O endereço que está em `offset` é desta faixa.
+fn within(m: &mut Msg, offset: u32, range: Range) {
+    let base = octets(range.base);
+    let size = base.len() as u32;
+    let mask: Vec<u8> = (0..size).map(|i| u8::MAX.checked_shl((8 * (i + 1)).saturating_sub(range.prefix.into())).unwrap_or(0)).collect();
+    header(m, BASE_NETWORK_HEADER, offset, size);
+    keep_bits(m, &mask);
+    compare(m, CMP_EQ, &base);
+}
+
 /// O nome como o kernel guarda, com zeros até o fim.
 fn full_name(bridge: &str) -> [u8; libc::IFNAMSIZ] {
     let mut name = [0; libc::IFNAMSIZ];
@@ -214,8 +219,9 @@ fn send_batch(messages: Vec<Vec<u8>>, last_seq: u32) -> io::Result<()> {
 
 /// As regras de uma bridge nesta faixa: a saída para a internet e a parede
 /// entre ela e as nossas outras redes. Na interna, a parede é com tudo; na
-/// `sealed`, também com o próprio computador.
-pub fn ensure_rules(bridge: &str, range: Range, internal: bool, sealed: bool) -> io::Result<()> {
+/// `sealed`, também com o próprio computador. Quem vai para `span` chega lá
+/// com o endereço que tem.
+pub fn ensure_rules(bridge: &str, range: Range, internal: bool, sealed: bool, span: Option<Range>) -> io::Result<()> {
     let table = Table { name: bridge, family: if range.base.is_ipv4() { FAMILY_IPV4 } else { FAMILY_IPV6 } };
     let name = full_name(bridge);
     // Criar antes de apagar deixa o lote válido mesmo sem a tabela existir.
@@ -239,16 +245,19 @@ pub fn ensure_rules(bridge: &str, range: Range, internal: bool, sealed: bool) ->
         }));
     } else {
         messages.push(table.chain(6, OUT, "nat", HOOK_POSTROUTING, PRIORITY_SRCNAT));
-        messages.push(table.masquerade(7, &name, range));
+        if let Some(span) = span.filter(|s| s.base.is_ipv4() && range.base.is_ipv4()) {
+            messages.push(table.accept(7, OUT, |m| within(m, IPV4_DADDR_OFFSET, span)));
+        }
+        messages.push(table.masquerade(8, &name, range));
     }
     // Tirar o endereço não basta: o Linux atende em qualquer placa por todos os que tem.
     if sealed {
-        messages.push(table.chain(8, IN, "filter", HOOK_INPUT, PRIORITY_FILTER));
-        messages.push(table.drop(9, IN, |m| interface(m, META_IIFNAME, CMP_EQ, &name)));
+        messages.push(table.chain(9, IN, "filter", HOOK_INPUT, PRIORITY_FILTER));
+        messages.push(table.drop(10, IN, |m| interface(m, META_IIFNAME, CMP_EQ, &name)));
     }
     // Só a última confirma, e um erro em qualquer uma chega antes.
-    messages.push(table.whole(NEWTABLE, F_CREATE | F_ACK, 10));
-    send_batch(messages, 10)
+    messages.push(table.whole(NEWTABLE, F_CREATE | F_ACK, 11));
+    send_batch(messages, 11)
 }
 
 /// Uma faixa de endereços: `10.0.0.0/8`.

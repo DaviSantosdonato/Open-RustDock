@@ -19,6 +19,10 @@ pub struct Failure {
 }
 
 impl Failure {
+    pub fn code(&self) -> u16 {
+        self.code
+    }
+
     pub fn message(&self) -> &str {
         &self.message
     }
@@ -94,6 +98,9 @@ fn place<'a>(group: &str, version: &str, rest: &[&'a str]) -> Option<Place<'a>> 
 fn route(cluster: &Cluster, who: &Who, r: &Request, c: &mut Conn) -> Answer<()> {
     let parts: Vec<&str> = r.path.split('/').filter(|p| !p.is_empty()).collect();
     match parts.as_slice() {
+        // Aqui só se vê o que roda aqui; o resto é com o gerente.
+        ["api", "v1", "namespaces", _, "pods", _, "log" | "exec" | "attach" | "portforward"] => {}
+        _ if cluster.link.is_some() => return Err(fail(403, "Forbidden", "este servidor entrou no cluster de outro; fale com o gerente")),
         ["healthz" | "livez" | "readyz", ..] => return Ok(c.text("ok", &[])?),
         ["version"] => return Ok(c.json(200, &super::version())?),
         ["openapi", "v3", rest @ ..] => {
@@ -107,6 +114,11 @@ fn route(cluster: &Cluster, who: &Who, r: &Request, c: &mut Conn) -> Answer<()> 
             return Ok(c.json(200, &super::metrics::answer(cluster, rest, r)?)?);
         }
         _ => {}
+    }
+    if let (["rustdock", "invite"], "POST") = (parts.as_slice(), r.method.as_str()) {
+        let nodes = cluster.nodes.as_ref().filter(|_| matches!(who, Who::Owner)).ok_or_else(|| fail(403, "Forbidden", "só quem cuida do cluster convida servidores"))?;
+        let hours = body(r, c)?["hours"].as_i64().unwrap_or(24);
+        return Ok(c.json(201, &json!({"code": format!("{}.{}", nodes.invite(hours)?, crate::team::print(cluster.authority.trim().as_bytes()))}))?);
     }
     if let Some(found) = kinds::discover(&parts) {
         return Ok(c.json(200, &found)?);
@@ -147,7 +159,13 @@ fn route(cluster: &Cluster, who: &Who, r: &Request, c: &mut Conn) -> Answer<()> 
     }
     if p.kind.id == "Pod" && matches!(p.sub, "log" | "exec" | "attach" | "portforward") {
         let pod = cluster.store.get("Pod", p.ns, p.name).ok_or_else(|| missing(p.kind, p.name))?;
-        return streams::serve(cluster, &pod, p.sub, r, c);
+        return match text(&pod, "/spec/nodeName") {
+            node if node == cluster.name || node.is_empty() => streams::serve(cluster, &pod, p.sub, r, c),
+            node => match &cluster.nodes {
+                Some(nodes) => nodes.pass(cluster, node, r, c),
+                None => Err(fail(503, "ServiceUnavailable", format!("o servidor {node} não faz mais parte deste cluster"))),
+            },
+        };
     }
     match (r.method.as_str(), p.name.is_empty()) {
         ("GET", true) => list(cluster, &p, r, c),
@@ -509,6 +527,9 @@ pub fn remove(cluster: &Cluster, kind: &'static Kind, ns: &str, name: &str, opti
     let wanted_uid = text(options, "/preconditions/uid");
     if !wanted_uid.is_empty() && wanted_uid != uid(&old) {
         return Err(fail(409, "Conflict", format!("{} \"{name}\": the UID in the precondition does not match", kind.full_name())));
+    }
+    if kind.id == "Node" && name == cluster.name {
+        return Err(fail(403, "Forbidden", format!("nodes \"{name}\" is forbidden: este é o gerente do cluster e não pode sair dele")));
     }
     if kind.id == "Namespace" && matches!(name, "default" | "kube-system") {
         return Err(fail(403, "Forbidden", format!("namespaces \"{name}\" is forbidden: this namespace may not be deleted")));

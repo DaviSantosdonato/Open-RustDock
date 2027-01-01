@@ -1,13 +1,14 @@
 //! O que cada contêiner recebe do pod: pastas, arquivos de configuração,
 //! segredos e variáveis.
 
+use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::store::{list, name, space, text, uid};
-use super::{base64, Cluster, NODE};
+use super::store::{leaving, list, name, space, text, uid};
+use super::{base64, Cluster};
 
 /// Por que um contêiner não pôde começar: motivo e explicação.
 pub struct Trouble(pub &'static str, pub String);
@@ -58,7 +59,6 @@ fn field(pod: &Value, path: &str, ip: &str) -> Option<String> {
         "metadata.labels" | "metadata.annotations" => pod["metadata"][&path[9..]].as_object().into_iter().flatten().map(|(k, v)| format!("{k}={:?}\n", v.as_str().unwrap_or(""))).collect(),
         "status.podIP" | "status.podIPs" => ip.into(),
         "status.hostIP" | "status.hostIPs" => text(pod, "/status/hostIP").into(),
-        "spec.nodeName" => NODE.into(),
         _ => pod.pointer(&format!("/{}", path.replace('.', "/")))?.as_str()?.into(),
     })
 }
@@ -102,8 +102,20 @@ fn fill(c: &Cluster, pod: &Value, dir: &Path, kind: &str, source: &Value, usual:
     Ok(())
 }
 
+/// A etiqueta que diz de qual pedido é um volume.
+pub fn mark(claim: &Value) -> BTreeMap<String, String> {
+    [(rd_engine::KUBE_CLAIM.to_string(), format!("{}/{}", space(claim), name(claim)))].into()
+}
+
+/// Atualiza as configurações de todos os pods daqui.
+pub fn refresh_all(c: &Cluster) {
+    for p in c.store.list("Pod", "").iter().filter(|p| c.has(p) && text(p, "/status/phase") == "Running" && !leaving(p)) {
+        refresh(c, p);
+    }
+}
+
 /// Escreve de novo o que mudou em configurações já montadas.
-pub fn refresh(c: &Cluster, pod: &Value) {
+fn refresh(c: &Cluster, pod: &Value) {
     for v in list(pod, "/spec/volumes").iter().filter(|v| ["configMap", "secret", "projected"].iter().any(|k| v[*k].is_object())) {
         let _ = place(c, pod, v);
     }
@@ -160,7 +172,7 @@ fn place(c: &Cluster, pod: &Value, v: &Value) -> Result<PathBuf, Trouble> {
             if found["status"]["phase"] != "Bound" || volume.is_empty() {
                 return Err(wait(format!("persistentvolumeclaim \"{claim}\" ainda não está pronto")));
             }
-            c.engine.ensure_volume(Some(volume), false).map_err(|e| wait(e.to_string()))?;
+            c.engine.ensure_labeled_volume(Some(volume), false, mark(&found)).map_err(|e| wait(e.to_string()))?;
             return Ok(c.engine.volume_data_dir(volume));
         }
         other => return Err(wait(format!("volumes do tipo {other} ainda não funcionam no Open RustDock"))),

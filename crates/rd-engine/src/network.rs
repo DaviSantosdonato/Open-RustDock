@@ -182,6 +182,9 @@ pub struct NewNetwork {
     pub options: BTreeMap<String, String>,
 }
 
+/// Ver `Network::span`.
+pub const SPAN: &str = "openworld.rustdock.kube.span";
+
 const MODE_V4: &str = "com.docker.network.bridge.gateway_mode_ipv4";
 const MODE_V6: &str = "com.docker.network.bridge.gateway_mode_ipv6";
 const INHIBIT_V4: &str = "com.docker.network.bridge.inhibit_ipv4";
@@ -362,6 +365,12 @@ impl Network {
             }
         }
         Ok(())
+    }
+
+    /// A faixa inteira de que esta rede é um pedaço, quando os outros pedaços
+    /// estão em outros servidores.
+    pub fn span(&self) -> Option<Range> {
+        self.labels.get(SPAN)?.parse().ok()
     }
 
     pub fn bridge_name(&self) -> String {

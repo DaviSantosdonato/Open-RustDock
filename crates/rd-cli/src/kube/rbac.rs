@@ -29,12 +29,17 @@ fn signature(c: &Cluster, account: &Value) -> String {
 
 /// A chave de uma conta. Apagar a conta acaba com ela.
 pub fn token(c: &Cluster, ns: &str, account: &str) -> Option<String> {
+    // Só o gerente sabe assinar.
+    if let Some(link) = &c.link {
+        return link.token(ns, account);
+    }
     let found = c.store.get("ServiceAccount", ns, account)?;
     Some(format!("rd.{}.{}", base64::encode(format!("{ns}/{account}").as_bytes()).trim_end_matches('='), signature(c, &found)))
 }
 
 pub fn who(c: &Cluster, given: &str) -> Option<Who> {
-    if same(given, &c.config.token) {
+    let key = c.config.join.as_ref().map_or(&c.config.token, |j| &j.key);
+    if same(given, key) {
         return Some(Who::Owner);
     }
     let (who, _) = given.strip_prefix("rd.")?.split_once('.')?;

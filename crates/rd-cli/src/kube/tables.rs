@@ -170,7 +170,7 @@ fn cells(kind: &Kind, o: &Value) -> Vec<Value> {
         "Node" => {
             let ready = if list(o, "/status/conditions").iter().any(|c| c["type"] == "Ready" && c["status"] == "True") { "Ready" } else { "NotReady" };
             let info = |f: &str| o["status"]["nodeInfo"][f].clone();
-            vec![n, json!(ready), json!("control-plane"), old, info("kubeletVersion"), json!(text(o, "/status/addresses/0/address")), json!("<none>"), info("osImage"), info("kernelVersion"), info("containerRuntimeVersion")]
+            vec![n, json!(ready), json!(if o["metadata"]["labels"].get("node-role.kubernetes.io/control-plane").is_some() { "control-plane" } else { "<none>" }), old, info("kubeletVersion"), json!(text(o, "/status/addresses/0/address")), json!("<none>"), info("osImage"), info("kernelVersion"), info("containerRuntimeVersion")]
         }
         "Event" => {
             let who = &o["involvedObject"];

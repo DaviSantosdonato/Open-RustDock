@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use super::probes::{self, Probes};
 use super::store::{leaving, list, name, number, space, text, uid};
 use super::volumes::{self, Trouble};
-use super::{Cluster, KUBE, NODE};
+use super::{Cluster, KUBE};
 
 pub const CONTAINER: &str = "io.kubernetes.container.name";
 const POD_NAME: &str = "io.kubernetes.pod.name";
@@ -84,7 +84,7 @@ pub fn container_of(c: &Cluster, pod: &Value, name: &str, previous: bool) -> Opt
 pub fn run(cluster: &Arc<Cluster>) {
     let mut seen: HashSet<String> = HashSet::new();
     // O que sobrou de pods apagados enquanto estávamos desligados.
-    let alive: HashSet<String> = cluster.store.list("Pod", "").iter().map(|p| uid(p).to_string()).collect();
+    let alive: HashSet<String> = cluster.store.list("Pod", "").iter().filter(|p| cluster.has(p)).map(|p| uid(p).to_string()).collect();
     for r in containers(cluster, "") {
         if r.config.labels.get(POD_UID).is_some_and(|u| !alive.contains(u)) {
             let _ = cluster.engine.remove_container(&r.config.id, true, true);
@@ -93,7 +93,7 @@ pub fn run(cluster: &Arc<Cluster>) {
     let mut version = 0;
     while !cluster.stopping() {
         for pod in cluster.store.list("Pod", "") {
-            if seen.insert(uid(&pod).to_string()) {
+            if cluster.has(&pod) && seen.insert(uid(&pod).to_string()) {
                 let c = cluster.clone();
                 std::thread::spawn(move || Worker::new(&c, &pod).run());
             }
@@ -184,7 +184,6 @@ impl<'a> Worker<'a> {
             }
             (run.attempt, run.record) = (attempt(&r), Some(r));
         }
-        let mut version = 0;
         while !self.c.stopping() {
             let Some(pod) = self.c.store.get("Pod", &self.ns, &self.name).filter(|p| uid(p) == self.uid) else {
                 self.clean();
@@ -197,12 +196,11 @@ impl<'a> Worker<'a> {
             if !self.finished {
                 let status = self.tick(&pod);
                 self.finished = matches!(text(&status, "/phase"), "Succeeded" | "Failed");
-                let done = self.c.store.change("Pod", &self.ns, &self.name, |p| {
+                self.c.store.change("Pod", &self.ns, &self.name, |p| {
                     if uid(p) == self.uid {
                         p["status"] = status;
                     }
                 });
-                version = done.and_then(|p| text(&p, "/metadata/resourceVersion").parse().ok()).unwrap_or(version);
                 if self.finished {
                     // Os contêineres ficam, por causa dos registros; a rede não.
                     if let Some(s) = self.sandbox.take() {
@@ -213,7 +211,7 @@ impl<'a> Worker<'a> {
             // Acorda antes se mexerem neste pod.
             let until = Instant::now() + Duration::from_millis(if self.finished { 2000 } else { 500 });
             while Instant::now() < until && !self.c.stopping() {
-                let seen = self.c.store.version().max(version);
+                let seen = self.c.store.version();
                 let changes = self.c.store.since(seen, until.saturating_duration_since(Instant::now())).unwrap_or_default();
                 if changes.iter().any(|x| uid(&x.object) == self.uid) {
                     break;
@@ -647,13 +645,15 @@ pub fn node(c: &Cluster) -> Value {
     let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
     let memory = format!("{}Ki", rd_engine::container::stats::total_memory() / 1024);
     let room = json!({"cpu": cpus.to_string(), "memory": memory, "pods": "110", "ephemeral-storage": "0"});
+    let range = c.net.own().to_string();
+    let address = c.nodes.as_ref().and_then(|_| super::join::own_address()).unwrap_or(c.net.host().into());
     let arch = if std::env::consts::ARCH == "aarch64" { "arm64" } else { "amd64" };
     let ok = |kind: &str, on: &str, reason: &str, message: &str| json!({"type": kind, "status": on, "reason": reason, "message": message, "lastHeartbeatTime": c.since, "lastTransitionTime": c.since});
     json!({
-        "metadata": {"name": NODE, "labels": {"kubernetes.io/hostname": NODE, "kubernetes.io/os": "linux", "kubernetes.io/arch": arch, "node-role.kubernetes.io/control-plane": ""}},
-        "spec": {"podCIDR": c.config.pods, "podCIDRs": [c.config.pods]},
+        "metadata": {"name": c.name, "labels": {"kubernetes.io/hostname": c.name, "kubernetes.io/os": "linux", "kubernetes.io/arch": arch, "node-role.kubernetes.io/control-plane": ""}},
+        "spec": {"podCIDR": range, "podCIDRs": [range]},
         "status": {
-            "capacity": room, "allocatable": room, "addresses": [{"type": "InternalIP", "address": c.net.host().to_string()}, {"type": "Hostname", "address": NODE}],
+            "capacity": room, "allocatable": room, "addresses": [{"type": "InternalIP", "address": address.to_string()}, {"type": "Hostname", "address": c.name}],
             "conditions": [
                 ok("MemoryPressure", "False", "KubeletHasSufficientMemory", "kubelet has sufficient memory available"), ok("DiskPressure", "False", "KubeletHasNoDiskPressure", "kubelet has no disk pressure"),
                 ok("PIDPressure", "False", "KubeletHasSufficientPID", "kubelet has sufficient PID available"), ok("Ready", "True", "KubeletReady", "kubelet is posting ready status"),

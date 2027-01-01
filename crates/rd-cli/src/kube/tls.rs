@@ -2,7 +2,7 @@
 //! certificado é nosso, feito na primeira vez, e vai junto no arquivo que o
 //! `kubectl` lê.
 
-use std::net::{IpAddr, TcpListener};
+use std::net::{IpAddr, SocketAddr, TcpListener};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -82,7 +82,7 @@ pub fn identity(authority_key: &str, addresses: &[IpAddr], names: &[&str]) -> Re
 }
 
 /// Atende até `stop`. Quem chega vira um socket comum, já sem criptografia.
-pub fn serve(listeners: Vec<TcpListener>, config: Arc<ServerConfig>, stop: Arc<AtomicBool>, found: impl Fn(UnixStream) + Send + Sync + 'static) -> Result<()> {
+pub fn serve(listeners: Vec<TcpListener>, config: Arc<ServerConfig>, stop: Arc<AtomicBool>, found: impl Fn(UnixStream, SocketAddr) + Send + Sync + 'static) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().context("abrir a API do cluster")?;
     let (acceptor, found) = (tokio_rustls::TlsAcceptor::from(config), Arc::new(found));
     for listener in listeners {
@@ -92,7 +92,7 @@ pub fn serve(listeners: Vec<TcpListener>, config: Arc<ServerConfig>, stop: Arc<A
         let (acceptor, found) = (acceptor.clone(), found.clone());
         runtime.spawn(async move {
             loop {
-                let Ok((client, _)) = listener.accept().await else {
+                let Ok((client, from)) = listener.accept().await else {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;
                 };
@@ -102,7 +102,7 @@ pub fn serve(listeners: Vec<TcpListener>, config: Arc<ServerConfig>, stop: Arc<A
                     let Ok(Ok(client)) = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(client)).await else { return };
                     let Ok((ours, theirs)) = UnixStream::pair() else { return };
                     let Ok(ours) = ours.set_nonblocking(true).and_then(|()| tokio::net::UnixStream::from_std(ours)) else { return };
-                    found(theirs);
+                    found(theirs, from);
                     let ((mut from, mut to), (mut read, mut write)) = (split(client), ours.into_split());
                     // Quando um dos lados sai, acabou: quem espera do outro lado precisa saber.
                     tokio::select! {

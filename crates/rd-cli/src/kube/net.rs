@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
-use rd_engine::network::{NewNetwork, Pool};
+use rd_engine::network::{NewNetwork, Pool, SPAN};
 use rd_engine::runtime::{answer_for, in_net, route_through, Relay};
 use serde_json::{json, Value};
 
@@ -23,7 +23,7 @@ use super::{kinds, probes, Cluster, KUBE, PAUSE, ZONE};
 const ROUTER: &str = "router";
 
 /// Uma faixa `10.96.0.0/16`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Block {
     base: u32,
     pub prefix: u8,
@@ -53,8 +53,30 @@ impl Block {
         (1..self.size() - 1).contains(&u32::from(ip).wrapping_sub(self.base))
     }
 
+    /// O pedaço de um servidor: uma faixa /24.
+    pub fn piece(self, index: u8) -> Block {
+        Block { base: self.base + (u32::from(index) << 8), prefix: 24 }
+    }
+
+    /// O número do último pedaço que cabe.
+    pub fn pieces(self) -> u8 {
+        ((self.size() >> 8).saturating_sub(1)).min(254) as u8
+    }
+
+    /// De qual servidor é este endereço.
+    pub fn piece_of(self, ip: Ipv4Addr) -> Option<u8> {
+        let at = u32::from(ip).checked_sub(self.base).filter(|n| *n < self.size())? >> 8;
+        u8::try_from(at).ok().filter(|i| *i <= self.pieces())
+    }
+
     pub fn overlaps(self, other: Block) -> bool {
         self.base < other.base + other.size() && other.base < self.base + self.size()
+    }
+}
+
+impl std::fmt::Display for Block {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}/{}", Ipv4Addr::from(self.base), self.prefix)
     }
 }
 
@@ -104,6 +126,10 @@ struct Taken {
 
 pub struct Net {
     pods: Block,
+    /// O pedaço deste servidor; sozinho, é a faixa toda.
+    own: Block,
+    /// Os outros servidores, vistos pelos pods.
+    others: Mutex<Vec<Ipv4Addr>>,
     services: Block,
     state: Mutex<State>,
     taken: Mutex<Taken>,
@@ -119,12 +145,28 @@ fn node_ports(s: &Value) -> impl Iterator<Item = u16> + '_ {
 
 impl Net {
     pub fn new(pods: &str, services: &str) -> Result<Net> {
-        Ok(Net { pods: Block::parse(pods)?, services: Block::parse(services)?, state: Mutex::default(), taken: Mutex::default(), names: Arc::default(), rules: Arc::default(), applied: Mutex::default(), front: Mutex::default() })
+        let pods = Block::parse(pods)?;
+        Ok(Net { pods, own: pods, others: Mutex::default(), services: Block::parse(services)?, state: Mutex::default(), taken: Mutex::default(), names: Arc::default(), rules: Arc::default(), applied: Mutex::default(), front: Mutex::default() })
+    }
+
+    /// A mesma rede, dividida entre vários servidores.
+    pub fn only(self, index: u8) -> Net {
+        Net { own: self.pods.piece(index), ..self }
+    }
+
+    /// Quem são os outros servidores.
+    pub fn meet(&self, indexes: impl Iterator<Item = u8>) {
+        *self.others.lock().unwrap() = indexes.map(|i| self.pods.piece(i).nth(1)).filter(|ip| *ip != self.host()).collect();
+    }
+
+    /// A faixa de onde saem os endereços dos pods daqui.
+    pub fn own(&self) -> Block {
+        self.own
     }
 
     /// O computador, visto pelos pods.
     pub fn host(&self) -> Ipv4Addr {
-        self.pods.nth(1)
+        self.own.nth(1)
     }
 
     /// O próprio cluster, visto pelos pods.
@@ -147,7 +189,7 @@ impl Net {
     }
 
     pub fn places(&self) -> Places {
-        Places { host: self.host(), dns: self.dns(), ingress: self.entrance(), services: rd_engine::runtime::Zone::new(self.services.nth(0), self.services.prefix) }
+        Places { host: self.host(), others: self.others.lock().unwrap().clone(), dns: self.dns(), ingress: self.entrance(), services: rd_engine::runtime::Zone::new(self.services.nth(0), self.services.prefix) }
     }
 
     pub fn rules(&self) -> Shared {
@@ -255,11 +297,19 @@ impl Net {
         }
         // Um roteador novo não tem nenhuma das portas de antes.
         *state = State::default();
+        // Um pedaço da faixa precisa saber qual é a faixa toda.
+        let span = (self.own != self.pods).then(|| self.pods.to_string());
+        let old = c.engine.get_network(&title).ok();
+        if old.as_ref().is_some_and(|n| n.labels.get(SPAN) != span.as_ref() || span.is_some() && n.range().is_none_or(|r| r.to_string() != self.own.to_string())) {
+            // O cluster mudou de forma com o motor parado.
+            super::sweep(&c.engine, &[]).context("refazer a rede do cluster")?;
+        }
         let net = match c.engine.get_network(&title) {
             Ok(net) => net,
             Err(_) => {
-                let pools = vec![Pool { subnet: Some(c.config.pods.clone()), gateway: Some(self.host().to_string()), pool: None, reserved: BTreeMap::new() }];
-                c.engine.create_network(&title, NewNetwork { pools, ipv6: false, internal: false, labels: [(KUBE.to_string(), "1".to_string())].into(), ..NewNetwork::default() }).with_context(|| format!("criar a rede {title}"))?
+                let labels = [(KUBE.to_string(), "1".to_string())].into_iter().chain(span.map(|s| (SPAN.to_string(), s))).collect();
+                let pools = vec![Pool { subnet: Some(self.own.to_string()), gateway: Some(self.host().to_string()), pool: None, reserved: BTreeMap::new() }];
+                c.engine.create_network(&title, NewNetwork { pools, ipv6: false, internal: false, labels, ..NewNetwork::default() }).with_context(|| format!("criar a rede {title}"))?
             }
         };
         let full = format!("k8s_{ROUTER}_{title}");
@@ -270,13 +320,13 @@ impl Net {
                 let _ = c.engine.remove_container(&full, true, true);
                 let body = json!({
                     "Image": PAUSE, "Hostname": ROUTER, "Labels": {KUBE: title}, "HostConfig": {"NetworkMode": title},
-                    "NetworkingConfig": {"EndpointsConfig": {title.as_str(): {"IPAMConfig": {"IPv4Address": self.pods.nth(2).to_string()}}}},
+                    "NetworkingConfig": {"EndpointsConfig": {title.as_str(): {"IPAMConfig": {"IPv4Address": self.own.nth(2).to_string()}}}},
                 });
                 c.launch(&full, &body).map_err(|e| anyhow!("ligar o roteador do cluster: {}", e.1))?
             }
         };
         let pid = router.state.pid.ok_or_else(|| anyhow!("o roteador do cluster parou"))?;
-        route_through(&net, (IpAddr::V4(self.services.nth(0)), self.services.prefix), self.pods.nth(2)).context("criar o caminho até os Services")?;
+        route_through(&net, (IpAddr::V4(self.services.nth(0)), self.services.prefix), self.own.nth(2)).context("criar o caminho até os Services")?;
         let ip = self.dns();
         answer_for(pid, ip)?;
         let (udp, tcp) = in_net(pid, || Ok((UdpSocket::bind((ip, 53))?, TcpListener::bind((ip, 53))?))).context("abrir o DNS do cluster")?;
@@ -303,7 +353,7 @@ impl Net {
                 names.aliases.insert(title, text(s, "/spec/externalName").trim_end_matches('.').to_ascii_lowercase());
                 continue;
             }
-            let ends = if s["spec"]["selector"].as_object().is_some_and(|o| !o.is_empty()) { self.write_ends(c, s, &pods) } else { c.store.get("Endpoints", space(s), name(s)).unwrap_or_default() };
+            let ends = if c.link.is_none() && s["spec"]["selector"].as_object().is_some_and(|o| !o.is_empty()) { self.write_ends(c, s, &pods) } else { c.store.get("Endpoints", space(s), name(s)).unwrap_or_default() };
             let addresses = || list(&ends, "/subsets").iter().flat_map(|e| list(e, "/addresses"));
             let cluster: Option<Ipv4Addr> = text(s, "/spec/clusterIP").parse().ok();
             for a in addresses() {
@@ -345,7 +395,7 @@ impl Net {
             }
         }
         // `hostPort`: uma porta do computador que leva a um pod só.
-        for p in pods.iter().filter(|p| p["spec"]["hostNetwork"] != true && !leaving(p)) {
+        for p in pods.iter().filter(|p| c.has(p) && p["spec"]["hostNetwork"] != true && !leaving(p)) {
             let Ok(ip) = text(p, "/status/podIP").parse::<IpAddr>() else { continue };
             for port in list(p, "/spec/containers").iter().flat_map(|c| list(c, "/ports")) {
                 let (Some(out), Some(into)) = (port["hostPort"].as_u64().filter(|n| *n > 0), port["containerPort"].as_u64()) else { continue };
@@ -356,6 +406,10 @@ impl Net {
         }
         *self.names.lock().unwrap() = names;
         let refused = self.open_doors(c, &wanted);
+        if c.link.is_some() {
+            // O resto é trabalho do gerente.
+            return;
+        }
         for s in services.iter().filter(|s| !leaving(s)) {
             let balanced = text(s, "/spec/type") == "LoadBalancer" && !list(s, "/spec/ports").iter().any(|p| refused.contains(&Place::here(Ipv4Addr::UNSPECIFIED, p["port"].as_u64().unwrap_or(0) as u16, p["protocol"] == "UDP")));
             let status = if balanced { json!({"loadBalancer": {"ingress": [{"hostname": "localhost"}]}}) } else { json!({"loadBalancer": {}}) };
@@ -407,7 +461,7 @@ impl Net {
                 Some(port)
             }).collect();
             let ready = anyway || list(p, "/status/conditions").iter().any(|c| c["type"] == "Ready" && c["status"] == "True");
-            let mut address = json!({"ip": p["status"]["podIP"], "nodeName": super::NODE, "targetRef": {"kind": "Pod", "namespace": space(p), "name": name(p), "uid": uid(p)}});
+            let mut address = json!({"ip": p["status"]["podIP"], "nodeName": p["spec"]["nodeName"], "targetRef": {"kind": "Pod", "namespace": space(p), "name": name(p), "uid": uid(p)}});
             if !text(p, "/spec/hostname").is_empty() && text(p, "/spec/subdomain") == name(s) {
                 address["hostname"] = p["spec"]["hostname"].clone();
             }
@@ -429,7 +483,7 @@ impl Net {
         let mut slices = 0;
         for (i, (ports, ready, waiting)) in groups.values().enumerate() {
             let end = |a: &Value, ok: bool| {
-                let mut e = json!({"addresses": [a["ip"]], "conditions": {"ready": ok, "serving": ok, "terminating": false}, "nodeName": super::NODE, "targetRef": a["targetRef"]});
+                let mut e = json!({"addresses": [a["ip"]], "conditions": {"ready": ok, "serving": ok, "terminating": false}, "nodeName": a["nodeName"], "targetRef": a["targetRef"]});
                 if let Some(h) = a.get("hostname") {
                     e["hostname"] = h.clone();
                 }
@@ -488,6 +542,14 @@ mod tests {
         assert_eq!((b.nth(10).to_string(), b.has(b.nth(0)), b.has(b.nth(5))), ("10.96.0.10".into(), false, true));
         assert!(["10.0.0.0", "8.8.8.0/24", "10.0.0.0/30", "x/16"].iter().all(|t| Block::parse(t).is_err()));
         assert!(b.overlaps(Block::parse("10.96.200.0/24").unwrap()) && !b.overlaps(Block::parse("10.97.0.0/16").unwrap()));
+    }
+
+    #[test]
+    fn a_piece_for_each_server() {
+        let b = Block::parse("10.244.0.0/16").unwrap();
+        assert_eq!((b.piece(3).to_string(), b.pieces(), b.piece_of(b.piece(3).nth(9))), ("10.244.3.0/24".into(), 254, Some(3)));
+        assert_eq!((b.piece_of([10, 243, 0, 1].into()), b.piece_of([10, 245, 0, 1].into()), Block::parse("10.1.0.0/24").unwrap().pieces()), (None, None, 0));
+        assert_eq!(Net::new("10.244.0.0/16", "10.96.0.0/16").unwrap().only(2).host().to_string(), "10.244.2.1");
     }
 
     #[test]

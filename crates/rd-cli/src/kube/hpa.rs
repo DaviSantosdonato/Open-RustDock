@@ -29,7 +29,7 @@ pub fn run(c: &Arc<Cluster>) {
         let all: Vec<Value> = c.store.list("HorizontalPodAutoscaler", "").into_iter().filter(|h| !leaving(h)).collect();
         past.retain(|id, _| all.iter().any(|h| uid(h) == id));
         if !all.is_empty() {
-            let used = metrics::measure(c);
+            let used = metrics::measure_all(c);
             for h in &all {
                 one(c, h, &used, &mut past);
             }

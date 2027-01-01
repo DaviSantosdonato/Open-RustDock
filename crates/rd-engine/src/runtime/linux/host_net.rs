@@ -14,7 +14,7 @@ use std::time::Duration;
 use super::sys::Doing;
 use crate::container::PortSpec;
 use crate::netlink::{index_of, Links};
-use crate::network::Network;
+use crate::network::{Network, Range};
 use crate::nft;
 use crate::runtime::BridgeNet;
 
@@ -128,7 +128,7 @@ fn ensure_bridge(links: &Links, net: &Network, warnings: &mut Vec<String>) -> io
     for lane in &lanes {
         let v6 = lane.gateway.is_ipv6();
         // A parede vem antes da passagem.
-        if let Err(e) = nft::ensure_rules(&name, lane.range, net.internal, net.is_sealed(v6)) {
+        if let Err(e) = nft::ensure_rules(&name, lane.range, net.internal, net.is_sealed(v6), net.span()) {
             if net.internal {
                 return Err(io::Error::new(e.kind(), format!("fechar a rede interna {}: {e}", net.name)));
             }
@@ -252,6 +252,33 @@ impl Drop for Relay {
         // Acorda quem espera nela.
         unsafe { libc::shutdown(self.socket.as_raw_fd(), libc::SHUT_RDWR) };
     }
+}
+
+/// O começo do nome dos túneis. Diferente do das redes: a parede entre elas
+/// não vale para ele.
+const TUNNEL: &str = "rdtun";
+
+/// Uma interface em que quem lê e escreve os pacotes é este programa. Some
+/// quando o arquivo fecha.
+pub fn open_tunnel(net: &Network, address: Ipv4Addr, span: Range, mtu: u32) -> io::Result<std::fs::File> {
+    let file = std::fs::File::options().read(true).write(true).open("/dev/net/tun").doing("abrir /dev/net/tun (o Linux precisa do módulo tun)")?;
+    let name = net.bridge_name().replacen("rdbr", TUNNEL, 1);
+    let mut ask: libc::ifreq = unsafe { std::mem::zeroed() };
+    for (to, from) in ask.ifr_name.iter_mut().zip(name.bytes().take(libc::IFNAMSIZ - 1)) {
+        *to = from as libc::c_char;
+    }
+    ask.ifr_ifru.ifru_flags = (libc::IFF_TUN | libc::IFF_NO_PI) as libc::c_short;
+    super::sys::check(unsafe { libc::ioctl(file.as_raw_fd(), libc::TUNSETIFF as _, &ask) }).doing("criar o túnel entre os servidores")?;
+    let (links, index) = (Links::open()?, index_of(&name)?);
+    links.set_mtu(index, mtu)?;
+    unless_exists(links.add_address(index, address.into(), 32))?;
+    links.set_up(index)?;
+    unless_exists(links.add_direct_route(index, (span.base, span.prefix), address.into())).doing("criar o caminho até os outros servidores")?;
+    // O retorno pode vir por outra interface: as visitas não podem ser descartadas por isso.
+    let _ = std::fs::write(format!("/proc/sys/net/ipv4/conf/{name}/rp_filter"), "0");
+    let _ = std::fs::write("/proc/sys/net/ipv4/ip_forward", "1");
+    allow_forward(&name, "iptables");
+    Ok(file)
 }
 
 /// Põe as regras na rede do processo `pid`. Nunca na do computador.

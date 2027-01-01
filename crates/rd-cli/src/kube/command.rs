@@ -12,7 +12,8 @@ use serde_json::{json, Value};
 use super::crd::{self, CRD};
 use super::kinds::{self, Kind};
 use super::store::{list, name, space, text};
-use super::{folder, Config, State};
+use super::join::{self, Join};
+use super::{folder, nodes, Config, Share, State};
 use crate::args::KubeCmd;
 
 fn authority(engine: &Engine) -> Result<String> {
@@ -44,6 +45,9 @@ struct Api {
 impl Api {
     fn open(engine: &Engine) -> Result<Api> {
         let config = Config::read(engine).filter(|c| c.on).ok_or_else(|| anyhow!("o Kubernetes está desligado; ligue com `rustdock kube on`"))?;
+        if let Some(j) = &config.join {
+            bail!("este servidor faz parte do cluster de {}; use os comandos de lá", j.server);
+        }
         ensure!(State::read(engine).alive(), "o Kubernetes está ligado, mas o motor não está atendendo; abra o aplicativo ou use `rustdock serve`");
         let http = Client::builder().no_proxy().timeout(None).add_root_certificate(reqwest::Certificate::from_pem(authority(engine)?.as_bytes())?).build()?;
         Ok(Api { http, base: format!("https://127.0.0.1:{}", config.port), token: config.token })
@@ -145,18 +149,24 @@ pub struct Wish {
     pub services: Option<String>,
     pub http: Option<u16>,
     pub https: Option<u16>,
+    /// Aceitar outros servidores.
+    pub share: Option<Share>,
 }
 
 /// Liga e espera. Sem motor atendendo, fica anotado para quando houver.
 pub fn turn_on(engine: &Engine, wish: Wish) -> Result<String> {
     let mut config = Config::read(engine).unwrap_or_default();
     let before = config.clone();
+    if let Some(j) = &config.join {
+        ensure!(wish.pods.is_none() && wish.services.is_none() && wish.share.is_none(), "este servidor faz parte do cluster de {}; quem escolhe isso é ele", j.server);
+    }
     config.on = true;
     config.port = wish.port.unwrap_or(config.port);
     config.pods = wish.pods.unwrap_or(config.pods);
     config.services = wish.services.unwrap_or(config.services);
     config.http = wish.http.unwrap_or(config.http);
     config.https = wish.https.unwrap_or(config.https);
+    config.share = wish.share.or(config.share);
     config.check()?;
     let state = State::read(engine);
     if config != before || state.state != "on" {
@@ -169,7 +179,58 @@ pub fn turn_on(engine: &Engine, wish: Wish) -> Result<String> {
         return Ok("Kubernetes ligado; ele começa quando o motor estiver atendendo (`rustdock serve` ou `rustdock service install`)".into());
     }
     wait_for(engine, "on", 90)?;
-    Ok(format!("Kubernetes ligado em https://127.0.0.1:{}", config.port))
+    Ok(match &config.join {
+        Some(j) => format!("Kubernetes ligado, como {} no cluster de {}", j.name, j.server),
+        None => format!("Kubernetes ligado em https://127.0.0.1:{}", config.port),
+    })
+}
+
+/// Um código para outro servidor entrar. Na primeira vez, o cluster recomeça
+/// com a rede dividida.
+fn invite(engine: &Engine, address: Option<String>) -> Result<String> {
+    Api::open(engine)?;
+    let mut config = Config::read(engine).unwrap_or_default();
+    if config.share.is_none() {
+        println!("Preparando o cluster para vários servidores; os pods recomeçam...");
+        turn_on(engine, Wish { share: Some(Share { port: 6444, tunnel: 6445 }), ..Wish::default() })?;
+        config = Config::read(engine).unwrap_or_default();
+    }
+    let port = config.share.map_or(6444, |s| s.port);
+    let address = address.or_else(|| join::own_address().map(|ip| ip.to_string())).ok_or_else(|| anyhow!("não descobri o endereço deste servidor na rede; diga com --endereco"))?;
+    let made: Value = Api::open(engine)?.ask("POST", "/rustdock/invite", "application/json", "application/json", Some(&json!({})))?.json()?;
+    Ok(format!("rustdock kube join {address}:{port} {}", text(&made, "/code")))
+}
+
+/// Entra no cluster de outro servidor.
+fn enter(engine: &Engine, server: &str, code: &str, name: Option<String>, address: Option<String>, tunnel: u16) -> Result<Join> {
+    let before = Config::read(engine).unwrap_or_default();
+    if let Some(j) = &before.join {
+        bail!("este servidor já faz parte do cluster de {}; saia antes com `rustdock kube leave`", j.server);
+    }
+    ensure!(!before.on, "este servidor já tem o próprio cluster ligado; desligue antes com `rustdock kube off` (o que há nele fica guardado)");
+    let server = if server.contains(':') { server.to_string() } else { format!("{server}:6444") };
+    if let Some(ip) = &address {
+        ip.parse::<std::net::IpAddr>().map_err(|_| anyhow!("--endereco precisa ser um endereço IP"))?;
+    }
+    let name = name.unwrap_or_else(|| std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim().to_ascii_lowercase().replace('_', "-"));
+    let (mut join, view) = join::enter(&server, code, &name, &address.unwrap_or_default(), tunnel)?;
+    join.before = (before.pods.clone(), before.services.clone());
+    // Uma cópia antiga não é deste cluster.
+    let _ = std::fs::remove_file(folder(engine).join("mirror.json"));
+    Config { on: false, pods: text(&view, "/pods").into(), services: text(&view, "/services").into(), share: None, join: Some(join.clone()), ..before }.write(engine)?;
+    Ok(join)
+}
+
+fn leave(engine: &Engine) -> Result<()> {
+    let join = Config::read(engine).and_then(|c| c.join).ok_or_else(|| anyhow!("este servidor não faz parte do cluster de outro"))?;
+    let told = join::farewell(&join);
+    turn_off(engine)?;
+    join::leave(engine)?;
+    let _ = std::fs::remove_file(folder(engine).join("mirror.json"));
+    if let Err(e) = told {
+        eprintln!("aviso: o gerente não ficou sabendo ({e:#}); lá, use `rustdock kube delete node {}`", join.name);
+    }
+    Ok(())
 }
 
 pub fn turn_off(engine: &Engine) -> Result<()> {
@@ -185,7 +246,10 @@ pub fn turn_off(engine: &Engine) -> Result<()> {
 /// Apaga tudo o que o cluster guarda, com os volumes.
 pub fn reset(engine: &Engine) -> Result<()> {
     let before = Config::read(engine).ok_or_else(|| anyhow!("o Kubernetes nunca foi ligado aqui"))?;
+    ensure!(before.join.is_none(), "este servidor faz parte do cluster de outro; para sair, use `rustdock kube leave`");
     turn_off(engine)?;
+    let store = super::Store::open(folder(engine).join("objects.json"), engine.store.root().into())?;
+    nodes::drop_all(&folder(engine).join("nodes.json"), &store.list("PersistentVolumeClaim", ""))?;
     for v in engine.list_volumes()? {
         if v.labels.contains_key(rd_engine::KUBE_CLAIM) {
             engine.remove_volume(&v.name, true)?;
@@ -234,14 +298,28 @@ pub fn change(engine: &Engine, kind: &str, ns: &str, name: &str, fields: &Value)
 pub fn run(engine: &Engine, command: KubeCmd) -> Result<i32> {
     match command {
         KubeCmd::On { porta, rede, servicos, porta_http, porta_https } => {
-            println!("{}", turn_on(engine, Wish { port: porta, pods: rede, services: servicos, http: porta_http, https: porta_https })?);
-            if State::read(engine).alive() {
+            println!("{}", turn_on(engine, Wish { port: porta, pods: rede, services: servicos, http: porta_http, https: porta_https, share: None })?);
+            if State::read(engine).alive() && Config::read(engine).is_some_and(|c| c.join.is_none()) {
                 println!("Para o kubectl: export KUBECONFIG={}", folder(engine).join("config").display());
             }
         }
         KubeCmd::Off => {
             turn_off(engine)?;
             println!("Kubernetes desligado. O que você criou continua guardado.");
+        }
+        KubeCmd::Invite { endereco } => {
+            let line = invite(engine, endereco)?;
+            println!("No outro servidor, use este comando. Ele serve para um servidor só e vale por 24 horas:\n\n  {line}\n");
+            println!("Os servidores precisam se alcançar pelas portas 6444/tcp e 6445/udp.");
+        }
+        KubeCmd::Join { server, code, nome, endereco, porta_rede } => {
+            let join = enter(engine, &server, &code, nome, endereco, porta_rede)?;
+            println!("{}", turn_on(engine, Wish::default())?);
+            println!("Para conferir, no gerente: rustdock kube get nodes (aqui é {})", join.name);
+        }
+        KubeCmd::Leave => {
+            leave(engine)?;
+            println!("Este servidor saiu do cluster. Os volumes dele continuam aqui: rustdock volume ls");
         }
         KubeCmd::Status => {
             let (state, config) = (State::read(engine), Config::read(engine));
@@ -256,6 +334,10 @@ pub fn run(engine: &Engine, command: KubeCmd) -> Result<i32> {
             println!("Kubernetes: {shown}");
             if !state.error.is_empty() {
                 println!("  {}", state.error);
+            }
+            if let Some(j) = config.as_ref().and_then(|c| c.join.as_ref()) {
+                println!("  Gerente:   {}\n  Este aqui: {}", j.server, j.name);
+                return Ok(i32::from(state.state != "on"));
             }
             if let Some(c) = config.filter(|_| state.state == "on") {
                 println!("  Endereço:  https://127.0.0.1:{}\n  Pods:      {}\n  Services:  {}\n  Sites:     portas {} e {}, quando há um Ingress\n  Kubectl:   {}", c.port, c.pods, c.services, c.http, c.https, folder(engine).join("config").display());

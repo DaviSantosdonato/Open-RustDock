@@ -27,9 +27,11 @@ struct Seen {
 }
 
 /// Os endereços do próprio cluster.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Places {
     pub host: Ipv4Addr,
+    /// Os outros servidores do cluster.
+    pub others: Vec<Ipv4Addr>,
     pub dns: Ipv4Addr,
     /// De onde vêm, para as regras, as visitas do Ingress.
     pub ingress: Ipv4Addr,
@@ -42,6 +44,8 @@ pub struct Rules {
     known: HashMap<Ipv4Addr, Wall>,
     /// Pods que ainda vão aparecer com endereço na lista.
     fresh: HashMap<Ipv4Addr, (Instant, Wall)>,
+    /// Os outros servidores do cluster.
+    servers: Vec<Ipv4Addr>,
 }
 
 pub type Shared = Arc<Mutex<Rules>>;
@@ -54,7 +58,7 @@ impl Rules {
     /// `from` pode chegar nesta porta de `to`?
     pub fn allow(&self, host: Ipv4Addr, from: Ipv4Addr, to: Ipv4Addr, protocol: u8, port: u16) -> bool {
         // O próprio computador sempre chega nos pods, e um pod nele mesmo.
-        let free = |one: Ipv4Addr| one == host || one.is_loopback() || from == to;
+        let free = |one: Ipv4Addr| one == host || self.servers.contains(&one) || one.is_loopback() || from == to;
         let leaves = free(to) || self.of(from).and_then(|g| g.output.as_ref()).is_none_or(|all| all.iter().any(|p| p.lets(to, protocol, port)));
         let enters = free(from) || self.of(to).and_then(|g| g.input.as_ref()).is_none_or(|all| all.iter().any(|p| p.lets(from, protocol, port)));
         leaves && enters
@@ -76,7 +80,7 @@ fn seen(pod: &Value, ip: Ipv4Addr) -> Seen {
 }
 
 /// Os pods com rede própria que estão de pé.
-fn everyone(all: &[Value], at: Places) -> Vec<Seen> {
+fn everyone(all: &[Value], at: &Places) -> Vec<Seen> {
     let own = |p: &&Value| p["spec"]["hostNetwork"] != true && !matches!(text(p, "/status/phase"), "Succeeded" | "Failed");
     let mut out: Vec<Seen> = all.iter().filter(own).filter_map(|p| Some(seen(p, text(p, "/status/podIP").parse().ok()?))).collect();
     // O DNS e o Ingress são daqui de dentro, mas as regras falam deles como pods.
@@ -169,11 +173,11 @@ fn rules_for(own: &Seen, policies: &[Value], all: &[Seen], spaces: &HashMap<Stri
 
 /// As regras como ficam no kernel: as visitas pelos Services são conferidas
 /// por quem repassa, e chegam com o endereço do computador.
-fn inside(guard: &Wall, at: Places) -> Wall {
-    let host = Pass::to(Zone::new(at.host, 32));
+fn inside(guard: &Wall, at: &Places) -> Wall {
+    let servers: Vec<Pass> = at.others.iter().chain([&at.host]).map(|ip| Pass::to(Zone::new(*ip, 32))).collect();
     let with = |side: &Option<Vec<Pass>>, more: Vec<Pass>| side.as_ref().map(|all| more.into_iter().chain(all.iter().cloned()).collect());
     let services = Pass { except: vec![Zone::new(at.dns, 32)], ..Pass::to(at.services) };
-    Wall { input: with(&guard.input, vec![host.clone()]), output: with(&guard.output, vec![host, services]) }
+    Wall { input: with(&guard.input, servers.clone()), output: with(&guard.output, [servers, vec![services]].concat()) }
 }
 
 fn spaces(c: &Cluster) -> HashMap<String, Value> {
@@ -191,9 +195,9 @@ pub struct Applied {
 /// Um pod que acabou de ganhar rede: as regras vêm antes do programa dele.
 pub fn protect(c: &Cluster, pod: &Value, ip: Ipv4Addr, pid: i32) -> std::io::Result<()> {
     let policies = c.store.list("NetworkPolicy", space(pod));
-    let guard = if policies.is_empty() { Wall::default() } else { rules_for(&seen(pod, ip), &policies, &everyone(&c.store.list("Pod", ""), c.net.places()), &spaces(c)) };
+    let guard = if policies.is_empty() { Wall::default() } else { rules_for(&seen(pod, ip), &policies, &everyone(&c.store.list("Pod", ""), &c.net.places()), &spaces(c)) };
     if guard != Wall::default() {
-        rd_engine::runtime::guard(pid, &inside(&guard, c.net.places()))?;
+        rd_engine::runtime::guard(pid, &inside(&guard, &c.net.places()))?;
     }
     c.net.rules().lock().unwrap().fresh.insert(ip, (Instant::now(), guard));
     Ok(())
@@ -213,7 +217,7 @@ pub fn sync(c: &Cluster, applied: &Mutex<Applied>) {
         }
     }
     let (at, pods) = (c.net.places(), c.store.list("Pod", ""));
-    let (all, spaces) = (everyone(&pods, at), spaces(c));
+    let (all, spaces) = (everyone(&pods, &at), spaces(c));
     let known: HashMap<Ipv4Addr, Wall> = all.iter().map(|one| (one.ip, rules_for(one, &policies, &all, &spaces))).collect();
     let holders: HashMap<String, (String, i32)> = pods::sandboxes(c).into_iter().filter_map(|r| Some((r.config.labels.get(pods::POD_UID)?.clone(), (r.config.id.clone(), r.state.pid?)))).collect();
     applied.done.retain(|id, _| holders.values().any(|(h, _)| h == id));
@@ -221,12 +225,12 @@ pub fn sync(c: &Cluster, applied: &Mutex<Applied>) {
     for p in &pods {
         let (Some((id, pid)), Ok(ip)) = (holders.get(uid(p)), text(p, "/status/podIP").parse::<Ipv4Addr>()) else { continue };
         let Some(guard) = known.get(&ip) else { continue };
-        if applied.done.get(id) == Some(guard) {
+        let rules = if *guard == Wall::default() { Wall::default() } else { inside(guard, &at) };
+        if applied.done.get(id) == Some(&rules) {
             continue;
         }
-        let rules = if *guard == Wall::default() { Wall::default() } else { inside(guard, at) };
         match rd_engine::runtime::guard(*pid, &rules) {
-            Ok(()) => drop(applied.done.insert(id.clone(), guard.clone())),
+            Ok(()) => drop(applied.done.insert(id.clone(), rules)),
             // Sem nada a proteger, um firewall que não responde não faz falta.
             Err(_) if policies.is_empty() && !applied.done.contains_key(id) => {}
             Err(e) => {
@@ -239,7 +243,7 @@ pub fn sync(c: &Cluster, applied: &Mutex<Applied>) {
     let rules = c.net.rules();
     let mut rules = rules.lock().unwrap();
     rules.fresh.retain(|ip, (since, _)| !known.contains_key(ip) && since.elapsed() < Duration::from_secs(60));
-    rules.known = known;
+    (rules.known, rules.servers) = (known, at.others);
 }
 
 #[cfg(test)]
@@ -252,7 +256,7 @@ mod tests {
 
     fn rules(policies: &[Value], all: &[Seen]) -> Rules {
         let spaces = [("a", "loja"), ("b", "outra")].map(|(n, t)| (n.to_string(), json!({"time": t}))).into();
-        Rules { known: all.iter().map(|o| (o.ip, rules_for(o, policies, all, &spaces))).collect(), fresh: HashMap::new() }
+        Rules { known: all.iter().map(|o| (o.ip, rules_for(o, policies, all, &spaces))).collect(), ..Rules::default() }
     }
 
     const HOST: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);

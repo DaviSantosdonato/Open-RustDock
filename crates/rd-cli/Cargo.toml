@@ -43,6 +43,8 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 prost = "0.14"
+# O túnel entre os servidores de um cluster.
+ring.workspace = true
 # Os tipos ensinados ao Kubernetes (CRD) conferem textos com expressões.
 regex = "1"
 # A API do Kubernetes atende em HTTPS, com um certificado feito aqui.

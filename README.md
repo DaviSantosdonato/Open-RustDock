@@ -22,7 +22,7 @@
 - **Por dentro do contêiner:** registros ao vivo, terminal, arquivos que dá para abrir, mudar e copiar, e gráficos de uso, sem sair do aplicativo.
 - **No Windows, liga sozinho:** o motor já vem dentro do aplicativo, que cria um Linux só para ele no WSL 2.
 - **Vários contêineres juntos:** abra um `compose.yaml` e o projeto inteiro sobe na ordem certa. [Como usar](#subir-vários-contêineres-juntos).
-- **Kubernetes no seu computador:** ligue um cluster com um botão e use o `kubectl` de sempre. [Como usar](#kubernetes).
+- **Kubernetes no seu computador ou em vários servidores:** ligue um cluster com um botão e use o `kubectl` de sempre. [Como usar](#kubernetes).
 - **Hub:** procure e baixe do Docker Hub sem sair do aplicativo e guarde as suas imagens em um Hub só seu. [Como usar](#hub).
 - **Imagens OCI e do Docker:** baixar, construir com Dockerfile e enviar a um registro.
 - **Volumes e pastas:** os dados continuam existindo quando o contêiner é removido.
@@ -171,7 +171,33 @@ As anotações de outros programas de Ingress (`nginx.ingress.kubernetes.io/...`
 
 **Tipos novos (CRD).** Programas que ensinam tipos ao cluster funcionam: os campos são conferidos e completados pela definição, com `kubectl explain`, colunas, `status`, `scale` e várias versões. Ainda não há conversão entre versões por um programa de fora, avisos de admissão (webhooks) nem regras em CEL; destas, o cluster avisa que não confere.
 
-Desligar guarda o que você criou, e os dados dos volumes. Ainda não funciona: mais de um nó.
+Desligar guarda o que você criou, e os dados dos volumes.
+
+### Kubernetes com vários servidores
+
+Com servidores Linux, o cluster pode ocupar mais de uma máquina. A primeira é o gerente. Nela, com o Kubernetes ligado:
+
+```bash
+rustdock kube invite
+```
+
+Aparece um comando pronto, com um código. Ele vale para um servidor só, por 24 horas. Cole no outro servidor, com o motor atendendo:
+
+```bash
+rustdock kube join 10.0.0.5:6444 CÓDIGO
+```
+
+Para conferir, no gerente: `rustdock kube get nodes`. O primeiro convite divide a rede do cluster, e por isso os pods recomeçam uma vez.
+
+- **Onde cada programa roda.** O gerente espalha as cópias e respeita `nodeSelector`, `affinity`, `taints`, `topologySpreadConstraints` e o que cada um reserva de CPU e memória. `kubectl cordon` e `drain` funcionam.
+- **Rede.** Os pods se falam de um servidor para o outro, e os Services e as portas `nodePort` atendem em todos. O caminho entre os servidores é criptografado (AES-256-GCM).
+- **Se um servidor sumir**, as visitas param de ir para ele em uns 20 segundos e, depois de um minuto, os programas de Deployments e Jobs recomeçam nos outros. Os de StatefulSet esperam o servidor voltar, para não haver dois mexendo nos mesmos dados.
+- **Se o gerente cair**, os outros servidores continuam atendendo e religam o que parar. Até ele voltar, não dá para mudar nada, e o Ingress e os pods dele ficam fora.
+- **Segredos.** Cada servidor só recebe os que os pods dele usam, e guarda com criptografia.
+
+Abra, só entre os seus servidores, a porta 6444 (TCP) no gerente e a 6445 (UDP) em todos. A API do `kubectl` continua fechada para a rede. Para tirar um servidor, use `rustdock kube leave` nele ou `rustdock kube delete node NOME` no gerente.
+
+O que ainda falta: mais de um gerente ao mesmo tempo. Os volumes ficam no servidor onde nasceram, sem cópia nos outros. Imagens feitas com `build` precisam estar em um registro para todos baixarem. Os testes usam redes separadas dentro de um computador só; ainda não testamos com máquinas de verdade.
 
 ## Usar programas do Docker
 
@@ -341,9 +367,9 @@ Para o aplicativo do Windows levar o motor dentro:
 | `rd-update` | achar, conferir e instalar a versão publicada |
 | `rd-desktop` | o aplicativo, feito com [egui](https://github.com/emilk/egui) |
 
-O aplicativo conversa com o motor pela entrada e saída do programa, sem abrir portas. Os programas do Docker são atendidos por um socket no Linux e por um pipe no Windows, também sem portas. O Kubernetes, quando ligado, atende em `127.0.0.1:6443`, com HTTPS e chave. O seu Hub, quando ligado, atende em `127.0.0.1:5000`, só para este computador e sem senha: outros usuários da mesma máquina também chegam nele. A porta do time, quando ligada, atende na 2376, com HTTPS, e só aceita quem tem uma chave feita por este motor.
+O aplicativo conversa com o motor pela entrada e saída do programa, sem abrir portas. Os programas do Docker são atendidos por um socket no Linux e por um pipe no Windows, também sem portas. O Kubernetes, quando ligado, atende em `127.0.0.1:6443`, com HTTPS e chave, e só abre portas na rede se você convidar outro servidor. O seu Hub, quando ligado, atende em `127.0.0.1:5000`, só para este computador e sem senha: outros usuários da mesma máquina também chegam nele. A porta do time, quando ligada, atende na 2376, com HTTPS, e só aceita quem tem uma chave feita por este motor.
 
-`cargo test --workspace --locked` roda os testes de código. Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `tela.sh` (o que o aplicativo pede ao motor), `construtor.sh`, `compose.sh`, `compose-mais.sh` (`include`, `watch` e os outros comandos), os `docker-*.sh`, `boot.sh`, `motor-dificil.sh`, `seg.sh` e os demais. O `hub.sh` testa o Hub próprio, e o `equipe.sh`, os papéis do time, e o `equipes.sh`, a separação entre as equipes, com tentativas de burlar cada coisa, e o `empresa.sh`, o login da empresa; os quatro rodam sozinhos. O `segredos.sh` procura os valores em todo o disco, e roda sozinho também. O `atendente.sh` confere quem atende com o aplicativo aberto, fechado e atualizado; ele e o `servico.sh` rodam sozinhos. Os `motor-*`, `net` e `seg*` usam a mesma pasta e rodam um de cada vez; o `contextos.sh` imita o SSH dentro do mesmo Linux; o `plataformas.sh` precisa do cliente do Docker; o `docker-rede` e o `redes` rodam sozinhos, porque testes juntos podem repetir endereços; o `compose.sh` e o `compose-mais.sh` não rodam ao mesmo tempo, pelo mesmo motivo; o `carga.sh` (muitos contêineres; `bash testes/carga.sh 400`) e o `quedas.sh` também; os outros podem ir juntos, e no Windows o `bash testes/varios.sh docker-comandos comandos` faz isso. O `kubernetes.sh`, o `kubernetes-mais.sh`, o `kubernetes-rede.sh` (Ingress e NetworkPolicy) e o `kubernetes-tipos.sh` (CRD e escala automática) usam o `kubectl` oficial do Docker Desktop e rodam sozinhos. O `windows.sh` roda no Git Bash, com o aplicativo aberto e o `docker.exe` oficial, e o `windows-comando.sh` testa ali o comando `rustdock`. O `docker-api.sh` usa o cliente oficial do Docker, que precisa estar em `/var/tmp/ow-dock/docker-cli` (`docker` e `plugins/docker-compose`). O `compose.sh` e o `compose-mais.sh` criam uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apagam.
+`cargo test --workspace --locked` roda os testes de código. Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `tela.sh` (o que o aplicativo pede ao motor), `construtor.sh`, `compose.sh`, `compose-mais.sh` (`include`, `watch` e os outros comandos), os `docker-*.sh`, `boot.sh`, `motor-dificil.sh`, `seg.sh` e os demais. O `hub.sh` testa o Hub próprio, e o `equipe.sh`, os papéis do time, e o `equipes.sh`, a separação entre as equipes, com tentativas de burlar cada coisa, e o `empresa.sh`, o login da empresa; os quatro rodam sozinhos. O `segredos.sh` procura os valores em todo o disco, e roda sozinho também. O `atendente.sh` confere quem atende com o aplicativo aberto, fechado e atualizado; ele e o `servico.sh` rodam sozinhos. Os `motor-*`, `net` e `seg*` usam a mesma pasta e rodam um de cada vez; o `contextos.sh` imita o SSH dentro do mesmo Linux; o `plataformas.sh` precisa do cliente do Docker; o `docker-rede` e o `redes` rodam sozinhos, porque testes juntos podem repetir endereços; o `compose.sh` e o `compose-mais.sh` não rodam ao mesmo tempo, pelo mesmo motivo; o `carga.sh` (muitos contêineres; `bash testes/carga.sh 400`) e o `quedas.sh` também; os outros podem ir juntos, e no Windows o `bash testes/varios.sh docker-comandos comandos` faz isso. O `kubernetes.sh`, o `kubernetes-mais.sh`, o `kubernetes-rede.sh` (Ingress e NetworkPolicy) e o `kubernetes-tipos.sh` (CRD e escala automática) usam o `kubectl` oficial do Docker Desktop e rodam sozinhos. O `servidores.sh` junta três motores em redes separadas, também com o `kubectl`, e o `servidores-quedas.sh` derruba um de cada vez; os dois podem ir juntos. O `windows.sh` roda no Git Bash, com o aplicativo aberto e o `docker.exe` oficial, e o `windows-comando.sh` testa ali o comando `rustdock`. O `docker-api.sh` usa o cliente oficial do Docker, que precisa estar em `/var/tmp/ow-dock/docker-cli` (`docker` e `plugins/docker-compose`). O `compose.sh` e o `compose-mais.sh` criam uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apagam.
 
 ## Documentação
 

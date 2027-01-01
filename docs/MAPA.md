@@ -63,8 +63,10 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 
 ## Etapa 5: Enterprise, larga escala
 
-- [ ] Kubernetes com vários servidores.
-- [ ] Vários servidores como um só: nós, serviços, réplicas e rede entre máquinas.
+- [x] Kubernetes com vários servidores: cópias espalhadas, rede criptografada entre eles e programas que recomeçam em outro quando um some (`rustdock kube invite` e `join`).
+- [ ] Teste do cluster com máquinas de verdade, em redes diferentes.
+- [ ] Volumes com cópia em mais de um servidor.
+- [ ] Os comandos do Swarm (`docker service`, `docker stack`) por cima do mesmo cluster.
 - [ ] Atualização sem parar o serviço e volta automática quando dá errado.
 - [ ] Continua funcionando se um servidor gerente cair (consenso Raft).
 - [x] Segredos guardados com criptografia (`rustdock secret`), inclusive os do Kubernetes e as contas dos registros.

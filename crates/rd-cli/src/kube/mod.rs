@@ -1,5 +1,6 @@
-//! Kubernetes neste computador: um cluster de um nó só, feito aqui, que mora
-//! dentro do `serve` e que o `kubectl` de sempre entende.
+//! Kubernetes neste computador: um cluster feito aqui, que mora dentro do
+//! `serve` e que o `kubectl` de sempre entende. Outros servidores podem entrar
+//! nele; quem manda é sempre o primeiro, o gerente.
 
 mod admit;
 mod api;
@@ -10,10 +11,14 @@ mod cron;
 mod dns;
 mod hpa;
 mod ingress;
+mod join;
 mod kinds;
+mod mesh;
 mod metrics;
 mod net;
+mod nodes;
 mod patch;
+mod place;
 mod pods;
 mod policy;
 mod probes;
@@ -47,18 +52,30 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::serve::http::Conn;
-use net::Net;
+use join::{Join, Link};
+use mesh::Mesh;
+use net::{Block, Net};
+use nodes::Nodes;
 use store::{name, number, space, text, uid, Store};
 use volumes::Trouble;
 
 /// A versão do Kubernetes que imitamos.
 const VERSION: &str = "v1.36.0+rustdock";
 const ZONE: &str = "cluster.local";
-/// O nome deste computador no cluster.
+/// O nome do gerente no cluster.
 const NODE: &str = "open-rustdock";
 const KUBE: &str = rd_engine::KUBE;
 /// A imagem de quem só segura a rede.
 const PAUSE: &str = "openworld/pause:1";
+
+/// As portas por onde outros servidores chegam ao gerente.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Share {
+    /// A conversa, em TCP.
+    pub port: u16,
+    /// O túnel dos pods, em UDP.
+    pub tunnel: u16,
+}
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -73,11 +90,15 @@ pub struct Config {
     /// As portas da entrada dos sites, abertas só quando há um Ingress.
     pub http: u16,
     pub https: u16,
+    /// Este é o gerente de vários servidores.
+    pub share: Option<Share>,
+    /// Este servidor entrou no cluster de outro.
+    pub join: Option<Join>,
 }
 
 impl Default for Config {
     fn default() -> Config {
-        Config { on: false, port: 6443, token: random_hex(32), asked: String::new(), pods: "10.244.0.0/16".into(), services: "10.96.0.0/16".into(), http: 80, https: 443 }
+        Config { on: false, port: 6443, token: random_hex(32), asked: String::new(), pods: "10.244.0.0/16".into(), services: "10.96.0.0/16".into(), http: 80, https: 443, share: None, join: None }
     }
 }
 
@@ -112,10 +133,14 @@ impl Config {
     }
 
     fn check(&self) -> Result<()> {
-        let (pods, services) = (net::Block::parse(&self.pods)?, net::Block::parse(&self.services)?);
+        let (pods, services) = (Block::parse(&self.pods)?, Block::parse(&self.services)?);
         anyhow::ensure!(!pods.overlaps(services), "a faixa dos pods e a dos Services não podem se misturar");
         let ports = [self.port, self.http, self.https];
         anyhow::ensure!(!ports.contains(&0) && ports[0] != ports[1] && ports[1] != ports[2] && ports[0] != ports[2], "a porta da API e as dos sites precisam ser três portas diferentes");
+        if let Some(share) = &self.share {
+            nodes::check(pods)?;
+            anyhow::ensure!(!ports.contains(&share.port) && share.port != 0 && share.tunnel != 0, "a porta dos outros servidores precisa ser diferente das outras");
+        }
         Ok(())
     }
 
@@ -167,6 +192,12 @@ impl State {
 
 pub struct Cluster {
     engine: Engine,
+    /// O nome deste servidor.
+    name: String,
+    /// Os outros servidores, se este é o gerente deles.
+    nodes: Option<Nodes>,
+    /// A conversa com o gerente, se ele é outro.
+    link: Option<Link>,
     store: Store,
     net: Net,
     config: Config,
@@ -246,18 +277,44 @@ impl Cluster {
     fn start(root: &Path, config: Config) -> Result<Arc<Cluster>> {
         config.check()?;
         let engine = Engine::open_at(root)?;
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port)).with_context(|| format!("a porta {} do computador já está em uso; escolha outra com --porta", config.port))?;
-        ensure_pause(&engine)?;
-        let (authority, key) = tls::own_authority(&folder(&engine))?;
-        let store = Store::open(folder(&engine).join("objects.json"), engine.store.root().into())?;
+        let (dir, span) = (folder(&engine), Block::parse(&config.pods)?);
+        let root = engine.store.root().into();
         let net = Net::new(&config.pods, &config.services)?;
-        let cluster = Arc::new(Cluster { engine, store, net, config, authority, meter: Default::default(), since: store::now(), stop: Arc::default(), said: Mutex::default() });
-        cluster.net.prepare(&cluster)?;
+        if let Some(join) = config.join.clone() {
+            ensure_pause(&engine)?;
+            let mesh = Arc::new(Mesh::open(span, join.index, join.tunnel)?);
+            let store = Store::open_mirror(dir.join("mirror.json"), root)?;
+            let (name, authority, net) = (join.name.clone(), join.ca.clone(), net.only(join.index));
+            let link = Some(Link::new(join, mesh.clone()));
+            let cluster = Arc::new(Cluster { engine, name, nodes: None, link, store, net, config, authority, meter: Default::default(), since: store::now(), stop: Arc::default(), said: Mutex::default() });
+            cluster.settle(Some(mesh))?;
+            join::run(&cluster)?;
+            let c = cluster.clone();
+            std::thread::spawn(move || pods::run(&c));
+            return Ok(cluster);
+        }
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port)).with_context(|| format!("a porta {} do computador já está em uso; escolha outra com --porta", config.port))?;
+        // Antes de mexer em qualquer coisa: uma porta ocupada não derruba o que já roda.
+        let share = match &config.share {
+            Some(s) => {
+                let door = TcpListener::bind((Ipv4Addr::UNSPECIFIED, s.port)).with_context(|| format!("a porta {}, dos outros servidores, já está em uso", s.port))?;
+                Some((door, Arc::new(Mesh::open(span, 0, s.tunnel)?)))
+            }
+            None => None,
+        };
+        ensure_pause(&engine)?;
+        let (authority, key) = tls::own_authority(&dir)?;
+        let store = Store::open(dir.join("objects.json"), root)?;
+        let (door, mesh) = share.unzip();
+        let net = if mesh.is_some() { net.only(0) } else { net };
+        let nodes = mesh.clone().map(|m| Nodes::open(dir.join("nodes.json"), span, m)).transpose()?;
+        let cluster = Arc::new(Cluster { engine, name: NODE.into(), nodes, link: None, store, net, config, authority, meter: Default::default(), since: store::now(), stop: Arc::default(), said: Mutex::default() });
+        cluster.settle(mesh)?;
         keep_secret(&folder(&cluster.engine).join("config"), cluster.config.kubeconfig(&cluster.authority).as_bytes())?;
         cluster.furnish();
-        // O motor pode ter saído à força: quem não está de pé não está pronto.
-        let up: HashSet<String> = cluster.engine.list_containers(false)?.iter().filter_map(|r| r.config.labels.get(pods::POD_UID).cloned()).collect();
-        cluster.forget_ready(|p| !up.contains(uid(p)));
+        if let Some(nodes) = &cluster.nodes {
+            nodes.restore(&cluster);
+        }
         let c = cluster.clone();
         std::thread::spawn(move || control::run(&c));
         let c = cluster.clone();
@@ -269,11 +326,36 @@ impl Cluster {
         let mine = [Ipv4Addr::LOCALHOST, cluster.net.host(), cluster.net.api()].map(Into::into);
         let identity = tls::identity(&key, &mine, &["localhost", "kubernetes", "kubernetes.default", "kubernetes.default.svc", "kubernetes.default.svc.cluster.local"])?;
         let c = cluster.clone();
-        tls::serve(vec![listener, inside], identity, cluster.stop.clone(), move |stream| {
+        tls::serve(vec![listener, inside], identity, cluster.stop.clone(), move |stream, _| {
             let c = c.clone();
             std::thread::spawn(move || c.converse(stream));
         })?;
+        if let Some(door) = door {
+            let c = cluster.clone();
+            tls::serve(vec![door], tls::identity(&key, &[], &[NODE])?, cluster.stop.clone(), move |stream, from| {
+                let c = c.clone();
+                std::thread::spawn(move || c.nodes.as_ref().map(|n| n.attend(&c, stream, from)));
+            })?;
+        }
         Ok(cluster)
+    }
+
+    /// A rede de pé, o túnel ligado e só quem está mesmo rodando como pronto.
+    fn settle(&self, mesh: Option<Arc<Mesh>>) -> Result<()> {
+        self.net.prepare(self)?;
+        if let Some(mesh) = mesh {
+            let net = self.engine.get_network(&self.config.network())?;
+            mesh.run(rd_engine::runtime::open_tunnel(&net, self.net.host(), self.config.pods.parse()?, mesh::MTU)?, &self.stop);
+        }
+        // O motor pode ter saído à força: quem não está de pé não está pronto.
+        let up: HashSet<String> = self.engine.list_containers(false)?.iter().filter_map(|r| r.config.labels.get(pods::POD_UID).cloned()).collect();
+        self.forget_ready(|p| self.has(p) && !up.contains(uid(p)));
+        Ok(())
+    }
+
+    /// Este pod roda neste servidor?
+    fn has(&self, pod: &Value) -> bool {
+        text(pod, "/spec/nodeName") == self.name
     }
 
     /// O que todo cluster já tem quando nasce.
@@ -283,7 +365,14 @@ impl Cluster {
                 let _ = api::insert(self, kinds::of("Namespace"), json!({"metadata": {"name": ns}}), false);
             }
         }
-        self.store.keep(kinds::of("Node"), pods::node(self));
+        let mut node = pods::node(self);
+        // O que a pessoa marcou no servidor continua valendo.
+        for (k, v) in self.store.get("Node", "", NODE).iter().filter_map(|old| old["spec"].as_object()).flatten() {
+            if node["spec"].get(k).is_none() {
+                node["spec"][k] = v.clone();
+            }
+        }
+        self.store.keep(kinds::of("Node"), node);
         // As faixas podem ter mudado desde a última vez.
         for s in self.store.list("Service", "").iter().filter(|s| self.net.lost(s)) {
             self.store.change("Service", space(s), name(s), |s| {
@@ -370,6 +459,14 @@ impl Cluster {
 
     /// Anota o que aconteceu com um objeto. O mesmo aviso só soma mais um.
     fn event(&self, about: &Value, kind: &str, reason: &str, message: &str, from: &str, field: String) {
+        match &self.link {
+            Some(link) => link.event(about, kind, reason, message, from, &field),
+            None => self.event_at(&self.name, about, kind, reason, message, from, field),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn event_at(&self, host: &str, about: &Value, kind: &str, reason: &str, message: &str, from: &str, field: String) {
         let ns = Some(space(about)).filter(|n| !n.is_empty()).unwrap_or("default");
         let mark = hex::encode(&Sha256::digest(format!("{}{reason}{message}{field}", uid(about)))[..8]);
         let title = format!("{}.{mark}", name(about));
@@ -391,7 +488,7 @@ impl Cluster {
         }
         let event = json!({
             "metadata": {"name": title, "namespace": ns}, "involvedObject": who, "reason": reason, "message": message, "type": kind, "count": 1,
-            "source": {"component": from, "host": NODE}, "reportingComponent": from, "reportingInstance": NODE, "firstTimestamp": now, "lastTimestamp": now, "eventTime": null,
+            "source": {"component": from, "host": host}, "reportingComponent": from, "reportingInstance": host, "firstTimestamp": now, "lastTimestamp": now, "eventTime": null,
         });
         self.store.create(kinds::of("Event"), event);
     }
@@ -399,6 +496,9 @@ impl Cluster {
     /// Para tudo e leva os contêineres; os objetos ficam para a próxima vez.
     fn shut(self: Arc<Self>) {
         self.stop.store(true, Ordering::SeqCst);
+        if let Some(link) = &self.link {
+            link.hang_up();
+        }
         self.net.close();
         // Os outros terminam o que faziam: ninguém cria mais nada depois.
         let until = Instant::now() + Duration::from_secs(60);
@@ -408,7 +508,7 @@ impl Cluster {
         self.net.close();
         let _ = sweep(&self.engine, &self.store.list("Pod", ""));
         // Ninguém mais está de pé, e a próxima vez precisa saber.
-        self.forget_ready(|_| true);
+        self.forget_ready(|p| self.has(p));
         let _ = self.store.save();
     }
 
@@ -455,7 +555,8 @@ fn sweep(engine: &Engine, pods: &[Value]) -> Result<()> {
 
 /// Desliga sem o motor: ele pode ter saído e deixado os pods rodando.
 fn sweep_saved(engine: &Engine) -> Result<()> {
-    let store = Store::open(folder(engine).join("objects.json"), engine.store.root().into())?;
+    let file = if Config::read(engine).is_some_and(|c| c.join.is_some()) { "mirror.json" } else { "objects.json" };
+    let store = Store::open(folder(engine).join(file), engine.store.root().into())?;
     sweep(engine, &store.list("Pod", ""))
 }
 

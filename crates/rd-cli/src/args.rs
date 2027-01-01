@@ -2060,6 +2060,31 @@ pub enum KubeCmd {
     Off,
     /// Diz como o cluster está
     Status,
+    /// Mostra o comando para outro servidor entrar neste cluster
+    Invite {
+        /// O endereço por onde o outro servidor chega neste
+        #[arg(long, value_name = "ENDEREÇO")]
+        endereco: Option<String>,
+    },
+    /// Entra no cluster de outro servidor, com o código que ele deu
+    Join {
+        /// O gerente: `10.0.0.5:6444`
+        #[arg(value_name = "SERVIDOR")]
+        server: String,
+        #[arg(value_name = "CÓDIGO")]
+        code: String,
+        /// O nome deste servidor no cluster (padrão: o nome do computador)
+        #[arg(long, value_name = "NOME")]
+        nome: Option<String>,
+        /// O IP por onde os outros chegam neste, se não for o de saída
+        #[arg(long, value_name = "IP")]
+        endereco: Option<String>,
+        /// Porta UDP da rede entre os servidores
+        #[arg(long, value_name = "PORTA", default_value_t = 6445)]
+        porta_rede: u16,
+    },
+    /// Sai do cluster de outro servidor
+    Leave,
     /// Apaga tudo do cluster e começa de novo
     Reset {
         /// Confirma que é para apagar

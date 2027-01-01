@@ -45,6 +45,22 @@ impl Request {
         Some(self.q(name).to_string()).filter(|v| !v.is_empty())
     }
 
+    /// O mesmo pedido, para repassar a outro servidor com a chave dele.
+    pub fn again(&self, key: &str) -> String {
+        let safe = |text: &str| -> String { text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect() };
+        let path: Vec<String> = self.path.split('/').map(safe).collect();
+        let query: Vec<String> = self.query.iter().map(|(k, v)| format!("{}={}", safe(k), safe(v))).collect();
+        let mut out = format!("{} {}?{} HTTP/1.1\r\nHost: rustdock\r\nAuthorization: Bearer {key}\r\n", self.method, path.join("/"), query.join("&"));
+        let live = !self.header("upgrade").is_empty();
+        for (name, value) in self.headers.iter().filter(|(n, _)| !matches!(n.as_str(), "host" | "authorization" | "content-length" | "transfer-encoding" | "expect") && (live || *n != "connection")) {
+            out.push_str(&format!("{name}: {value}\r\n"));
+        }
+        if !live {
+            out.push_str("Connection: close\r\n");
+        }
+        out + "\r\n"
+    }
+
     pub fn header(&self, name: &str) -> &str {
         self.headers.get(name).map_or("", String::as_str)
     }
@@ -256,6 +272,12 @@ impl Conn {
         self.stream.try_clone()
     }
 
+    /// Entrega a conexão inteira a quem vai responder: o que já chegou e o resto.
+    pub fn hand_over(&mut self) -> io::Result<(Vec<u8>, UnixStream)> {
+        (self.keep, self.started, self.body) = (false, true, Body::Exact(0));
+        Ok((self.reader.buffer().to_vec(), self.stream.try_clone()?))
+    }
+
     /// Passa a falar WebSocket.
     pub fn websocket(&mut self, headers: &[(&str, &str)]) -> io::Result<UnixStream> {
         self.keep = false;
@@ -365,6 +387,14 @@ mod tests {
         assert_eq!(c.next_request().unwrap().unwrap().path, "/_ping");
         assert!(!c.keep);
         assert!(c.next_request().unwrap().is_none());
+    }
+
+    #[test]
+    fn the_same_request_again() {
+        let mut c = ask(b"GET /a%2Fb/log?x=a%20b&x=%26 HTTP/1.1\r\nAuthorization: Bearer minha\r\nAccept: z\r\nConnection: keep-alive\r\n\r\n");
+        let sent = c.next_request().unwrap().unwrap().again("dele");
+        assert!(sent.starts_with("GET /a/b/log?x=a%20b&x=%26 HTTP/1.1\r\n") && sent.ends_with("accept: z\r\nConnection: close\r\n\r\n"), "{sent}");
+        assert!(sent.contains("Bearer dele") && !sent.contains("minha"));
     }
 
     #[test]

@@ -203,6 +203,23 @@ impl Links {
         self.send(m)
     }
 
+    /// O caminho até uma faixa direto pela interface, saindo com o endereço `from`.
+    pub(crate) fn add_direct_route(&self, index: u32, (base, prefix): (IpAddr, u8), from: IpAddr) -> io::Result<()> {
+        let mut m = Msg::new(libc::RTM_NEWROUTE, REQUEST | ACK | CREATE | EXCL, 1);
+        m.push_bytes(&[family(base), prefix, 0, 0, libc::RT_TABLE_MAIN, libc::RTPROT_BOOT, libc::RT_SCOPE_LINK, libc::RTN_UNICAST]);
+        m.push_bytes(&[0; 4]);
+        m.attr(libc::RTA_DST, &octets(base));
+        m.attr(libc::RTA_PREFSRC, &octets(from));
+        m.attr(libc::RTA_OIF, &index.to_ne_bytes());
+        self.send(m)
+    }
+
+    pub(crate) fn set_mtu(&self, index: u32, size: u32) -> io::Result<()> {
+        let mut m = interface(libc::RTM_NEWLINK, 0, index, false);
+        m.attr(libc::IFLA_MTU, &size.to_ne_bytes());
+        self.send(m)
+    }
+
     pub(crate) fn add_default_route(&self, index: u32, gateway: IpAddr) -> io::Result<()> {
         self.add_route(index, gateway, None)
     }

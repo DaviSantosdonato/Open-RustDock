@@ -74,14 +74,14 @@ tem "pronto" "$(k rollout status deploy/web --timeout=35s; k rollout status sts/
 S=$(pede '{"action":"snapshot"}'); tem "a tela vê ligado" "$S" '"state":"on"'; tem "e os pods" "$S" '"name":"banco-0"'; tem "e o contêiner marcado" "$S" '"kube":true'
 tem "aumentar as cópias" "$(pede '{"action":"kube_scale","kind":"Deployment","ns":"default","name":"web","replicas":2}')" "com 2 cópias"; ate "são duas" 'k get deploy web -o "jsonpath={.status.readyReplicas}"' 2
 N=$(k get pod -l app=web -o name | sort | head -1); tem "trocar os pods" "$(pede '{"action":"kube_restart","kind":"Deployment","ns":"default","name":"web"}')" '"ok":true'
-tem "trocou" "$(k rollout status deploy/web --timeout=35s)" "successfully"; quero "são outros" "$(k get pod -l app=web -o name | grep -c "$N")" 0
+tem "trocou" "$(k rollout status deploy/web --timeout=35s)" "successfully"; ate "são outros" 'k get pod -l app=web -o name | grep -c "$N"' 0
 
 # O volume de um banco não sai por engano.
 V1=$($R volume ls -q | head -1); tem "volume do cluster protegido" "$(pede "{\"action\":\"remove_volume\",\"name\":\"$V1\"}")" "Kubernetes (default/dados-banco-0)"
 $R volume prune -a -f < /dev/null >/dev/null 2>&1; quero "nem na limpeza" "$($R volume ls -q | wc -l)" 1
 
 ate "LoadBalancer" 'curl -s -m3 http://127.0.0.1:18444' oi; ate "hostPort" 'curl -s -m3 http://127.0.0.1:18445' porta
-P=$(k get pod -l app=web -o 'jsonpath={.items[0].metadata.name}')
+ate "só os novos" 'k get pod -l app=web -o name | wc -l' 2; P=$(k get pod -l app=web -o 'jsonpath={.items[0].metadata.name}')
 quero "volume com várias origens" "$(k exec $P -- sh -c 'cat /junto/a; echo; cat /junto/nome')" "um
 $P"
 echo copiado > cx-km/vai; k cp cx-km/vai banco-0:/d/veio >/dev/null; quero "copia para o pod" "$(k exec banco-0 -- cat /d/veio)" copiado

@@ -2726,6 +2726,7 @@ dependencies = [
  "rd-update",
  "regex",
  "reqwest",
+ "ring",
  "rpassword",
  "rustls",
  "serde",

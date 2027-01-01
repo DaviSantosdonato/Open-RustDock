@@ -1,6 +1,6 @@
 //! O uso de CPU e memória, para o `kubectl top`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use super::api::{fail, Answer};
 use super::pods::{containers, CONTAINER, POD_UID};
 use super::store::{list, name, now, space, text, uid};
-use super::{selector, Cluster, NODE};
+use super::{selector, Cluster};
 use crate::serve::http::Request;
 
 /// A última medida de cada contêiner: a CPU é a diferença entre duas.
@@ -18,7 +18,7 @@ use crate::serve::http::Request;
 pub struct Meter(Mutex<HashMap<String, Sample>>);
 
 /// CPU, em milésimos de um processador, e memória, em bytes.
-type Usage = (u64, u64);
+pub type Usage = (u64, u64);
 
 pub fn measure(c: &Cluster) -> HashMap<(String, String), Usage> {
     let running: Vec<_> = containers(c, "").into_iter().filter(|r| r.state.status.is_active() && r.config.labels.get(CONTAINER).is_some_and(|n| n != "POD")).collect();
@@ -42,6 +42,13 @@ pub fn measure(c: &Cluster) -> HashMap<(String, String), Usage> {
     out
 }
 
+/// O uso daqui e o dos outros servidores.
+pub fn measure_all(c: &Cluster) -> HashMap<(String, String), Usage> {
+    let mut out = measure(c);
+    out.extend(c.nodes.iter().flat_map(|n| n.usage()));
+    out
+}
+
 fn usage((cpu, memory): Usage) -> Value {
     json!({"cpu": format!("{cpu}m"), "memory": format!("{}Ki", memory / 1024)})
 }
@@ -51,12 +58,16 @@ pub fn answer(c: &Cluster, path: &[&str], r: &Request) -> Answer<Value> {
     let whole = |kind: &str, items: Vec<Value>| json!({"kind": format!("{kind}List"), "apiVersion": "metrics.k8s.io/v1beta1", "metadata": {}, "items": items});
     let (ns, only) = match path {
         ["nodes", rest @ ..] => {
-            let all = measure(c).into_values().fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
-            let labels = c.store.get("Node", "", NODE).map(|n| n["metadata"]["labels"].clone());
-            let node = json!({"kind": "NodeMetrics", "apiVersion": "metrics.k8s.io/v1beta1", "metadata": {"name": NODE, "labels": labels}, "timestamp": now(), "window": "1s", "usage": usage(all)});
+            let (measured, pods) = (measure_all(c), c.store.list("Pod", ""));
+            let on = |node: &str| {
+                let here: HashSet<&str> = pods.iter().filter(|p| text(p, "/spec/nodeName") == node).map(uid).collect();
+                measured.iter().filter(|((u, _), _)| here.contains(u.as_str())).fold((0, 0), |a, (_, b)| (a.0 + b.0, a.1 + b.1))
+            };
+            let one = |n: &Value| json!({"kind": "NodeMetrics", "apiVersion": "metrics.k8s.io/v1beta1", "metadata": {"name": name(n), "labels": n["metadata"]["labels"]}, "timestamp": now(), "window": "1s", "usage": usage(on(name(n)))});
+            let nodes: Vec<Value> = c.store.list("Node", "").iter().filter(|n| super::place::is_ready(n)).map(one).collect();
             return match rest {
-                [] => Ok(whole("NodeMetrics", vec![node])),
-                [one] if *one == NODE => Ok(node),
+                [] => Ok(whole("NodeMetrics", nodes)),
+                [wanted] => nodes.into_iter().find(|n| name(n) == *wanted).ok_or_else(missing),
                 _ => Err(missing()),
             };
         }
@@ -65,7 +76,7 @@ pub fn answer(c: &Cluster, path: &[&str], r: &Request) -> Answer<Value> {
         ["namespaces", ns, "pods", one] => (*ns, *one),
         _ => return Err(missing()),
     };
-    let measured = measure(c);
+    let measured = measure_all(c);
     let mut items = Vec::new();
     for p in c.store.list("Pod", ns).iter().filter(|p| (only.is_empty() || name(p) == only) && selector::labels_match(r.q("labelSelector"), &p["metadata"]["labels"])) {
         let of = |s: &Value| Some(json!({"name": s["name"], "usage": usage(*measured.get(&(uid(p).to_string(), text(s, "/name").to_string()))?)}));

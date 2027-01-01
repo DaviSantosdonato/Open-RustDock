@@ -23,7 +23,7 @@ mod view;
 pub use attendant::{call as call_attendant, default_socket};
 pub use exec::{enter, exec_main};
 pub use cgroup::{clear, freeze, set_limits};
-pub use host_net::{answer_for, guard, in_net, plug_live, raise_bridge, remove_bridge, route_through, unplug_live, Relay};
+pub use host_net::{answer_for, guard, in_net, open_tunnel, plug_live, raise_bridge, remove_bridge, route_through, unplug_live, Relay};
 pub use hub::{attach, wait_attach};
 pub use init::{init_main, run_step};
 pub use rootfs::overlay_works;

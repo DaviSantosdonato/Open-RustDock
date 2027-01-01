@@ -21,7 +21,7 @@ pub use linux::{enter, exec_main, first_time_since_boot, init_main, is_root, ove
 pub use crate::nft::{Pass, Wall, Zone};
 pub(crate) use linux::{clear, freeze, plug_live, refresh_hosts, raise_bridge, resolvers, set_limits, unplug_live};
 #[cfg(target_os = "linux")]
-pub use linux::{answer_for, attach, attach_here, call_attendant, default_socket, guard, in_net, route_through, wait_attach, Relay};
+pub use linux::{answer_for, attach, attach_here, call_attendant, default_socket, guard, in_net, open_tunnel, route_through, wait_attach, Relay};
 
 /// Pasta ou arquivo do host que aparece dentro do contêiner.
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -1,7 +1,7 @@
 //! Os controladores: olham o que a pessoa pediu, comparam com o que existe e
 //! dão o próximo passo.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,9 +12,10 @@ use sha2::{Digest, Sha256};
 use super::api::{insert, remove};
 use super::crd::{self, CRD};
 use super::kinds;
+use super::place::{is_over, KEPT_ON};
 use super::selector::matches;
 use super::store::{leaving, list, name, now, number, space, text, uid};
-use super::{volumes, Cluster};
+use super::{place, volumes, Cluster};
 
 const REVISION: &str = "deployment.kubernetes.io/revision";
 const HASH: &str = "pod-template-hash";
@@ -46,7 +47,10 @@ pub fn run(c: &Arc<Cluster>) {
         for j in c.store.list("Job", "").iter().filter(|j| !leaving(j)) {
             job(c, j);
         }
-        schedule(c);
+        if let Some(nodes) = &c.nodes {
+            nodes.watch(c);
+        }
+        place::schedule(c);
         c.net.sync(c);
         if slow % 10 == 0 {
             tidy(c);
@@ -73,10 +77,6 @@ fn owner_mark(owner: &Value) -> Value {
 
 fn is_ready(pod: &Value) -> bool {
     !leaving(pod) && list(pod, "/status/conditions").iter().any(|c| c["type"] == "Ready" && c["status"] == "True")
-}
-
-fn is_over(pod: &Value) -> bool {
-    matches!(text(pod, "/status/phase"), "Succeeded" | "Failed")
 }
 
 fn create(c: &Cluster, owner: &Value, kind: &str, object: Value) -> Option<Value> {
@@ -403,19 +403,33 @@ fn stateful(c: &Cluster, s: &Value) {
 
 fn daemon(c: &Cluster, d: &Value) {
     let hash = digest(&d["spec"]["template"]);
-    let fits = d["spec"]["template"]["spec"]["nodeSelector"].as_object().is_none_or(|s| s.is_empty() || c.store.list("Node", "").iter().any(|n| s.iter().all(|(k, v)| n["metadata"]["labels"][k] == *v)));
+    let wanted: BTreeSet<String> = c.store.list("Node", "").iter().filter(|n| place::wants_daemon(&d["spec"]["template"]["spec"], n)).map(|n| name(n).to_string()).collect();
     let mut pods: Vec<Value> = pods_of(c, d).into_iter().filter(|p| !leaving(p)).collect();
     let current = |p: &Value| p["metadata"]["labels"]["controller-revision-hash"] == hash.as_str();
     let auto = text(d, "/spec/updateStrategy/type") != "OnDelete";
+    // Na troca de modelo, um servidor de cada vez, ou quantos a pessoa disse.
+    let most = share(&d["spec"]["updateStrategy"]["rollingUpdate"]["maxUnavailable"], wanted.len() as i64, true).max(1);
+    let up: HashSet<&str> = pods.iter().filter(|p| is_ready(p)).map(|p| text(p, "/spec/nodeName")).collect();
+    let mut room = most - wanted.iter().filter(|n| !up.contains(n.as_str())).count() as i64;
+    let mut busy = HashSet::new();
     pods.retain(|p| {
-        let keep = fits && !is_over(p) && (current(p) || !auto);
+        let mut keep = wanted.contains(text(p, "/spec/nodeName")) && !is_over(p) && busy.insert(text(p, "/spec/nodeName").to_string());
+        if keep && auto && !current(p) {
+            // Um que não funciona pode ser trocado sem esperar.
+            keep = is_ready(p) && room <= 0;
+            room -= i64::from(!keep && is_ready(p));
+        }
         if !keep {
             delete(c, d, "Pod", p);
         }
         keep
     });
-    if pods.is_empty() && fits {
-        pods.extend(create(c, d, "Pod", pod_from(d, &format!("{}-{}", name(d), super::suffix()), &[("controller-revision-hash", &hash)])));
+    for node in &wanted {
+        if !pods.iter().any(|p| text(p, "/spec/nodeName") == node) {
+            let mut pod = pod_from(d, &format!("{}-{}", name(d), super::suffix()), &[("controller-revision-hash", &hash)]);
+            pod["spec"]["nodeName"] = json!(node);
+            pods.extend(create(c, d, "Pod", pod));
+        }
     }
     let count = |f: &dyn Fn(&Value) -> bool| pods.iter().filter(|p| f(p)).count();
     let ready = count(&is_ready);
@@ -423,8 +437,8 @@ fn daemon(c: &Cluster, d: &Value) {
         c,
         d,
         json!({
-            "desiredNumberScheduled": usize::from(fits), "currentNumberScheduled": pods.len(), "numberReady": ready, "numberAvailable": ready, "updatedNumberScheduled": count(&|p| current(p)), "numberMisscheduled": 0,
-            "numberUnavailable": usize::from(fits).saturating_sub(ready), "observedGeneration": d["metadata"]["generation"],
+            "desiredNumberScheduled": wanted.len(), "currentNumberScheduled": pods.len(), "numberReady": ready, "numberAvailable": ready, "updatedNumberScheduled": count(&|p| current(p)), "numberMisscheduled": 0,
+            "numberUnavailable": wanted.len().saturating_sub(ready), "observedGeneration": d["metadata"]["generation"],
         }),
     );
 }
@@ -554,14 +568,6 @@ fn cron(c: &Cluster, j: &Value) {
     set_status(c, j, status);
 }
 
-/// Com um computador só, escolher onde rodar é conferir se ele serve.
-fn schedule(c: &Cluster) {
-    for p in c.store.list("Pod", "").iter().filter(|p| text(p, "/spec/nodeName").is_empty()) {
-        c.store.change("Pod", space(p), name(p), |p| p["spec"]["nodeName"] = json!(super::NODE));
-        c.event(p, "Normal", "Scheduled", &format!("Successfully assigned {}/{} to {}", space(p), name(p), super::NODE), "default-scheduler", String::new());
-    }
-}
-
 /// Um namespace que sai leva tudo o que tem dentro; os outros ganham a conta padrão.
 fn namespaces(c: &Cluster) {
     for ns in c.store.list("Namespace", "") {
@@ -620,7 +626,11 @@ fn claims(c: &Cluster) {
             let used = c.store.list("Pod", space(&claim)).iter().any(|p| !is_over(p) && list(p, "/spec/volumes").iter().any(|v| text(v, "/persistentVolumeClaim/claimName") == name(&claim)));
             if !used {
                 c.store.remove("PersistentVolume", "", &volume);
-                let _ = c.engine.remove_volume(&volume, true);
+                let away = claim["metadata"]["annotations"][KEPT_ON].as_str().filter(|n| *n != c.name);
+                match (&c.nodes, away) {
+                    (Some(nodes), Some(_)) => nodes.drop_volume(&claim, &volume),
+                    _ => drop(c.engine.remove_volume(&volume, true)),
+                }
                 c.store.change("PersistentVolumeClaim", space(&claim), name(&claim), |o| o["metadata"]["finalizers"] = json!([]));
             }
             continue;
@@ -628,8 +638,9 @@ fn claims(c: &Cluster) {
         if claim["status"]["phase"] == "Bound" {
             continue;
         }
-        let mark = [(rd_engine::KUBE_CLAIM.to_string(), format!("{}/{}", space(&claim), name(&claim)))];
-        if let Err(e) = c.engine.ensure_labeled_volume(Some(&volume), false, mark.into()) {
+        // Com vários servidores, o volume nasce onde o pod for rodar.
+        let here = c.nodes.is_none().then(|| c.engine.ensure_labeled_volume(Some(&volume), false, volumes::mark(&claim)));
+        if let Some(Err(e)) = here {
             c.event(&claim, "Warning", "ProvisioningFailed", &e.to_string(), "rustdock", String::new());
             continue;
         }
@@ -657,9 +668,7 @@ fn claims(c: &Cluster) {
 fn tidy(c: &Cluster) {
     let old = c.store.list("Event", "").into_iter().filter(|e| seconds_since(text(e, "/lastTimestamp")) > 3600);
     old.for_each(|e| drop(c.store.remove("Event", space(&e), name(&e))));
-    for p in c.store.list("Pod", "").iter().filter(|p| text(p, "/status/phase") == "Running" && !leaving(p)) {
-        volumes::refresh(c, p);
-    }
+    volumes::refresh_all(c);
 }
 
 #[cfg(test)]

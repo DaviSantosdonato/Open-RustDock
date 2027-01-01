@@ -52,12 +52,13 @@ pub fn view(engine: &Engine, containers: &[ContainerRecord]) -> Value {
     };
     let mut out = json!({"state": shown, "error": state.error});
     let Some(config) = config.filter(|_| shown == "on") else { return out };
-    let saved: Value = std::fs::read(folder(engine).join("objects.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let saved: Value = std::fs::read(folder(engine).join(if config.join.is_some() { "mirror.json" } else { "objects.json" })).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let of = |kind: &'static str| list(&saved, "/objects").iter().filter(move |o| text(o, "/kind") == kind);
-    out["address"] = json!(format!("https://127.0.0.1:{}", config.port));
-    out["node"] = json!(NODE);
+    let node = config.join.as_ref().map_or(NODE, |j| &j.name);
+    out["address"] = json!(config.join.as_ref().map_or_else(|| format!("https://127.0.0.1:{}", config.port), |j| j.server.clone()));
+    out["node"] = json!(node);
     out["config"] = json!(std::fs::read_to_string(folder(engine).join("config")).unwrap_or_default());
-    out["pods"] = of("Pod").map(|o| pod(o, containers)).collect();
+    out["pods"] = of("Pod").filter(|o| config.join.is_none() || text(o, "/spec/nodeName") == node).map(|o| pod(o, containers)).collect();
     out["loads"] = ["Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob"].into_iter().flat_map(|k| of(k).map(move |o| load(k, o))).collect();
     out["services"] = of("Service").map(service).collect();
     out

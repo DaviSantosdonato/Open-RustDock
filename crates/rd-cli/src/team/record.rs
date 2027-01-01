@@ -208,6 +208,9 @@ pub fn typed(command: &Cmd) -> Option<(&'static str, String)> {
         Cmd::Kube(KubeCmd::On { .. }) => ("ligar o Kubernetes", String::new()),
         Cmd::Kube(KubeCmd::Off) => ("desligar o Kubernetes", String::new()),
         Cmd::Kube(KubeCmd::Reset { .. }) => ("apagar o cluster do Kubernetes", String::new()),
+        Cmd::Kube(KubeCmd::Invite { .. }) => ("convidar servidor para o cluster", String::new()),
+        Cmd::Kube(KubeCmd::Join { server, .. }) => ("entrar no cluster de outro servidor", server.clone()),
+        Cmd::Kube(KubeCmd::Leave) => ("sair do cluster de outro servidor", String::new()),
         Cmd::Kube(KubeCmd::Apply { file, .. }) => ("aplicar arquivo do Kubernetes", file.clone()),
         Cmd::Kube(KubeCmd::Delete { .. }) => ("remover do Kubernetes", String::new()),
         Cmd::Team(c) => match c {
