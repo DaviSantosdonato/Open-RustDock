@@ -12,7 +12,7 @@ aplica(){ cat > cx-sv/a.yaml; E=cx-sv/a.yaml k apply -f -; }
 # Um comando no servidor N.
 em(){ local n=$1; shift; if [ $n = 0 ]; then RUSTDOCK_HOME=$PWD/casa-sv0 "$@"; else RUSTDOCK_HOME=$PWD/casa-sv$n nsenter --net=/run/netns/ow-sv$n "$@"; fi; }
 fora(){ for i in 1 2; do ip netns del ow-sv$i 2>/dev/null; done; ip link del ow-sv 2>/dev/null; }
-limpa(){ for i in 2 1 0; do em $i $R kube off >/dev/null 2>&1; done; kill $W0 $W1 $W2 2>/dev/null; fora; }; trap limpa EXIT; fora
+limpa(){ for i in 2 1 0; do em $i $R kube off >/dev/null 2>&1; done; pkill -f "^$R serve --socket cx-sv/"; fora; }; trap limpa EXIT; fora
 ip link add ow-sv type bridge; ip addr add 10.77.0.1/24 dev ow-sv; ip link set ow-sv up
 for i in 1 2; do ip netns add ow-sv$i; ip link add ow-svc$i master ow-sv type veth peer name eth0 netns ow-sv$i; ip link set ow-svc$i up; ip -n ow-sv$i addr add 10.77.0.1$i/24 dev eth0; ip -n ow-sv$i link set eth0 up; ip -n ow-sv$i link set lo up; ip -n ow-sv$i route add default via 10.77.0.1; done
 for i in 0 1 2; do em $i $R serve --socket cx-sv/s$i/x >cx-sv/serve$i.txt 2>&1 < /dev/null & eval W$i=$!; done; sleep 1
