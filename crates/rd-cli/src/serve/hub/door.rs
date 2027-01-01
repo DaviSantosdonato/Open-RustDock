@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, Read};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -97,7 +97,8 @@ impl Door {
         let mut config = ServerConfig::builder_with_provider(tls::provider()).with_safe_default_protocol_versions()?.with_no_client_auth().with_cert_resolver(door.badge.clone());
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
         let its = door.clone();
-        tls::serve(vec![listener], Arc::new(config), door.stop.clone(), move |stream, from| its.clone().welcome(stream, from))?;
+        let root = door.team.root.clone();
+        tls::serve_from(vec![listener], Arc::new(config), door.stop.clone(), Some(root), move |stream, from| its.clone().welcome(stream, from.ip()))?;
         Ok(door)
     }
 
@@ -112,7 +113,7 @@ impl Door {
             sent: Mutex::default(),
             told: Mutex::default(),
             badge: Arc::new(Badge(RwLock::new(badge(&team)?))),
-            addresses: Mutex::new(keys::addresses(&team.config().open_too())),
+            addresses: Mutex::new(keys::addresses(&team.root, &team.config().open_too())),
             stop: Arc::default(),
             team,
         })
@@ -150,7 +151,7 @@ impl Door {
 
     /// O computador pode ganhar outro endereço: o certificado acompanha.
     pub fn follow_addresses(&self) {
-        let now = keys::addresses(&self.team.config().open_too());
+        let now = keys::addresses(&self.team.root, &self.team.config().open_too());
         if *self.addresses.lock().unwrap() != now {
             if let Ok(new) = badge(&self.team) {
                 *self.badge.0.write().unwrap() = new;
@@ -160,8 +161,8 @@ impl Door {
         }
     }
 
-    fn welcome(self: Arc<Self>, stream: UnixStream, from: SocketAddr) {
-        let from = from.ip().to_canonical();
+    fn welcome(self: Arc<Self>, stream: UnixStream, from: IpAddr) {
+        let from = from.to_canonical();
         let Ok(copy) = stream.try_clone() else { return };
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         {

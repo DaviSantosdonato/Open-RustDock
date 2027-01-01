@@ -88,7 +88,7 @@ fn sso(team: &Team, command: SsoCmd) -> Result<i32> {
             #[cfg(target_os = "linux")]
             {
                 let config = team.config();
-                let address = super::keys::usual_address(&config).unwrap_or_else(|| "localhost".into());
+                let address = super::keys::usual_address(&team.root, &config).unwrap_or_else(|| "localhost".into());
                 println!("Para entrar, cada pessoa usa:\n  rustdock team login {address}:{} --confere {}", config.port, super::keys::own_print(&team.root)?);
                 if !config.on {
                     println!("O acesso do time está desligado; ligue com: rustdock team on");
@@ -108,8 +108,8 @@ pub fn run(engine: &Engine, command: TeamCmd) -> Result<i32> {
             if config.open {
                 println!("O time entra pela porta {}, também de outros computadores.", config.port);
                 #[cfg(target_os = "linux")]
-                println!("Endereços: {}", super::keys::addresses(&config).join(", "));
-                super::warn_inside_windows();
+                println!("Endereços: {}", super::keys::addresses(&team.root, &config).join(", "));
+                super::warn_inside_windows(&team.root);
             } else {
                 println!("O time entra em localhost:{}, só neste computador. Para abrir na rede: rustdock team on --rede", config.port);
             }

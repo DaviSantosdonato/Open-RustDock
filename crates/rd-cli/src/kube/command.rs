@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 
 use super::crd::{self, CRD};
 use super::kinds::{self, Kind};
+use super::net::Block;
 use super::store::{list, name, space, text};
 use super::join::{self, Join};
 use super::{folder, nodes, Config, Share, State};
@@ -168,6 +169,11 @@ pub fn turn_on(engine: &Engine, wish: Wish) -> Result<String> {
     config.https = wish.https.unwrap_or(config.https);
     config.share = wish.share.or(config.share);
     config.check()?;
+    // Duas redes na mesma faixa: os pods não chegariam nos Services, e sem aviso.
+    let services = Block::parse(&config.services)?;
+    if let Some((card, range)) = rd_engine::network::range_in_use(services.nth(0), services.prefix).filter(|(_, r)| config.services != before.services && *r != before.services) {
+        bail!("a faixa dos Services ({}) já é usada por outra rede deste computador ({range}, em {card}); escolha outra com --servicos", config.services);
+    }
     let state = State::read(engine);
     if config != before || state.state != "on" {
         config.asked = random_hex(8);

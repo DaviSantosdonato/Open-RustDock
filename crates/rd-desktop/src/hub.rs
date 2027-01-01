@@ -747,8 +747,9 @@ impl App {
                 }
                 let about = match open {
                     false => "Cada pessoa entra com a sua senha e vê só as imagens da equipe dela.".to_string(),
-                    // Os outros computadores ainda não chegam ao Linux de dentro do Windows.
-                    true if cfg!(windows) => format!("{address}   ·   no Windows, por enquanto só chega deste computador"),
+                    // No Windows, quem traz os outros computadores é o aplicativo.
+                    true if cfg!(windows) && hub["bridge"] != true => format!("{address}   ·   no Windows, só com o motor do próprio aplicativo"),
+                    true if cfg!(windows) => format!("{address}   ·   com o aplicativo aberto; as senhas ficam na página Time"),
                     true => format!("{address}   ·   as senhas ficam na página Time"),
                 };
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {

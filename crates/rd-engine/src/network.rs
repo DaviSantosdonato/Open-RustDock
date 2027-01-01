@@ -393,6 +393,12 @@ fn host_ranges() -> Vec<(String, Range)> {
     parse_routes(&std::fs::read_to_string("/proc/net/route").unwrap_or_default())
 }
 
+/// A placa deste computador que já usa esta faixa, ou parte dela.
+pub fn range_in_use(base: Ipv4Addr, prefix: u8) -> Option<(String, String)> {
+    let wanted = Range::new(base, prefix);
+    host_ranges().into_iter().find(|(_, r)| r.overlaps(wanted)).map(|(card, r)| (card, r.to_string()))
+}
+
 fn parse_routes(table: &str) -> Vec<(String, Range)> {
     let route = |line: &str| {
         let cols: Vec<&str> = line.split_whitespace().collect();

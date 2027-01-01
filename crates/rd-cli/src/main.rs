@@ -111,9 +111,11 @@ fn obey(command: Cmd, context: Option<String>) -> Result<i32> {
         #[cfg(target_os = "linux")]
         Cmd::Dial { socket } => serve::dial(socket),
         #[cfg(target_os = "linux")]
+        Cmd::Bridge => team::bridge::run(&engine()?),
+        #[cfg(target_os = "linux")]
         Cmd::Kube(c) => kube::command::run(&engine()?, c),
         #[cfg(not(target_os = "linux"))]
-        Cmd::Serve { .. } | Cmd::Dial { .. } | Cmd::Kube(_) => {
+        Cmd::Serve { .. } | Cmd::Dial { .. } | Cmd::Bridge | Cmd::Kube(_) => {
             runtime::ensure_supported()?;
             Ok(1)
         }

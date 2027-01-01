@@ -74,7 +74,7 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 - [x] Registro de imagens próprio, neste computador (`rustdock hub`).
 - [x] Registro próprio para o time, na rede, com senha por pessoa e imagens separadas por equipe (`rustdock hub on --rede`).
 - [ ] Assinatura e busca de falhas conhecidas nas imagens do registro.
-- [ ] No Windows, outros computadores chegando ao time e ao Hub.
+- [x] No Windows, outros computadores chegando ao time e ao Hub, com o aplicativo aberto.
 - [x] Usuários com papéis, chave própria para cada um e histórico de quem fez o quê (`rustdock team`).
 - [x] Equipes separadas: cada uma só vê e alcança o que é dela.
 - [x] Login da empresa (OIDC e LDAP), com o papel e a equipe pelos grupos de lá (`rustdock team sso`).

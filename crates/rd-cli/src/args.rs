@@ -181,6 +181,9 @@ pub enum Cmd {
         #[arg(long)]
         socket: Option<PathBuf>,
     },
+    /// O aplicativo do Windows trazendo os outros computadores
+    #[command(name = "__bridge", hide = true)]
+    Bridge,
     /// Protocolo local do aplicativo desktop
     #[command(name = "__desktop-api", hide = true)]
     DesktopApi,

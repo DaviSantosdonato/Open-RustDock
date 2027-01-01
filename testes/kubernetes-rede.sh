@@ -9,7 +9,9 @@ k(){ timeout ${T:-40} "$KE" --server=https://127.0.0.1:7446 --token="$CHAVE" --i
 ate(){ for _ in $(seq ${V:-60}); do [ "$(eval "$2")" = "$3" ] && { echo "ok    $1 (${SECONDS}s)"; return; }; sleep 0.25; done; falhas=$((falhas+1)); echo "FALHA $1: ficou em [$(eval "$2")], queria [$3]"; }
 aplica(){ cat > cx-kr/a.yaml; E=cx-kr/a.yaml k apply -f -; }
 liga(){ $R serve --socket cx-kr/s/x >cx-kr/serve.txt 2>&1 < /dev/null & W=$!; sleep 1; }
-liga; tem "liga" "$($R kube on --porta 7446 --rede 10.249.0.0/16 --servicos 10.101.0.0/16 --porta-http 18580 --porta-https 18543 < /dev/null)" "https://127.0.0.1:7446"
+liga; tem "liga" "$($R kube on --porta 7446 --rede 10.249.0.0/16 --servicos 10.97.0.0/16 --porta-http 18580 --porta-https 18543 < /dev/null)" "https://127.0.0.1:7446"
+ip link add rk-ocupada type dummy && ip addr add 10.95.0.1/16 dev rk-ocupada && ip link set rk-ocupada up
+tem "faixa de outra rede é recusada" "$($R kube on --servicos 10.95.0.0/16 2>&1 < /dev/null)" "já é usada por outra rede"; ip link del rk-ocupada
 tem "portas repetidas são recusadas" "$($R kube on --porta-https 18580 2>&1 < /dev/null)" "três portas diferentes"
 CHAVE=$($R kube config | sed -n 's/ *token: //p')
 ate "o nó" 'k get nodes | grep -c " Ready "' 1

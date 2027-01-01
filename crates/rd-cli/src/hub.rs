@@ -410,7 +410,7 @@ impl Hub {
             _ => state.state.as_str(),
         };
         Ok(json!({
-            "net": config.net, "net_address": self.net_address(&config),
+            "net": config.net, "net_address": self.net_address(&config), "bridge": self.root.parent().is_some_and(|store| crate::team::arrives(&crate::team::Team::at(store).root)),
             "state": state_now, "error": state.error, "address": format!("localhost:{}", config.port), "repos": repos,
             "size": named.values().sum::<u64>(), "loose": loose.values().sum::<u64>(),
         }))
@@ -421,7 +421,7 @@ impl Hub {
     /// O endereço que o time usa.
     pub fn net_address(&self, config: &Config) -> String {
         #[cfg(target_os = "linux")]
-        let host = self.root.parent().and_then(|store| crate::team::keys::usual_address(&crate::team::Team::at(store).config().open_too()));
+        let host = self.root.parent().map(crate::team::Team::at).and_then(|team| crate::team::keys::usual_address(&team.root, &team.config().open_too()));
         #[cfg(not(target_os = "linux"))]
         let host: Option<String> = None;
         format!("{}:{}", host.as_deref().unwrap_or("localhost"), config.net_port)
@@ -545,7 +545,7 @@ pub fn run(engine: &Engine, command: HubCmd) -> Result<i32> {
             if hub.config().net {
                 println!("O seu Hub está em {address} neste computador e em {} para o time, com senha.", hub.net_address(&hub.config()));
                 println!("Para dar a senha de alguém do time: rustdock team password NOME");
-                crate::team::warn_inside_windows();
+                crate::team::warn_inside_windows(&crate::team::Team::of(engine).root);
             } else {
                 println!("O seu Hub está em {address}, só para este computador.");
             }

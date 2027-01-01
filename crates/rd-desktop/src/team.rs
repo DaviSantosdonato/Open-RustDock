@@ -216,7 +216,10 @@ impl App {
                 ui.label(theme::strong(label, 14.0));
                 let about = match (state, open) {
                     ("on", false) => format!("localhost:{port}   ·   só neste computador"),
-                    ("on", true) => format!("porta {port}   ·   também de outros computadores"),
+                    // No Windows, quem traz os outros computadores é o aplicativo.
+                    ("on", true) if cfg!(windows) && team["bridge"] != true => format!("porta {port}   ·   no Windows, só com o motor do próprio aplicativo"),
+                    ("on", true) if cfg!(windows) => format!("{}   ·   de outros computadores, com o aplicativo aberto", text(team, "address")),
+                    ("on", true) => format!("{}   ·   também de outros computadores", text(team, "address")),
                     ("error", _) => text(team, "error").into(),
                     _ => "Ninguém do time usa este motor enquanto ela estiver assim.".into(),
                 };
@@ -227,12 +230,9 @@ impl App {
                         if theme::secondary(ui, &p, ph::POWER, "Desligar").clicked() {
                             self.act(ctx, "time", "Desligando a entrada", json!({"action": "team_off"}));
                         }
-                        // No Windows, outros computadores ainda não chegam ao motor.
-                        if !cfg!(windows) {
-                            let (icon, label) = if open { (ph::HOUSE, "Só aqui") } else { (ph::GLOBE, "Abrir na rede") };
-                            if theme::secondary(ui, &p, icon, label).clicked() {
-                                self.act(ctx, "time", "Mudando a entrada", json!({"action": "team_on", "open": !open}));
-                            }
+                        let (icon, label) = if open { (ph::HOUSE, "Só aqui") } else { (ph::GLOBE, "Abrir na rede") };
+                        if theme::secondary(ui, &p, icon, label).clicked() {
+                            self.act(ctx, "time", "Mudando a entrada", json!({"action": "team_on", "open": !open}));
                         }
                     } else if theme::primary(ui, ph::POWER, "Ligar").clicked() {
                         self.act(ctx, "time", "Ligando a entrada", json!({"action": "team_on"}));

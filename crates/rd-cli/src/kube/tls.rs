@@ -4,7 +4,7 @@
 
 use std::net::{IpAddr, SocketAddr, TcpListener};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -66,6 +66,8 @@ fn signed(authority_key: &str, addresses: &[IpAddr], names: &[&str]) -> Result<(
     p.subject_alt_names.extend(addresses.iter().map(|ip| SanType::IpAddress(*ip)));
     p.distinguished_name.push(DnType::CommonName, "open-rustdock");
     p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    // O Python de hoje recusa um certificado que não diz quem o assinou.
+    p.use_authority_key_identifier_extension = true;
     p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     (p.not_before, p.not_after) = (date_time_ymd(2024, 1, 1), date_time_ymd(2124, 1, 1));
     let pair = KeyPair::generate()?;
@@ -81,24 +83,33 @@ pub fn identity(authority_key: &str, addresses: &[IpAddr], names: &[&str]) -> Re
     Ok(Arc::new(config))
 }
 
-/// Atende até `stop`. Quem chega vira um socket comum, já sem criptografia.
 pub fn serve(listeners: Vec<TcpListener>, config: Arc<ServerConfig>, stop: Arc<AtomicBool>, found: impl Fn(UnixStream, SocketAddr) + Send + Sync + 'static) -> Result<()> {
+    serve_from(listeners, config, stop, None, found)
+}
+
+/// Atende até `stop`. Quem chega vira um socket comum, já sem criptografia.
+/// Com a pasta do time, aceita também as conexões que o aplicativo traz.
+pub fn serve_from(listeners: Vec<TcpListener>, config: Arc<ServerConfig>, stop: Arc<AtomicBool>, team: Option<PathBuf>, found: impl Fn(UnixStream, SocketAddr) + Send + Sync + 'static) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().context("abrir a porta com criptografia")?;
     let (acceptor, found) = (tokio_rustls::TlsAcceptor::from(config), Arc::new(found));
     for listener in listeners {
         listener.set_nonblocking(true)?;
         let _inside = runtime.enter();
         let listener = tokio::net::TcpListener::from_std(listener)?;
-        let (acceptor, found) = (acceptor.clone(), found.clone());
+        let (acceptor, found, team) = (acceptor.clone(), found.clone(), team.clone());
         runtime.spawn(async move {
             loop {
-                let Ok((client, from)) = listener.accept().await else {
+                let Ok((mut client, mut from)) = listener.accept().await else {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;
                 };
-                let (acceptor, found) = (acceptor.clone(), found.clone());
+                let (acceptor, found, team) = (acceptor.clone(), found.clone(), team.clone());
                 tokio::spawn(async move {
                     let _ = client.set_nodelay(true);
+                    if let Some(team) = team {
+                        let Ok(Some(ip)) = tokio::time::timeout(Duration::from_secs(10), crate::team::bridge::origin(&team, &mut client, from)).await else { return };
+                        from.set_ip(ip);
+                    }
                     let Ok(Ok(client)) = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(client)).await else { return };
                     let Ok((ours, theirs)) = UnixStream::pair() else { return };
                     let Ok(ours) = ours.set_nonblocking(true).and_then(|()| tokio::net::UnixStream::from_std(ours)) else { return };

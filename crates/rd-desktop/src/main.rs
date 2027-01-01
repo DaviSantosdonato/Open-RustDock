@@ -2,6 +2,8 @@
 
 mod backend;
 #[cfg(windows)]
+mod bridge;
+#[cfg(windows)]
 mod command;
 mod containers;
 mod detail;

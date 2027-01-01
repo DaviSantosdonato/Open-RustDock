@@ -104,7 +104,7 @@ impl Pipe {
     }
 }
 
-fn engine(args: &[&str]) -> Command {
+pub fn engine(args: &[&str]) -> Command {
     let mut cmd = Command::new("wsl.exe");
     cmd.args(["-d", DISTRO, "--cd", "/", "--exec", PROGRAM]).args(args);
     hidden(&mut cmd);
@@ -178,6 +178,8 @@ fn keep() {
                 }
                 std::thread::sleep(Duration::from_secs(1));
             });
+            static BRIDGE: std::sync::Once = std::sync::Once::new();
+            BRIDGE.call_once(|| drop(std::thread::spawn(crate::bridge::keep)));
             let _ = attend(PIPE, first, || engine(&["__dial"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn());
         }
         std::thread::sleep(Duration::from_secs(5));

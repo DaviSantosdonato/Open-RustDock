@@ -55,11 +55,11 @@ fn day(p: &mut CertificateParams, days: u32) -> chrono::NaiveDate {
 }
 
 /// Os endereços por onde dá para chegar neste computador.
-pub fn addresses(config: &Config) -> Vec<String> {
+pub fn addresses(root: &Path, config: &Config) -> Vec<String> {
     let mut all = vec!["localhost".to_string(), "127.0.0.1".into()];
     if config.open {
         all.extend(std::fs::read_to_string("/proc/sys/kernel/hostname").ok().map(|h| h.trim().to_string()).filter(|h| !h.is_empty()));
-        all.extend(own_ips().iter().map(ToString::to_string));
+        all.extend(own_ips().iter().chain(&super::bridge::ips(root)).map(ToString::to_string));
     }
     all.extend(config.names.iter().cloned());
     let mut seen = std::collections::BTreeSet::new();
@@ -68,8 +68,8 @@ pub fn addresses(config: &Config) -> Vec<String> {
 }
 
 /// O endereço para dizer a quem está em outro computador.
-pub fn usual_address(config: &Config) -> Option<String> {
-    addresses(config).into_iter().skip(2).last()
+pub fn usual_address(root: &Path, config: &Config) -> Option<String> {
+    addresses(root, config).into_iter().skip(2).last()
 }
 
 fn own_ips() -> Vec<Ipv4Addr> {
@@ -115,6 +115,8 @@ pub fn make(root: &Path, name: &str, days: u32) -> Result<Made> {
     let mut p = CertificateParams::default();
     p.distinguished_name.push(DnType::CommonName, name);
     p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    // O Python de hoje recusa um certificado que não diz quem o assinou.
+    p.use_authority_key_identifier_extension = true;
     p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
     let until = day(&mut p, days);
     let pair = KeyPair::generate()?;
@@ -126,7 +128,7 @@ pub fn make(root: &Path, name: &str, days: u32) -> Result<Made> {
 pub fn for_user(root: &Path, name: &str, days: u32, folder: &Path, config: &Config) -> Result<(String, String)> {
     let made = make(root, name, days)?;
     let until = chrono::NaiveDate::parse_from_str(&made.until, "%Y-%m-%d")?;
-    let address = usual_address(config).unwrap_or_else(|| "localhost".into());
+    let address = usual_address(root, config).unwrap_or_else(|| "localhost".into());
     let port = config.port;
     let help = format!(
         "Chave de {name} para o Open RustDock\n\nEsta pasta vale como uma senha: não mande por grupo nem guarde em lugar público.\nVale até {}.\n\nCom o programa docker, no Linux ou no macOS:\n\n  export DOCKER_HOST=tcp://{address}:{port} DOCKER_TLS_VERIFY=1 DOCKER_CERT_PATH=\"$PWD\"\n  docker ps\n\nNo PowerShell do Windows:\n\n  $env:DOCKER_HOST=\"tcp://{address}:{port}\"; $env:DOCKER_TLS_VERIFY=\"1\"; $env:DOCKER_CERT_PATH=\"$PWD\"\n  docker ps\n\nSe {address} não for o endereço certo, pergunte a quem cuida do servidor.\n",
@@ -156,8 +158,9 @@ pub fn identity(root: &Path, config: &Config) -> Result<(CertificateDer<'static>
     let mut p = CertificateParams::default();
     p.distinguished_name.push(DnType::CommonName, "open-rustdock");
     p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    p.use_authority_key_identifier_extension = true;
     p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-    for address in addresses(config) {
+    for address in addresses(root, config) {
         p.subject_alt_names.push(match address.parse::<IpAddr>() {
             Ok(ip) => SanType::IpAddress(ip),
             Err(_) => SanType::DnsName(address.as_str().try_into()?),

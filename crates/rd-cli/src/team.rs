@@ -5,6 +5,8 @@
 pub mod command;
 pub mod company;
 #[cfg(target_os = "linux")]
+pub mod bridge;
+#[cfg(target_os = "linux")]
 pub mod keys;
 pub mod login;
 pub mod record;
@@ -164,10 +166,26 @@ pub fn good_name(name: &str) -> bool {
     (1..=40).contains(&name.len()) && name.starts_with(|c: char| c.is_ascii_alphanumeric()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-/// No WSL, o Windows não deixa outros computadores chegarem.
-pub fn warn_inside_windows() {
-    if std::fs::read_to_string("/proc/version").is_ok_and(|v| v.to_ascii_lowercase().contains("microsoft")) {
-        println!("Aviso: no Windows, outros computadores ainda não chegam no motor. Por enquanto, use um servidor Linux para isso.");
+/// No WSL, quem traz os outros computadores até aqui é o aplicativo.
+pub fn warn_inside_windows(root: &Path) {
+    if !std::fs::read_to_string("/proc/version").is_ok_and(|v| v.to_ascii_lowercase().contains("microsoft")) {
+        return;
+    }
+    if arrives(root) {
+        println!("No Windows, deixe o aplicativo aberto. Se o Windows perguntar, permita o acesso em redes privadas.");
+    } else {
+        println!("Aviso: no Windows, os outros computadores só chegam com o aplicativo aberto, usando o motor dele.");
+    }
+}
+
+/// O aplicativo do Windows está trazendo os outros computadores?
+pub fn arrives(root: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    return !bridge::ips(root).is_empty();
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = root;
+        false
     }
 }
 
@@ -340,6 +358,15 @@ impl Team {
         }
     }
 
+    /// Por onde os outros computadores chegam.
+    fn address(&self, config: &Config) -> String {
+        #[cfg(target_os = "linux")]
+        let host = keys::usual_address(&self.root, config);
+        #[cfg(not(target_os = "linux"))]
+        let host: Option<String> = None;
+        format!("{}:{}", host.as_deref().unwrap_or("localhost"), config.port)
+    }
+
     pub fn view(&self) -> Result<Value> {
         let (config, state, seen) = (self.config(), self.state(), self.seen());
         let now = match (config.on, state.alive()) {
@@ -351,7 +378,7 @@ impl Team {
         let users: Vec<Value> = self.users()?.iter().map(|(name, u)| {
             json!({"name": name, "role": u.role, "team": u.team, "blocked": u.blocked, "until": u.until, "created": u.created, "company": !u.company.is_empty(), "hub": !u.hub.is_empty(), "seen": seen.get(name)})
         }).collect();
-        Ok(json!({"state": now, "error": state.error, "port": config.port, "open": config.open, "users": users, "history": self.root.parent().map_or(0, record::mark)}))
+        Ok(json!({"state": now, "error": state.error, "port": config.port, "open": config.open, "address": self.address(&config), "bridge": arrives(&self.root), "users": users, "history": self.root.parent().map_or(0, record::mark)}))
     }
 }
 

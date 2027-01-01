@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -17,7 +17,7 @@ use super::entrance::{self, Entrance};
 use super::http::Conn;
 use super::{attend, Api};
 use crate::hub::State;
-use crate::team::{keys, record, Config, Role, Team, Who};
+use crate::team::{bridge, keys, record, Config, Role, Team, Who};
 
 const EVERY: Duration = Duration::from_millis(300);
 
@@ -65,7 +65,7 @@ pub fn watch(api: &Arc<Api>) {
 /// Atende até o pedido mudar. Aí todas as conexões caem.
 fn open(api: &Arc<Api>, team: &Team, listener: TcpListener, config: &Config, ready: impl FnOnce()) -> Result<()> {
     listener.set_nonblocking(true)?;
-    let mut addresses = keys::addresses(config);
+    let mut addresses = keys::addresses(&team.root, config);
     let mut login = team.company().is_some();
     let door = Arc::new(Door {
         api: api.clone(),
@@ -85,7 +85,7 @@ fn open(api: &Arc<Api>, team: &Team, listener: TcpListener, config: &Config, rea
     runtime.spawn(async move {
         loop {
             match listener.accept().await {
-                Ok((client, from)) => drop(tokio::spawn(welcome(its.clone(), client, from.ip().to_string()))),
+                Ok((client, from)) => drop(tokio::spawn(welcome(its.clone(), client, from))),
                 Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
             }
         }
@@ -97,9 +97,9 @@ fn open(api: &Arc<Api>, team: &Team, listener: TcpListener, config: &Config, rea
         turns += 1;
         // O computador pode ganhar outro endereço: o certificado acompanha.
         let wanted = team.company().is_some();
-        if wanted != login || turns % 20 == 0 && keys::addresses(config) != addresses {
+        if wanted != login || turns % 20 == 0 && keys::addresses(&team.root, config) != addresses {
             if let Ok(new) = keys::server(&team.root, config, wanted) {
-                (addresses, login) = (keys::addresses(config), wanted);
+                (addresses, login) = (keys::addresses(&team.root, config), wanted);
                 *door.tls.write().unwrap() = new;
             }
         }
@@ -108,8 +108,10 @@ fn open(api: &Arc<Api>, team: &Team, listener: TcpListener, config: &Config, rea
     Ok(())
 }
 
-async fn welcome(door: Arc<Door>, client: TcpStream, from: String) {
+async fn welcome(door: Arc<Door>, mut client: TcpStream, from: SocketAddr) {
     let _ = client.set_nodelay(true);
+    let Ok(Some(from)) = tokio::time::timeout(Duration::from_secs(10), bridge::origin(&door.team.root, &mut client, from)).await else { return };
+    let from = from.to_string();
     // Outro nome para a conexão, para notar quando ela acaba de vez.
     let Ok(client) = client.into_std() else { return };
     let Ok(Ok(line)) = client.try_clone().map(TcpStream::from_std) else { return };
