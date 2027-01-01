@@ -17,7 +17,7 @@ ip link add ow-sv type bridge; ip addr add 10.77.0.1/24 dev ow-sv; ip link set o
 for i in 1 2; do ip netns add ow-sv$i; ip link add ow-svc$i master ow-sv type veth peer name eth0 netns ow-sv$i; ip link set ow-svc$i up; ip -n ow-sv$i addr add 10.77.0.1$i/24 dev eth0; ip -n ow-sv$i link set eth0 up; ip -n ow-sv$i link set lo up; ip -n ow-sv$i route add default via 10.77.0.1; done
 for i in 0 1 2; do em $i $R serve --socket cx-sv/s$i/x >cx-sv/serve$i.txt 2>&1 < /dev/null & eval W$i=$!; done; sleep 1
 
-tem "liga" "$(em 0 $R kube on --porta 7448 --rede 10.251.0.0/16 --servicos 10.103.0.0/16 --porta-http 18680 --porta-https 18643 < /dev/null)" "https://127.0.0.1:7448"
+tem "liga" "$(em 0 $R kube on --porta 7448 --rede 10.251.0.0/16 --servicos 10.94.0.0/16 --porta-http 18680 --porta-https 18643 < /dev/null)" "https://127.0.0.1:7448"
 [ $falhas = 0 ] || exit 1; CHAVE=$(em 0 $R kube config | sed -n 's/ *token: //p')
 ate "o nó" 'k get nodes | grep -c " Ready "' 1; tem "um objeto antes de dividir" "$(k create configmap antes --from-literal=a=1)" created
 convite(){ em 0 $R kube invite --endereco 10.77.0.1 < /dev/null | sed -n 's/^ *rustdock kube join //p'; }
