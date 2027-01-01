@@ -157,6 +157,16 @@ pub fn take(socket: &Path, until: Until, meanwhile: impl FnOnce()) -> Result<Tur
     Ok(Turn { listener: listen(socket)?, lock: turn, app_open })
 }
 
+/// Espera ser o único a cuidar do cluster, do Hub e do time desta pasta: pode
+/// haver um atendente em cada socket. Vale enquanto o arquivo ficar aberto.
+pub fn sole(root: &Path) -> Result<File> {
+    let turn = open(&root.join("atendente.vez"))?;
+    if !lock(&turn, libc::LOCK_EX) {
+        bail!("esperar a vez de cuidar da pasta: {}", std::io::Error::last_os_error());
+    }
+    Ok(turn)
+}
+
 /// Um contêiner que fala com o motor, ou o Hub próprio e a porta do time, que
 /// moram nele.
 fn someone_needs(engine: &Engine, socket: &Path) -> bool {

@@ -82,11 +82,15 @@ pub fn serve(socket: Option<PathBuf>, restore: bool, metrics: Option<SocketAddr>
     if let Some(address) = metrics.or(asked) {
         metrics::listen(api.engine.store.root().to_path_buf(), address)?;
     }
-    let kube = root.clone();
-    std::thread::spawn(move || crate::kube::watch(kube));
-    std::thread::spawn(move || hub::watch(root));
     let door = api.clone();
-    std::thread::spawn(move || team::watch(&door));
+    std::thread::spawn(move || {
+        // Sem conseguir marcar a vez, cuida assim mesmo.
+        let _turn = keep::sole(&root).map_err(|e| eprintln!("{e:#}"));
+        let kube = root.clone();
+        std::thread::spawn(move || crate::kube::watch(kube));
+        std::thread::spawn(move || hub::watch(root));
+        team::watch(&door);
+    });
     if until != Until::Told {
         let busy = api.clone();
         turn.watch(Engine::open_at(api.engine.store.root())?, &socket, move || busy.open.load(Ordering::SeqCst) > 0);
