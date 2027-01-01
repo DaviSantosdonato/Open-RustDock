@@ -124,14 +124,26 @@ fn print_table(table: &Value, with_space: bool) {
     }
 }
 
+/// O que mudar ao ligar; o que não é dito fica como estava.
+#[derive(Default)]
+pub struct Wish {
+    pub port: Option<u16>,
+    pub pods: Option<String>,
+    pub services: Option<String>,
+    pub http: Option<u16>,
+    pub https: Option<u16>,
+}
+
 /// Liga e espera. Sem motor atendendo, fica anotado para quando houver.
-pub fn turn_on(engine: &Engine, port: Option<u16>, pods: Option<String>, services: Option<String>) -> Result<String> {
+pub fn turn_on(engine: &Engine, wish: Wish) -> Result<String> {
     let mut config = Config::read(engine).unwrap_or_default();
     let before = config.clone();
     config.on = true;
-    config.port = port.unwrap_or(config.port);
-    config.pods = pods.unwrap_or(config.pods);
-    config.services = services.unwrap_or(config.services);
+    config.port = wish.port.unwrap_or(config.port);
+    config.pods = wish.pods.unwrap_or(config.pods);
+    config.services = wish.services.unwrap_or(config.services);
+    config.http = wish.http.unwrap_or(config.http);
+    config.https = wish.https.unwrap_or(config.https);
     config.check()?;
     let state = State::read(engine);
     if config != before || state.state != "on" {
@@ -171,7 +183,7 @@ pub fn reset(engine: &Engine) -> Result<()> {
         let _ = if old.is_dir() { std::fs::remove_dir_all(old) } else { std::fs::remove_file(old) };
     }
     if before.on {
-        turn_on(engine, None, None, None)?;
+        turn_on(engine, Wish::default())?;
     }
     Ok(())
 }
@@ -204,8 +216,8 @@ pub fn change(engine: &Engine, kind: &str, ns: &str, name: &str, fields: &Value)
 
 pub fn run(engine: &Engine, command: KubeCmd) -> Result<i32> {
     match command {
-        KubeCmd::On { porta, rede, servicos } => {
-            println!("{}", turn_on(engine, porta, rede, servicos)?);
+        KubeCmd::On { porta, rede, servicos, porta_http, porta_https } => {
+            println!("{}", turn_on(engine, Wish { port: porta, pods: rede, services: servicos, http: porta_http, https: porta_https })?);
             if State::read(engine).alive() {
                 println!("Para o kubectl: export KUBECONFIG={}", folder(engine).join("config").display());
             }
@@ -229,7 +241,7 @@ pub fn run(engine: &Engine, command: KubeCmd) -> Result<i32> {
                 println!("  {}", state.error);
             }
             if let Some(c) = config.filter(|_| state.state == "on") {
-                println!("  Endereço:  https://127.0.0.1:{}\n  Pods:      {}\n  Services:  {}\n  Kubectl:   {}", c.port, c.pods, c.services, folder(engine).join("config").display());
+                println!("  Endereço:  https://127.0.0.1:{}\n  Pods:      {}\n  Services:  {}\n  Sites:     portas {} e {}, quando há um Ingress\n  Kubectl:   {}", c.port, c.pods, c.services, c.http, c.https, folder(engine).join("config").display());
             }
             return Ok(i32::from(state.state != "on"));
         }

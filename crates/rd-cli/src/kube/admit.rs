@@ -225,7 +225,137 @@ pub fn admit(kind: &Kind, object: &mut Value, old: Option<&Value>) -> Result<(),
             default(object, "status", json!({"phase": "Active"}));
             default(object, "spec", json!({"finalizers": ["kubernetes"]}));
         }
+        "Ingress" => ingress(object)?,
+        "IngressClass" => {
+            if text(object, "/spec/controller").is_empty() {
+                return no("spec.controller: Required value: falta dizer quem cuida desta classe");
+            }
+        }
+        "NetworkPolicy" => policy(object)?,
         _ => {}
+    }
+    Ok(())
+}
+
+/// Para onde um Ingress manda: sempre a porta de um Service.
+fn backend(at: &str, b: &Value) -> Result<(), Refused> {
+    if b["resource"].is_object() {
+        return no(format!("{at}.resource: Forbidden: aqui um Ingress só manda para um Service"));
+    }
+    if text(b, "/service/name").is_empty() {
+        return no(format!("{at}.service.name: Required value: falta o nome do Service"));
+    }
+    let (number, name) = (b.pointer("/service/port/number").filter(|n| !n.is_null() && **n != 0), text(b, "/service/port/name"));
+    if number.is_some() != name.is_empty() {
+        return no(format!("{at}.service.port: Required value: diga o número ou o nome da porta, um dos dois"));
+    }
+    if number.is_some_and(|n| n.as_u64().is_none_or(|n| n > 65535)) {
+        return no(format!("{at}.service.port.number: Invalid value: must be between 1 and 65535, inclusive"));
+    }
+    Ok(())
+}
+
+fn site(name: &str) -> bool {
+    valid_name(name.strip_prefix("*.").unwrap_or(name)) && name.parse::<std::net::IpAddr>().is_err()
+}
+
+fn ingress(object: &Value) -> Result<(), Refused> {
+    let spec = &object["spec"];
+    if list(spec, "/rules").is_empty() && !spec["defaultBackend"].is_object() {
+        return no("spec: Invalid value: either `defaultBackend` or `rules` must be specified");
+    }
+    if spec["defaultBackend"].is_object() {
+        backend("spec.defaultBackend", &spec["defaultBackend"])?;
+    }
+    for (i, r) in list(spec, "/rules").iter().enumerate() {
+        let host = text(r, "/host");
+        if !host.is_empty() && !site(host) {
+            return no(format!("spec.rules[{i}].host: Invalid value: \"{host}\": use um nome como loja.exemplo.com ou *.exemplo.com, sem porta"));
+        }
+        for (j, p) in list(r, "/http/paths").iter().enumerate() {
+            let (at, path, kind) = (format!("spec.rules[{i}].http.paths[{j}]"), text(p, "/path"), text(p, "/pathType"));
+            if !matches!(kind, "Exact" | "Prefix" | "ImplementationSpecific") {
+                return no(format!("{at}.pathType: Required value: pathType must be specified: Exact, Prefix ou ImplementationSpecific"));
+            }
+            if !path.starts_with('/') && !(path.is_empty() && kind == "ImplementationSpecific") {
+                return no(format!("{at}.path: Invalid value: \"{path}\": must be an absolute path"));
+            }
+            backend(&format!("{at}.backend"), &p["backend"])?;
+        }
+    }
+    for (i, t) in list(spec, "/tls").iter().enumerate() {
+        if let Some(h) = list(t, "/hosts").iter().filter_map(Value::as_str).find(|h| !site(h)) {
+            return no(format!("spec.tls[{i}].hosts: Invalid value: \"{h}\""));
+        }
+    }
+    Ok(())
+}
+
+/// Uma regra de rede mal escrita não pode ser ignorada: quem a escreveu
+/// acharia que está protegido.
+fn policy(object: &mut Value) -> Result<(), Refused> {
+    use super::policy::zone;
+    let spec = &mut object["spec"];
+    default(spec, "podSelector", json!({}));
+    if list(spec, "/policyTypes").is_empty() {
+        spec["policyTypes"] = if list(spec, "/egress").is_empty() { json!(["Ingress"]) } else { json!(["Ingress", "Egress"]) };
+    }
+    if let Some(t) = list(spec, "/policyTypes").iter().find(|t| *t != "Ingress" && *t != "Egress") {
+        return no(format!("spec.policyTypes: Unsupported value: {t}: supported values: \"Egress\", \"Ingress\""));
+    }
+    selector("spec.podSelector", &spec["podSelector"])?;
+    for (side, way) in [("ingress", "from"), ("egress", "to")] {
+        for (i, rule) in spec[side].as_array_mut().into_iter().flatten().enumerate() {
+            for (j, p) in rule["ports"].as_array_mut().into_iter().flatten().enumerate() {
+                let at = format!("spec.{side}[{i}].ports[{j}]");
+                default(p, "protocol", json!("TCP"));
+                if !matches!(text(p, "/protocol"), "TCP" | "UDP" | "SCTP") {
+                    return no(format!("{at}.protocol: Unsupported value: {}", p["protocol"]));
+                }
+                let (first, last) = (p["port"].as_u64(), p["endPort"].as_u64());
+                if p["port"].is_number() && !first.is_some_and(|n| (1..=65535).contains(&n)) {
+                    return no(format!("{at}.port: Invalid value: {}: must be between 1 and 65535, inclusive", p["port"]));
+                }
+                if !p["endPort"].is_null() && !matches!((first, last), (Some(a), Some(b)) if a <= b && b <= 65535) {
+                    return no(format!("{at}.endPort: Invalid value: {}: precisa de uma porta com número, e não pode ser menor que ela", p["endPort"]));
+                }
+            }
+            for (j, peer) in list(rule, &format!("/{way}")).iter().enumerate() {
+                let at = format!("spec.{side}[{i}].{way}[{j}]");
+                let (block, chosen) = (peer["ipBlock"].is_object(), peer["podSelector"].is_object() || peer["namespaceSelector"].is_object());
+                if block == chosen {
+                    return no(format!("{at}: Required value: diga podSelector e namespaceSelector, ou só ipBlock"));
+                }
+                for field in ["podSelector", "namespaceSelector"] {
+                    selector(&format!("{at}.{field}"), &peer[field])?;
+                }
+                let all = block.then(|| &peer["ipBlock"]["cidr"]).into_iter().chain(list(peer, "/ipBlock/except"));
+                if let Some(bad) = all.into_iter().find(|c| c.as_str().and_then(zone).is_none()) {
+                    return no(format!("{at}.ipBlock: Invalid value: {bad}: use uma faixa IPv4, como 10.0.0.0/8 (o cluster não usa IPv6)"));
+                }
+            }
+            if let Some(rule) = rule.as_object_mut() {
+                rule.retain(|_, v| !v.is_null());
+            }
+        }
+    }
+    if let Some(spec) = spec.as_object_mut() {
+        spec.retain(|_, v| !v.is_null());
+    }
+    Ok(())
+}
+
+fn selector(at: &str, s: &Value) -> Result<(), Refused> {
+    for (i, e) in list(s, "/matchExpressions").iter().enumerate() {
+        let empty = list(e, "/values").is_empty();
+        let fine = match text(e, "/operator") {
+            "In" | "NotIn" => !empty,
+            "Exists" | "DoesNotExist" => empty,
+            _ => false,
+        };
+        if !fine || text(e, "/key").is_empty() {
+            return no(format!("{at}.matchExpressions[{i}]: Invalid value: use In ou NotIn com valores, ou Exists e DoesNotExist sem"));
+        }
     }
     Ok(())
 }

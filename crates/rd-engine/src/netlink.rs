@@ -85,6 +85,11 @@ impl Socket {
     /// mensagem do lote chega antes dela.
     pub(crate) fn send(&self, bytes: &[u8], last: u32) -> io::Result<()> {
         let fd = self.0.as_raw_fd();
+        // Um lote maior que o espaço de sempre seria recusado.
+        if bytes.len() > 100_000 {
+            let room = bytes.len() as libc::c_int * 2;
+            unsafe { libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_SNDBUFFORCE, (&room as *const libc::c_int).cast(), std::mem::size_of::<libc::c_int>() as libc::socklen_t) };
+        }
         if unsafe { libc::send(fd, bytes.as_ptr().cast(), bytes.len(), 0) } < 0 {
             return Err(io::Error::last_os_error());
         }

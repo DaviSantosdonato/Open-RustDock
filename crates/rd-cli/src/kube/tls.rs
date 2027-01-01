@@ -11,9 +11,17 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use rcgen::{date_time_ymd, BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose, SanType};
-use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::sign::CertifiedKey;
 use rustls::ServerConfig;
 use tokio::io::{copy, split, AsyncWriteExt};
+
+/// É o `ring` que já vem no programa; a conversa não sai deste computador.
+#[allow(deprecated)]
+pub fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    rustls::crypto::ring::default_provider().into()
+}
 
 fn authority() -> CertificateParams {
     let mut p = CertificateParams::default();
@@ -38,21 +46,37 @@ pub fn own_authority(dir: &Path) -> Result<(String, String)> {
     Ok((text, pair.serialize_pem()))
 }
 
-/// Um certificado novo a cada vez, para estes endereços.
-pub fn identity(authority_key: &str, addresses: &[IpAddr], names: &[&str]) -> Result<Arc<ServerConfig>> {
+/// O certificado e a chave de um Secret. Recusa um par que não combina.
+pub fn loaded(cert: &str, key: &str) -> Result<CertifiedKey> {
+    let chain = CertificateDer::pem_slice_iter(cert.as_bytes()).collect::<std::result::Result<Vec<_>, _>>().context("ler o certificado")?;
+    anyhow::ensure!(!chain.is_empty(), "não há certificado em tls.crt");
+    let key = PrivateKeyDer::from_pem_slice(key.as_bytes()).context("ler a chave")?;
+    Ok(CertifiedKey::from_der(chain, key, &provider())?)
+}
+
+/// Um certificado novo, assinado por este cluster, para estes endereços.
+pub fn minted(authority_key: &str, addresses: &[IpAddr], names: &[&str]) -> Result<CertifiedKey> {
+    let (cert, key) = signed(authority_key, addresses, names)?;
+    Ok(CertifiedKey::from_der(vec![cert], key, &provider())?)
+}
+
+fn signed(authority_key: &str, addresses: &[IpAddr], names: &[&str]) -> Result<(CertificateDer<'static>, PrivateKeyDer<'static>)> {
     let issuer = Issuer::new(authority(), KeyPair::from_pem(authority_key)?);
     let mut p = CertificateParams::new(names.iter().map(|n| n.to_string()).collect::<Vec<_>>())?;
     p.subject_alt_names.extend(addresses.iter().map(|ip| SanType::IpAddress(*ip)));
-    p.distinguished_name.push(DnType::CommonName, "kube-apiserver");
+    p.distinguished_name.push(DnType::CommonName, "open-rustdock");
     p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     (p.not_before, p.not_after) = (date_time_ymd(2024, 1, 1), date_time_ymd(2124, 1, 1));
     let pair = KeyPair::generate()?;
     let cert = p.signed_by(&pair, &issuer)?;
-    let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(pair.serialize_der()));
-    // É o `ring` que já vem no programa; a conversa não sai deste computador.
-    #[allow(deprecated)]
-    let mut config = ServerConfig::builder_with_provider(rustls::crypto::ring::default_provider().into()).with_safe_default_protocol_versions()?.with_no_client_auth().with_single_cert(vec![cert.der().clone()], key)?;
+    Ok((cert.der().clone(), PrivateKeyDer::from(PrivatePkcs8KeyDer::from(pair.serialize_der()))))
+}
+
+/// A identidade da API, nova a cada vez.
+pub fn identity(authority_key: &str, addresses: &[IpAddr], names: &[&str]) -> Result<Arc<ServerConfig>> {
+    let (cert, key) = signed(authority_key, addresses, names)?;
+    let mut config = ServerConfig::builder_with_provider(provider()).with_safe_default_protocol_versions()?.with_no_client_auth().with_single_cert(vec![cert], key)?;
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(Arc::new(config))
 }
@@ -108,5 +132,10 @@ mod tests {
         let pair = KeyPair::generate().unwrap();
         assert!(authority().self_signed(&pair).unwrap().pem().starts_with("-----BEGIN CERTIFICATE"));
         assert!(identity(&pair.serialize_pem(), &["127.0.0.1".parse().unwrap()], &["localhost"]).is_ok());
+        assert!(minted(&pair.serialize_pem(), &[], &["*.loja.com"]).is_ok());
+        // Certificado de um, chave de outro.
+        let cert = authority().self_signed(&pair).unwrap().pem();
+        assert!(loaded(&cert, &pair.serialize_pem()).is_ok());
+        assert!(loaded(&cert, &KeyPair::generate().unwrap().serialize_pem()).is_err() && loaded("", "").is_err());
     }
 }

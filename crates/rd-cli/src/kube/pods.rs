@@ -56,6 +56,13 @@ pub fn quantity(v: &Value) -> Option<f64> {
     text[..at].parse::<f64>().ok().map(|n| n * scale)
 }
 
+/// Quem segura a rede de cada pod que está de pé.
+pub fn sandboxes(c: &Cluster) -> Vec<ContainerRecord> {
+    let mut all = containers(c, "");
+    all.retain(|r| r.config.labels.get(CONTAINER).is_some_and(|n| n == SANDBOX) && r.state.status.is_active());
+    all
+}
+
 /// Os contêineres deste cluster, prontos ou não.
 pub fn containers(c: &Cluster, uid: &str) -> Vec<ContainerRecord> {
     let mut found = c.engine.list_containers(true).unwrap_or_default();
@@ -282,18 +289,20 @@ impl<'a> Worker<'a> {
             let _ = self.c.engine.remove_container(&old.config.id, true, true);
             self.event(pod, "Normal", "SandboxChanged", "", "Pod sandbox changed, it will be killed and re-created.");
         }
-        let mut published = json!({});
-        for p in list(pod, "/spec/containers").iter().flat_map(|c| list(c, "/ports")).filter(|p| p["hostPort"].is_u64()) {
-            let inside = format!("{}/{}", p["containerPort"], text(p, "/protocol").to_ascii_lowercase());
-            published[inside] = json!([{"HostIp": text(p, "/hostIP"), "HostPort": p["hostPort"].to_string()}]);
-        }
         let sysctls: serde_json::Map<String, Value> = list(pod, "/spec/securityContext/sysctls").iter().map(|s| (text(s, "/name").into(), s["value"].clone())).collect();
         let mut host = self.names(pod);
         host["NetworkMode"] = json!(self.c.config.network());
-        host["PortBindings"] = published;
         host["Sysctls"] = json!(sysctls);
         let body = json!({"Image": super::PAUSE, "Hostname": self.hostname(pod), "Labels": self.labels(SANDBOX, 0), "HostConfig": host});
         let made = self.c.launch(&self.container_name(SANDBOX, 0), &body).map_err(|e| e.1)?;
+        let safe = match (made.state.ip.as_deref().and_then(|ip| ip.parse().ok()), made.state.pid) {
+            (Some(ip), Some(pid)) => super::policy::protect(self.c, pod, ip, pid),
+            _ => Err(std::io::Error::other("o pod ficou sem endereço")),
+        };
+        if let Err(e) = safe {
+            let _ = self.c.engine.remove_container(&made.config.id, true, true);
+            return Err(format!("as regras de rede não foram aplicadas: {e}"));
+        }
         self.sandbox = Some(made);
         Ok(())
     }

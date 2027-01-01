@@ -108,6 +108,8 @@ fn columns(kind: &Kind) -> &'static [&'static str] {
         "Endpoints" => &["Name", "Endpoints", "Age"],
         "PersistentVolumeClaim" => &["Name", "Status", "Volume", "Capacity", "Access Modes", "StorageClass", "Age"],
         "Ingress" => &["Name", "Class", "Hosts", "Address", "Ports", "Age"],
+        "IngressClass" => &["Name", "Controller", "Parameters", "Age"],
+        "NetworkPolicy" => &["Name", "Pod-Selector", "Age"],
         "StorageClass" => &["Name", "Provisioner", "ReclaimPolicy", "VolumeBindingMode", "AllowVolumeExpansion", "Age"],
         "EndpointSlice" => &["Name", "AddressType", "Ports", "Endpoints", "Age"],
         _ => &["Name", "Age"],
@@ -183,8 +185,10 @@ fn cells(kind: &Kind, o: &Value) -> Vec<Value> {
         }
         "Ingress" => {
             let hosts = joined(list(o, "/spec/rules").iter().map(|r| or(text(r, "/host"), "*").to_string()));
-            vec![n, json!(or(text(o, "/spec/ingressClassName"), "<none>")), json!(if hosts == "<none>" { "*".into() } else { hosts }), json!(text(o, "/status/loadBalancer/ingress/0/hostname")), json!("80"), old]
+            vec![n, json!(or(text(o, "/spec/ingressClassName"), "<none>")), json!(if hosts == "<none>" { "*".into() } else { hosts }), json!(text(o, "/status/loadBalancer/ingress/0/hostname")), json!(if list(o, "/spec/tls").is_empty() { "80" } else { "80, 443" }), old]
         }
+        "IngressClass" => vec![n, o["spec"]["controller"].clone(), json!(or(text(o, "/spec/parameters/name"), "<none>")), old],
+        "NetworkPolicy" => vec![n, json!(pairs(&o["spec"]["podSelector"])), old],
         "StorageClass" => vec![n, o["provisioner"].clone(), o["reclaimPolicy"].clone(), o["volumeBindingMode"].clone(), json!(o["allowVolumeExpansion"] == true), old],
         "EndpointSlice" => {
             let ports = joined(list(o, "/ports").iter().map(|p| count(p, "/port").to_string()));

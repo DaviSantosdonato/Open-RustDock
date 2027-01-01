@@ -1908,6 +1908,12 @@ pub enum KubeCmd {
         /// Faixa de endereços dos Services (padrão: 10.96.0.0/16)
         #[arg(long, value_name = "FAIXA")]
         servicos: Option<String>,
+        /// Porta dos sites (Ingress) em HTTP (padrão: 80)
+        #[arg(long, value_name = "PORTA")]
+        porta_http: Option<u16>,
+        /// Porta dos sites (Ingress) em HTTPS (padrão: 443)
+        #[arg(long, value_name = "PORTA")]
+        porta_https: Option<u16>,
     },
     /// Desliga o cluster e guarda o que você criou
     Off,

@@ -25,7 +25,7 @@ pub const BATCH: &str = "batch";
 const NET: &str = "networking.k8s.io";
 const RBAC: &str = "rbac.authorization.k8s.io";
 
-pub static KINDS: [Kind; 27] = [
+pub static KINDS: [Kind; 29] = [
     kind("", "Pod", "pods", &["po"], true, true),
     kind("", "Service", "services", &["svc"], true, true),
     kind("", "ConfigMap", "configmaps", &["cm"], true, false),
@@ -46,6 +46,8 @@ pub static KINDS: [Kind; 27] = [
     kind(BATCH, "Job", "jobs", &[], true, true),
     kind(BATCH, "CronJob", "cronjobs", &["cj"], true, true),
     kind(NET, "Ingress", "ingresses", &["ing"], true, false),
+    kind(NET, "IngressClass", "ingressclasses", &[], false, false),
+    kind(NET, "NetworkPolicy", "networkpolicies", &["netpol"], true, false),
     kind("storage.k8s.io", "StorageClass", "storageclasses", &["sc"], false, false),
     kind("coordination.k8s.io", "Lease", "leases", &[], true, false),
     kind("discovery.k8s.io", "EndpointSlice", "endpointslices", &[], true, false),

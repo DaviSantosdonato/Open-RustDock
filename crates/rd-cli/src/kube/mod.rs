@@ -7,11 +7,13 @@ mod base64;
 mod control;
 mod cron;
 mod dns;
+mod ingress;
 mod kinds;
 mod metrics;
 mod net;
 mod patch;
 mod pods;
+mod policy;
 mod probes;
 mod rbac;
 mod schema;
@@ -66,11 +68,14 @@ pub struct Config {
     pub asked: String,
     pub pods: String,
     pub services: String,
+    /// As portas da entrada dos sites, abertas só quando há um Ingress.
+    pub http: u16,
+    pub https: u16,
 }
 
 impl Default for Config {
     fn default() -> Config {
-        Config { on: false, port: 6443, token: random_hex(32), asked: String::new(), pods: "10.244.0.0/16".into(), services: "10.96.0.0/16".into() }
+        Config { on: false, port: 6443, token: random_hex(32), asked: String::new(), pods: "10.244.0.0/16".into(), services: "10.96.0.0/16".into(), http: 80, https: 443 }
     }
 }
 
@@ -95,6 +100,8 @@ impl Config {
     fn check(&self) -> Result<()> {
         let (pods, services) = (net::Block::parse(&self.pods)?, net::Block::parse(&self.services)?);
         anyhow::ensure!(!pods.overlaps(services), "a faixa dos pods e a dos Services não podem se misturar");
+        let ports = [self.port, self.http, self.https];
+        anyhow::ensure!(!ports.contains(&0) && ports[0] != ports[1] && ports[1] != ports[2] && ports[0] != ports[2], "a porta da API e as dos sites precisam ser três portas diferentes");
         Ok(())
     }
 
@@ -278,6 +285,9 @@ impl Cluster {
         self.store.keep(kinds::of("Endpoints"), json!({"metadata": {"name": "kubernetes", "namespace": "default"}, "subsets": ends}));
         for role in rbac::usual_roles() {
             self.store.keep(kinds::of("ClusterRole"), role);
+        }
+        if self.store.get("IngressClass", "", ingress::CLASS).is_none() {
+            self.store.keep(kinds::of("IngressClass"), json!({"metadata": {"name": ingress::CLASS, "annotations": {"ingressclass.kubernetes.io/is-default-class": "true"}}, "spec": {"controller": ingress::CONTROLLER}}));
         }
         let notes = json!({"storageclass.kubernetes.io/is-default-class": "true"});
         self.store.keep(kinds::of("StorageClass"), json!({"metadata": {"name": "local", "annotations": notes}, "provisioner": "openworld.dev/rustdock", "reclaimPolicy": "Delete", "volumeBindingMode": "Immediate", "allowVolumeExpansion": false}));

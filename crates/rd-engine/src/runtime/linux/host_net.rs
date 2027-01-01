@@ -249,6 +249,16 @@ impl Drop for Relay {
     }
 }
 
+/// Põe as regras na rede do processo `pid`. Nunca na do computador.
+pub fn guard(pid: i32, rules: &nft::Wall) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let space = |who: &str| std::fs::metadata(format!("/proc/{who}/ns/net")).map(|m| m.ino());
+    if space(&pid.to_string())? == space("self")? {
+        return Err(super::sys::invalid("este contêiner usa a rede do computador"));
+    }
+    in_net(pid, || nft::guard(rules))
+}
+
 /// Faz o processo responder também por este endereço.
 pub fn answer_for(pid: i32, ip: Ipv4Addr) -> io::Result<()> {
     in_net(pid, move || unless_exists(Links::open()?.add_address(index_of("lo")?, ip.into(), 32)))

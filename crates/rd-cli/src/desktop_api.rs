@@ -330,7 +330,9 @@ use crate::kube::{command as kube, view::view as cluster};
 mod kube {
     use super::*;
     const WHY: &str = "o Kubernetes precisa do Linux";
-    pub fn turn_on(_: &Engine, _: Option<u16>, _: Option<String>, _: Option<String>) -> Result<String> {
+    #[derive(Default)]
+    pub struct Wish;
+    pub fn turn_on(_: &Engine, _: Wish) -> Result<String> {
         bail!(WHY)
     }
     pub fn turn_off(_: &Engine) -> Result<()> {
@@ -707,7 +709,7 @@ fn execute(request: Request) -> Result<Value> {
             json!({"message": format!("{name} não faz mais parte do time")})
         }
         Request::TeamHistory {} => json!(record::last(engine.store.root(), 200, |_| true)),
-        Request::KubeOn {} => json!({"message": kube::turn_on(&engine, None, None, None)?}),
+        Request::KubeOn {} => json!({"message": kube::turn_on(&engine, kube::Wish::default())?}),
         Request::KubeOff {} => {
             kube::turn_off(&engine)?;
             json!({"message": "Kubernetes desligado. O que você criou continua guardado"})

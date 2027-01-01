@@ -16,6 +16,8 @@ use serde_json::{json, Value};
 
 use super::dns::{self, Names};
 use super::store::{leaving, list, name, space, text, uid, Store};
+use super::ingress::{self, Front};
+use super::policy::{self, Applied, Places, Shared, TCP, UDP};
 use super::{kinds, probes, Cluster, KUBE, PAUSE, ZONE};
 
 const ROUTER: &str = "router";
@@ -59,9 +61,17 @@ impl Block {
 /// Onde bater: dentro do roteador ou no computador.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct Place {
+    /// No roteador do cluster; senão, no computador.
+    inside: bool,
     ip: Ipv4Addr,
     port: u16,
     udp: bool,
+}
+
+impl Place {
+    fn here(ip: Ipv4Addr, port: u16, udp: bool) -> Place {
+        Place { inside: false, ip, port, udp }
+    }
 }
 
 struct Door {
@@ -98,6 +108,9 @@ pub struct Net {
     state: Mutex<State>,
     taken: Mutex<Taken>,
     names: Arc<Mutex<Names>>,
+    rules: Shared,
+    applied: Mutex<Applied>,
+    front: Mutex<Option<Front>>,
 }
 
 fn node_ports(s: &Value) -> impl Iterator<Item = u16> + '_ {
@@ -106,7 +119,7 @@ fn node_ports(s: &Value) -> impl Iterator<Item = u16> + '_ {
 
 impl Net {
     pub fn new(pods: &str, services: &str) -> Result<Net> {
-        Ok(Net { pods: Block::parse(pods)?, services: Block::parse(services)?, state: Mutex::default(), taken: Mutex::default(), names: Arc::default() })
+        Ok(Net { pods: Block::parse(pods)?, services: Block::parse(services)?, state: Mutex::default(), taken: Mutex::default(), names: Arc::default(), rules: Arc::default(), applied: Mutex::default(), front: Mutex::default() })
     }
 
     /// O computador, visto pelos pods.
@@ -126,6 +139,19 @@ impl Net {
 
     pub fn dns(&self) -> Ipv4Addr {
         self.services.nth(10)
+    }
+
+    /// O endereço que só existe nas regras de rede, para falar do Ingress.
+    fn entrance(&self) -> Ipv4Addr {
+        self.services.nth(11)
+    }
+
+    pub fn places(&self) -> Places {
+        Places { host: self.host(), dns: self.dns(), ingress: self.entrance(), services: rd_engine::runtime::Zone::new(self.services.nth(0), self.services.prefix) }
+    }
+
+    pub fn rules(&self) -> Shared {
+        self.rules.clone()
     }
 
     /// Endereço e portas de um Service novo.
@@ -173,7 +199,7 @@ impl Net {
             same if same == before => wanted,
             other => {
                 let ip: Ipv4Addr = other.parse().map_err(|_| format!("spec.clusterIP: Invalid value: \"{other}\": must be a valid IP address"))?;
-                if !self.services.has(ip) || ip == self.dns() {
+                if !self.services.has(ip) || ip == self.dns() || ip == self.entrance() {
                     return Err(format!("spec.clusterIPs: Invalid value: [\"{other}\"]: failed to allocate IP {other}: the provided network does not match the current range"));
                 }
                 if taken.ips.contains_key(&ip) {
@@ -265,7 +291,9 @@ impl Net {
             c.complain(&format!("rede do cluster: {e:#}"));
             return;
         }
+        policy::sync(c, &self.applied);
         let services = c.store.list("Service", "");
+        let mut served = ingress::Served::new();
         let pods: Vec<Value> = c.store.list("Pod", "").into_iter().filter(|p| !text(p, "/status/podIP").is_empty() && !matches!(text(p, "/status/phase"), "Succeeded" | "Failed")).collect();
         self.remember(&services);
         let (mut wanted, mut names): (BTreeMap<Place, (Targets, &Value)>, Names) = Default::default();
@@ -296,15 +324,18 @@ impl Net {
                 if !title_of_port.is_empty() {
                     names.ports.insert(format!("_{title_of_port}._{protocol}.{title}"), (port, title.clone()));
                 }
-                let Some(ip) = cluster else { continue };
                 let to = |e: &Value| {
                     let port = list(e, "/ports").iter().find(|x| text(x, "/name") == title_of_port).or_else(|| list(e, "/ports").first())?["port"].as_u64()? as u16;
                     Some(list(e, "/addresses").iter().filter_map(move |a| Some(SocketAddr::new(text(a, "/ip").parse().ok()?, port))).collect::<Vec<_>>())
                 };
                 let targets = Targets { all: list(&ends, "/subsets").iter().filter_map(to).flatten().collect(), sticky: text(s, "/spec/sessionAffinity") == "ClientIP" };
                 let udp = protocol == "udp";
-                let mut open = |ip, port| drop(wanted.insert(Place { ip, port, udp }, (targets.clone(), s)));
-                open(ip, port);
+                if !udp {
+                    served.entry((space(s).into(), name(s).into())).or_default().push((port, title_of_port.into(), targets.all.clone()));
+                }
+                let Some(ip) = cluster else { continue };
+                wanted.insert(Place { inside: true, ip, port, udp }, (targets.clone(), s));
+                let mut open = |ip, port| drop(wanted.insert(Place::here(ip, port, udp), (targets.clone(), s)));
                 if let Some(n) = p["nodePort"].as_u64() {
                     open(Ipv4Addr::UNSPECIFIED, n as u16);
                 }
@@ -313,15 +344,26 @@ impl Net {
                 }
             }
         }
+        // `hostPort`: uma porta do computador que leva a um pod só.
+        for p in pods.iter().filter(|p| p["spec"]["hostNetwork"] != true && !leaving(p)) {
+            let Ok(ip) = text(p, "/status/podIP").parse::<IpAddr>() else { continue };
+            for port in list(p, "/spec/containers").iter().flat_map(|c| list(c, "/ports")) {
+                let (Some(out), Some(into)) = (port["hostPort"].as_u64().filter(|n| *n > 0), port["containerPort"].as_u64()) else { continue };
+                let at = text(port, "/hostIP").parse().unwrap_or(Ipv4Addr::UNSPECIFIED);
+                let targets = Targets { all: vec![SocketAddr::new(ip, into as u16)], sticky: false };
+                wanted.entry(Place::here(at, out as u16, port["protocol"] == "UDP")).or_insert((targets, p));
+            }
+        }
         *self.names.lock().unwrap() = names;
         let refused = self.open_doors(c, &wanted);
         for s in services.iter().filter(|s| !leaving(s)) {
-            let balanced = text(s, "/spec/type") == "LoadBalancer" && !list(s, "/spec/ports").iter().any(|p| refused.contains(&Place { ip: Ipv4Addr::UNSPECIFIED, port: p["port"].as_u64().unwrap_or(0) as u16, udp: p["protocol"] == "UDP" }));
+            let balanced = text(s, "/spec/type") == "LoadBalancer" && !list(s, "/spec/ports").iter().any(|p| refused.contains(&Place::here(Ipv4Addr::UNSPECIFIED, p["port"].as_u64().unwrap_or(0) as u16, p["protocol"] == "UDP")));
             let status = if balanced { json!({"loadBalancer": {"ingress": [{"hostname": "localhost"}]}}) } else { json!({"loadBalancer": {}}) };
             if s["status"] != status {
                 c.store.change("Service", space(s), name(s), |s| s["status"] = status);
             }
         }
+        ingress::sync(c, &mut self.front.lock().unwrap(), &served);
     }
 
     fn open_doors(&self, c: &Cluster, wanted: &BTreeMap<Place, (Targets, &Value)>) -> HashSet<Place> {
@@ -335,7 +377,7 @@ impl Net {
                 continue;
             }
             let shared = Arc::new(Mutex::new(targets.clone()));
-            match open(place, pid, shared.clone()) {
+            match open(place, pid, shared.clone(), self.host(), self.rules()) {
                 Ok(relay) => {
                     state.refused.remove(place);
                     state.doors.insert(place.clone(), Door { targets: shared, _relay: relay });
@@ -408,13 +450,20 @@ impl Net {
 
     pub fn close(&self) {
         *self.state.lock().unwrap() = State::default();
+        *self.front.lock().unwrap() = None;
     }
 }
 
-fn open(place: &Place, pid: i32, targets: Arc<Mutex<Targets>>) -> std::io::Result<Relay> {
+fn open(place: &Place, pid: i32, targets: Arc<Mutex<Targets>>, host: Ipv4Addr, rules: Shared) -> std::io::Result<Relay> {
+    let protocol = if place.udp { UDP } else { TCP };
     let turn = AtomicUsize::new(0);
     let choose = move |client: SocketAddr| {
-        let t = targets.lock().unwrap();
+        let mut t = targets.lock().unwrap().clone();
+        // O pod de destino só vê o computador: quem confere a visita é aqui.
+        if let IpAddr::V4(from) = client.ip() {
+            let rules = rules.lock().unwrap();
+            t.all.retain(|to| matches!(to, SocketAddr::V4(to) if rules.allow(host, from, *to.ip(), protocol, to.port())));
+        }
         let n = match client.ip() {
             IpAddr::V4(ip) if t.sticky => u32::from(ip) as usize,
             _ => turn.fetch_add(1, Ordering::Relaxed),
@@ -422,7 +471,7 @@ fn open(place: &Place, pid: i32, targets: Arc<Mutex<Targets>>) -> std::io::Resul
         t.all.get(n % t.all.len().max(1)).copied()
     };
     let at = (place.ip, place.port);
-    if !place.ip.is_unspecified() {
+    if place.inside {
         answer_for(pid, place.ip)?;
         return if place.udp { Relay::udp(in_net(pid, || UdpSocket::bind(at))?, choose) } else { Relay::tcp(in_net(pid, || TcpListener::bind(at))?, choose) };
     }

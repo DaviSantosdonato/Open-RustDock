@@ -38,6 +38,10 @@ sha1.workspace = true
 bytes = "1"
 h2 = "0.4"
 http = "1"
+# A entrada dos sites do Kubernetes (Ingress).
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1", "server"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 prost = "0.14"
 # A API do Kubernetes atende em HTTPS, com um certificado feito aqui.
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }

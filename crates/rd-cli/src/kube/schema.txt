@@ -257,6 +257,16 @@ IngressStatus 1:loadBalancer:IngressLoadBalancerStatus
 IngressLoadBalancerStatus 1:ingress:[IngressLoadBalancerIngress
 IngressLoadBalancerIngress 1:ip:string 2:hostname:string 4:ports:[IngressPortStatus
 IngressPortStatus 1:port:int 2:protocol:string 3:error:&string
+IngressClass 1:metadata:ObjectMeta 2:spec:IngressClassSpec
+IngressClassSpec 1:controller:string 2:parameters:&IngressClassParametersReference
+IngressClassParametersReference 1:apiGroup:&string 2:kind:string 3:name:string 4:scope:&string 5:namespace:&string
+NetworkPolicy 1:metadata:ObjectMeta 2:spec:NetworkPolicySpec
+NetworkPolicySpec 1:podSelector:LabelSelector 2:ingress:[NetworkPolicyIngressRule 3:egress:[NetworkPolicyEgressRule 4:policyTypes:[string
+NetworkPolicyIngressRule 1:ports:[NetworkPolicyPort 2:from:[NetworkPolicyPeer
+NetworkPolicyEgressRule 1:ports:[NetworkPolicyPort 2:to:[NetworkPolicyPeer
+NetworkPolicyPort 1:protocol:&string 2:port:&intstr 3:endPort:&int
+NetworkPolicyPeer 1:podSelector:&LabelSelector 2:namespaceSelector:&LabelSelector 3:ipBlock:&IPBlock
+IPBlock 1:cidr:string 2:except:[string
 StorageClass 1:metadata:ObjectMeta 2:provisioner:string 3:parameters:{string 4:reclaimPolicy:&string 5:mountOptions:[string 6:allowVolumeExpansion:&bool 7:volumeBindingMode:&string 8:allowedTopologies:[TopologySelectorTerm
 TopologySelectorTerm 1:matchLabelExpressions:[TopologySelectorLabelRequirement
 TopologySelectorLabelRequirement 1:key:string 2:values:[string
