@@ -2752,6 +2752,7 @@ dependencies = [
  "lzma-rust2",
  "rand 0.8.8",
  "reqwest",
+ "ring",
  "ruzstd",
  "serde",
  "serde_json",

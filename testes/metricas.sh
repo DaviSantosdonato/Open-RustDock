@@ -1,5 +1,5 @@
 # As medidas do Prometheus, no socket e na rede
-C=casa-me; export RUSTDOCK_HOME=/var/tmp/ow-dock/$C; R=/var/tmp/ow-dock/src/target/debug/rustdock; cd /var/tmp/ow-dock || exit 1
+C=casa-me; export RUSTDOCK_KEY_DIR=/var/tmp/ow-dock/cofres RUSTDOCK_HOME=/var/tmp/ow-dock/$C; R=/var/tmp/ow-dock/src/target/debug/rustdock; cd /var/tmp/ow-dock || exit 1
 rm -rf $C cx-me; cp -a semente $C; mkdir cx-me; T=$PWD/cx-me; falhas=0
 quero(){ if [ "$2" = "$3" ]; then echo "ok    $1"; else falhas=$((falhas+1)); echo "FALHA $1: veio [$2], queria [$3]"; fi; }
 $R serve --socket $T/s --metrics 127.0.0.1:19323 >$T/fora 2>&1 & W=$!; trap 'kill $W; $R rm -f $($R ps -aq) >/dev/null 2>&1' EXIT; sleep 1; M="curl -sm 5 http://127.0.0.1:19323/metrics"

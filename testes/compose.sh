@@ -1,7 +1,7 @@
 # Compose com contêineres de verdade (precisa de testes/imagens-registro.sh antes, que guarda a alpine).
 # Cada rodada usa uma pasta nova em /var/tmp/ow-dock/compose.* e não apaga nenhuma.
 T=$(mktemp -d /var/tmp/ow-dock/compose.XXXXXX) || exit 1
-export RUSTDOCK_HOME=$T/casa; R=/var/tmp/ow-dock/src/target/debug/rustdock
+export RUSTDOCK_KEY_DIR=/var/tmp/ow-dock/cofres RUSTDOCK_HOME=$T/casa; R=/var/tmp/ow-dock/src/target/debug/rustdock
 cp -a /var/tmp/ow-dock/semente "$T/casa"; mkdir -p "$T/Loja/site"; cd "$T/Loja" || exit 1; falhas=0
 quero(){ if [ "$2" = "$3" ]; then echo "ok    $1 (${SECONDS}s)"; else falhas=$((falhas+1)); echo "FALHA $1: veio [$2], queria [$3]"; fi; }
 tem(){ case "$2" in *"$3"*) echo "ok    $1 (${SECONDS}s)";; *) falhas=$((falhas+1)); echo "FALHA $1: [$2] não tem [$3]";; esac; }

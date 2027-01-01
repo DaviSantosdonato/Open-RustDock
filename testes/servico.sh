@@ -1,5 +1,5 @@
 # O motor como serviço do systemd. Instala e tira o rustdock.service deste Linux; não roda se já houver um (precisa de testes/imagens-registro.sh antes)
-C=casa-svc; export RUSTDOCK_HOME=/var/tmp/ow-dock/$C; R=/var/tmp/ow-dock/src/target/debug/rustdock; cd /var/tmp/ow-dock || exit 1
+C=casa-svc; export RUSTDOCK_KEY_DIR=/var/tmp/ow-dock/cofres RUSTDOCK_HOME=/var/tmp/ow-dock/$C; R=/var/tmp/ow-dock/src/target/debug/rustdock; cd /var/tmp/ow-dock || exit 1
 [ ! -e /etc/systemd/system/rustdock.service ] && ! curl -s --unix-socket /run/rustdock.sock http://x/_ping >/dev/null || { echo "já há um rustdock.service aqui"; exit 1; }
 rm -rf $C; cp -a semente $C; falhas=0; M=/run/rustdock-$(printf %s "$RUSTDOCK_HOME" | sha256sum | cut -c1-12).boot; rm -f $M
 quero(){ if [ "$2" = "$3" ]; then echo "ok    $1 (${SECONDS}s)"; else falhas=$((falhas+1)); echo "FALHA $1: veio [$2], queria [$3]"; fi; }

@@ -42,7 +42,7 @@ impl Entrance {
     }
 
     fn enter(&self, team: &Team, who: &mut Who, what: &str, body: &Value) -> Result<(u16, Value)> {
-        let company = team.company().context("o login da empresa está desligado")?;
+        let company = team.open_company()?.context("o login da empresa está desligado")?;
         let text = |name: &str| body[name].as_str().unwrap_or_default();
         let person = match (what, company.kind) {
             ("start", Kind::Ldap) => return Ok((200, json!({"kind": "ldap"}))),

@@ -1,5 +1,5 @@
 # Equipes separadas: cada uma tenta ver, usar e derrubar o que é da outra.
-C=casa-equipes; export RUSTDOCK_HOME=/var/tmp/ow-dock/casa-equipes; R=/var/tmp/ow-dock/src/target/debug/rustdock; cd /var/tmp/ow-dock || exit 1
+C=casa-equipes; export RUSTDOCK_KEY_DIR=/var/tmp/ow-dock/cofres RUSTDOCK_HOME=/var/tmp/ow-dock/casa-equipes; R=/var/tmp/ow-dock/src/target/debug/rustdock; cd /var/tmp/ow-dock || exit 1
 T=/var/tmp/ow-dock/chaves-equipes; falhas=0; P=23770
 rm -rf /var/tmp/ow-dock/casa-equipes /var/tmp/ow-dock/chaves-equipes; mkdir -p $T
 quero(){ if [ "$2" = "$3" ]; then echo "ok    $1 (${SECONDS}s)"; else falhas=$((falhas+1)); echo "FALHA $1: veio [$2], queria [$3]"; fi; }

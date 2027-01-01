@@ -283,6 +283,17 @@ fn route(api: &Arc<Api>, r: &Request, c: &mut Conn) -> Result<()> {
             Ok(c.empty(204)?)
         }
 
+        ("GET", ["secrets"]) => system::secrets(api, r, c),
+        ("POST", ["secrets", "create"]) => system::create_secret(api, c),
+        ("GET", ["secrets", id]) => {
+            let engine = api.engine_for(&c.who)?;
+            Ok(c.json(200, &engine.secret_view(&engine.get_secret(id)?))?)
+        }
+        ("DELETE", ["secrets", id]) => {
+            api.engine_for(&c.who)?.remove_secret(id)?;
+            Ok(c.empty(204)?)
+        }
+
         ("GET", ["containers", "json"]) => containers::list(api, r, c),
         ("POST", ["containers", "create"]) => create::create(api, r, c),
         ("POST", ["containers", "prune"]) => containers::prune(api, r, c),

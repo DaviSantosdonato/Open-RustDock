@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use rd_core::store::random_hex;
+use rd_core::vault::Vault;
 use serde_json::{json, Value};
 
 use super::crd::{self, CRD};
@@ -15,6 +16,11 @@ use super::kinds::{self, Kind};
 
 /// Quantas mudanças ficam na lembrança.
 const MEMORY: usize = 4000;
+
+/// Um Secret no disco. A etiqueta inteira vai junto: o kubectl deixa nela uma
+/// cópia dos valores.
+const SEALED: &str = "SecretNoCofre";
+const WHAT: &str = "Secret do Kubernetes";
 
 type Key = (&'static str, String, String);
 
@@ -36,6 +42,8 @@ struct State {
 
 pub struct Store {
     file: PathBuf,
+    /// A pasta de dados, onde está o cofre.
+    root: PathBuf,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -84,11 +92,21 @@ fn version_of(v: &Value) -> &str {
 }
 
 impl Store {
-    pub fn open(file: PathBuf) -> Result<Store> {
-        let saved: Value = match std::fs::read(&file) {
+    pub fn open(file: PathBuf, root: PathBuf) -> Result<Store> {
+        let mut saved: Value = match std::fs::read(&file) {
             Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| format!("ler {}", file.display()))?,
             Err(_) => json!({}),
         };
+        let mut vault = None;
+        // Os de antes do cofre passam para ele.
+        let unsaved = list(&saved, "/objects").iter().any(|o| text(o, "/kind") == "Secret");
+        for o in saved["objects"].as_array_mut().into_iter().flatten().filter(|o| o["kind"] == SEALED) {
+            let vault = match &mut vault {
+                Some(v) => v,
+                none => none.insert(Vault::open(&root)?),
+            };
+            *o = serde_json::from_slice(&vault.unseal(WHAT, text(o, "/sealed"))?)?;
+        }
         let mut objects = BTreeMap::new();
         // Os tipos ensinados vêm antes dos objetos deles.
         let crds: Vec<Value> = list(&saved, "/objects").iter().filter(|o| text(o, "/kind") == CRD).cloned().collect();
@@ -100,7 +118,7 @@ impl Store {
         }
         // Quem acompanhava antes de desligar não pode achar que não perdeu nada.
         let version = saved["version"].as_u64().unwrap_or(0) + 1000;
-        Ok(Store { file, state: Mutex::new(State { objects, version, changes: VecDeque::new(), unsaved: false }), changed: Condvar::new() })
+        Ok(Store { file, root, state: Mutex::new(State { objects, version, changes: VecDeque::new(), unsaved }), changed: Condvar::new() })
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -113,12 +131,22 @@ impl Store {
         if !std::mem::take(&mut state.unsaved) {
             return Ok(());
         }
-        let bytes = serde_json::to_vec(&json!({"version": state.version, "objects": state.objects.values().collect::<Vec<_>>()}))?;
+        let (version, mut objects): (u64, Vec<Value>) = (state.version, state.objects.values().cloned().collect());
         drop(state);
-        rd_core::store::write_atomic(&self.file, &bytes)?;
-        // Há senhas aqui dentro.
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&self.file, std::fs::Permissions::from_mode(0o600)).with_context(|| format!("fechar {}", self.file.display()))
+        let written = (|| {
+            let mut secrets = objects.iter_mut().filter(|o| o["kind"] == "Secret").peekable();
+            if secrets.peek().is_some() {
+                let vault = Vault::open(&self.root)?;
+                for o in secrets {
+                    *o = json!({"kind": SEALED, "sealed": vault.seal(WHAT, &serde_json::to_vec(o)?)?});
+                }
+            }
+            Ok(rd_core::vault::write_private(&self.file, &serde_json::to_vec(&json!({"version": version, "objects": objects}))?)?)
+        })();
+        if written.is_err() {
+            self.lock().unsaved = true;
+        }
+        written
     }
 
     pub fn version(&self) -> u64 {
@@ -276,7 +304,7 @@ mod tests {
     use super::*;
 
     fn store() -> Store {
-        Store::open(std::env::temp_dir().join(format!("kube-{}/x.json", random_hex(4)))).unwrap()
+        Store::open(std::env::temp_dir().join(format!("kube-{}/x.json", random_hex(4))), std::env::temp_dir()).unwrap()
     }
 
     #[test]

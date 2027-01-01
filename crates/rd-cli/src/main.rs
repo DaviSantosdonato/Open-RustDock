@@ -31,7 +31,7 @@ use clap::Parser;
 use rd_engine::{runtime, Engine};
 
 use args::{Cli, Cmd};
-use commands::{build, compose as compose_command, containers, create, files, images, inspect, networks, registry, service, system, volumes, watch};
+use commands::{build, compose as compose_command, containers, create, files, images, inspect, networks, registry, secrets, service, system, volumes, watch};
 
 fn main() {
     let code = run().unwrap_or_else(|e| {
@@ -181,6 +181,7 @@ fn obey(command: Cmd, context: Option<String>) -> Result<i32> {
 
         Cmd::Compose(a) => compose_command::run(&engine()?, a),
         Cmd::Volume(c) => volumes::run(&engine()?, c),
+        Cmd::Secret(c) => secrets::run(&engine()?, c),
         Cmd::Network(c) => networks::run(&engine()?, c),
         Cmd::System(c) => system::run(&engine()?, c),
         Cmd::Info => system::info(&engine()?),
@@ -213,6 +214,7 @@ fn only_prints(command: &Cmd) -> bool {
             | Cmd::Hub(args::HubCmd::Ls | args::HubCmd::Status)
             | Cmd::Compose(ComposeArgs { command: ComposeCmd::Ps { .. } | ComposeCmd::Logs { .. } | ComposeCmd::Config { .. } | ComposeCmd::Ls { .. } | ComposeCmd::Images { .. } | ComposeCmd::Volumes { .. } | ComposeCmd::Port { .. } | ComposeCmd::Top { .. } | ComposeCmd::Stats { .. } | ComposeCmd::Version { .. }, .. })
             | Cmd::Volume(VolumeCmd::Ls { .. } | VolumeCmd::Inspect { .. })
+            | Cmd::Secret(args::SecretCmd::Ls { .. } | args::SecretCmd::Inspect { .. })
             | Cmd::Network(NetworkCmd::Ls { .. } | NetworkCmd::Inspect { .. })
             | Cmd::Builder(BuilderCmd::Du)
             | Cmd::System(SystemCmd::Df | SystemCmd::Info | SystemCmd::Events(_))

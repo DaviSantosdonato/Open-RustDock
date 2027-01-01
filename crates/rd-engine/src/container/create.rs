@@ -139,6 +139,15 @@ impl Engine {
             mounts.iter().filter(|m| m.kind == "volume").try_for_each(|m| self.get_volume(&m.source).map(drop))?;
         }
 
+        let mut secrets: Vec<crate::secret::SecretUse> = Vec::new();
+        for wanted in &opts.extra.secrets {
+            if secrets.iter().any(|s| s.target == wanted.target) || mounts.iter().any(|m| m.target == wanted.target) {
+                return Err(Error::other(format!("o destino {} está montado mais de uma vez", wanted.target)));
+            }
+            secrets.push(crate::secret::SecretUse { id: self.get_secret(&wanted.name)?.id, ..wanted.clone() });
+        }
+        extra.secrets = secrets;
+
         let id = random_id();
         let mut labels = img.config.labels.clone().unwrap_or_default();
         // Uma imagem não escolhe de quem é o contêiner.

@@ -67,7 +67,8 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 - [ ] Vários servidores como um só: nós, serviços, réplicas e rede entre máquinas.
 - [ ] Atualização sem parar o serviço e volta automática quando dá errado.
 - [ ] Continua funcionando se um servidor gerente cair (consenso Raft).
-- [ ] Segredos e configurações guardados com criptografia.
+- [x] Segredos guardados com criptografia (`rustdock secret`), inclusive os do Kubernetes e as contas dos registros.
+- [ ] Trocar a chave dos segredos por outra, e segredos na tela do aplicativo.
 - [x] Registro de imagens próprio, neste computador (`rustdock hub`).
 - [ ] Registro próprio para o time, na rede, com senha, assinatura e busca de falhas conhecidas.
 - [x] Usuários com papéis, chave própria para cada um e histórico de quem fez o quê (`rustdock team`).

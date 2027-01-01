@@ -16,7 +16,7 @@ use windows_sys::Win32::System::JobObjects::{
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
 };
 
-use crate::args::{Cmd, CommonRunArgs, ComposeCmd, CpArgs, KubeCmd, SsoArgs, SsoCmd, TeamCmd};
+use crate::args::{Cmd, CommonRunArgs, ComposeCmd, CpArgs, KubeCmd, SecretCmd, SsoArgs, SsoCmd, TeamCmd};
 use crate::context::HERE;
 use crate::parse::{self, Source};
 use crate::remote::{swap, swap_loose};
@@ -231,6 +231,8 @@ fn paths(command: &Cmd, args: &mut Vec<String>) -> Result<()> {
         }
         Cmd::Team(TeamCmd::Add { pasta: Some(folder), .. } | TeamCmd::Renew { pasta: Some(folder), .. }) => change(&["--pasta"], &text(folder), moved(&text(folder))?),
         Cmd::Team(TeamCmd::Sso(SsoCmd::Oidc { mais: SsoArgs { ca: Some(file), .. }, .. } | SsoCmd::Ldap { mais: SsoArgs { ca: Some(file), .. }, .. })) => change(&["--ca"], &text(file), moved(&text(file))?),
+        Cmd::Secret(SecretCmd::Create { file, .. }) => loose(args, &text(file)),
+        Cmd::Secret(SecretCmd::Key { pasta: Some(folder) }) => loose(args, &text(folder)),
         Cmd::Kube(KubeCmd::Apply { file, .. } | KubeCmd::Delete { file: Some(file), .. }) => change(&["--file", "-f"], file, moved(file)?),
         _ => Ok(()),
     }
@@ -292,6 +294,8 @@ mod tests {
             (r"run --rm -v C:\a:/a:ro -v .\b:/b -v dados:/c --env-file=x\.env alpine echo C:\a", "run --rm -v /mnt/c/a:/a:ro -v ./b:/b -v dados:/c --env-file=x/.env alpine echo C:\\a"),
             (r"run --mount type=bind,src=C:\a,dst=/a alpine", "run --mount type=bind,src=/mnt/c/a,dst=/a alpine"),
             (r"build -t x -f D:\p\Dockerfile --secret id=a,src=.\s -o type=tar,dest=C:\s.tar D:\p", "build -t x -f /mnt/d/p/Dockerfile --secret id=a,src=./s -o type=tar,dest=/mnt/c/s.tar /mnt/d/p"),
+            (r"secret create senha C:\x\s.txt", "secret create senha /mnt/c/x/s.txt"),
+            ("secret create senha", "secret create senha"),
             ("build .", "build ."),
             (r"cp C:\a.txt site:/a", "cp /mnt/c/a.txt site:/a"),
             (r"cp site:/a .\b\", "cp site:/a ./b/"),

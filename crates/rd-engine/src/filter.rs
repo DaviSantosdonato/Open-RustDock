@@ -186,6 +186,13 @@ impl Engine {
         Ok(found)
     }
 
+    pub fn filter_secrets(&self, f: &Filters) -> Result<Vec<crate::secret::Secret>> {
+        f.only(&["name", "names", "id", "label"])?;
+        let mut found = self.list_secrets();
+        found.retain(|s| f.any("name", |w| s.name.contains(w.as_str())) && f.any("names", |w| s.name == *w) && f.any("id", |w| s.id.starts_with(w.as_str())) && f.labels(&s.labels));
+        Ok(found)
+    }
+
     pub fn filter_volumes(&self, f: &Filters) -> Result<Vec<Volume>> {
         f.only(&["name", "label", "label!", "driver", "dangling", "all"])?;
         let mut found = self.list_volumes()?;

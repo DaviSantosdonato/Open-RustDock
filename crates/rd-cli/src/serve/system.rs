@@ -184,6 +184,22 @@ pub fn volumes(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
     Ok(c.json(200, &json!({"Volumes": rows, "Warnings": null}))?)
 }
 
+pub fn secrets(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
+    let engine = api.engine_for(&c.who)?;
+    let all = engine.filter_secrets(&filters(r)?)?;
+    Ok(c.json(200, &json!(all.iter().map(|s| engine.secret_view(s)).collect::<Vec<_>>()))?)
+}
+
+pub fn create_secret(api: &Api, c: &mut Conn) -> Result<()> {
+    let body = c.body()?;
+    c.note = text(&body, "Name").unwrap_or_default();
+    permit::labels(&c.who, &body["Labels"])?;
+    let value = body["Data"].as_str().and_then(rd_core::auth::decode).ok_or_else(|| wrong(400, "falta o valor do segredo, em base64"))?;
+    let labels = serde_json::from_value(body["Labels"].clone()).unwrap_or_default();
+    let made = api.engine_for(&c.who)?.create_secret(&text(&body, "Name").unwrap_or_default(), &value, labels)?;
+    Ok(c.json(201, &json!({"ID": made.id}))?)
+}
+
 pub fn create_volume(api: &Api, c: &mut Conn) -> Result<()> {
     let body = c.body()?;
     c.note = text(&body, "Name").unwrap_or_default();

@@ -8,6 +8,7 @@ pub mod oidc;
 
 use anyhow::{bail, ensure, Context, Result};
 use clap::ValueEnum;
+use rd_core::vault::Vault;
 use serde::{Deserialize, Serialize};
 
 use super::{good_team, Role, Team};
@@ -138,7 +139,24 @@ impl Team {
         self.read::<Option<Company>>("company.json").ok().flatten()
     }
 
+    /// Com o segredo aberto, para falar com a empresa.
+    pub fn open_company(&self) -> Result<Option<Company>> {
+        let Some(mut company) = self.company() else { return Ok(None) };
+        if !company.secret.is_empty() {
+            company.secret = String::from_utf8(self.vault()?.unseal("login da empresa", &company.secret)?)?;
+        }
+        Ok(Some(company))
+    }
+
+    fn vault(&self) -> Result<Vault> {
+        Ok(Vault::open(self.root.parent().context("pasta do time sem lugar")?)?)
+    }
+
     pub fn set_company(&self, company: Option<&Company>) -> Result<()> {
+        let mut company = company.cloned();
+        if let Some(c) = company.as_mut().filter(|c| !c.secret.is_empty()) {
+            c.secret = self.vault()?.seal("login da empresa", c.secret.as_bytes())?;
+        }
         self.write("company.json", &company)
     }
 

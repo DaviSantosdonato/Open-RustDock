@@ -1,5 +1,5 @@
 # O time: usuários, papéis, chaves e histórico, com tentativas de passar do papel.
-C=casa-equipe; export RUSTDOCK_HOME=/var/tmp/ow-dock/casa-equipe; R=/var/tmp/ow-dock/src/target/debug/rustdock; cd /var/tmp/ow-dock || exit 1
+C=casa-equipe; export RUSTDOCK_KEY_DIR=/var/tmp/ow-dock/cofres RUSTDOCK_HOME=/var/tmp/ow-dock/casa-equipe; R=/var/tmp/ow-dock/src/target/debug/rustdock; cd /var/tmp/ow-dock || exit 1
 T=/var/tmp/ow-dock/chaves-equipe; falhas=0; P=23760
 rm -rf /var/tmp/ow-dock/casa-equipe /var/tmp/ow-dock/chaves-equipe; mkdir -p $T
 quero(){ if [ "$2" = "$3" ]; then echo "ok    $1 (${SECONDS}s)"; else falhas=$((falhas+1)); echo "FALHA $1: veio [$2], queria [$3]"; fi; }

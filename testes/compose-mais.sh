@@ -1,7 +1,7 @@
 # Compose: include, watch, segredos escritos no projeto, ganchos e os comandos do dia a dia.
 # Roda depois de testes/ciclo.sh e testes/imagens-registro.sh. Pasta nova a cada rodada, em /var/tmp/ow-dock/mais.*
 T=$(mktemp -d /var/tmp/ow-dock/mais.XXXXXX) || exit 1
-export RUSTDOCK_HOME=$T/casa; R=/var/tmp/ow-dock/src/target/debug/rustdock
+export RUSTDOCK_KEY_DIR=/var/tmp/ow-dock/cofres RUSTDOCK_HOME=$T/casa; R=/var/tmp/ow-dock/src/target/debug/rustdock
 cp -a /var/tmp/ow-dock/semente "$T/casa"; mkdir -p "$T/app/banco" "$T/app/src/tmp"; cd "$T/app" || exit 1; falhas=0
 quero(){ if [ "$2" = "$3" ]; then echo "ok    $1 (${SECONDS}s)"; else falhas=$((falhas+1)); echo "FALHA $1: veio [$2], queria [$3]"; fi; }
 tem(){ case "$2" in *"$3"*) echo "ok    $1 (${SECONDS}s)";; *) falhas=$((falhas+1)); echo "FALHA $1: [$2] não tem [$3]";; esac; }

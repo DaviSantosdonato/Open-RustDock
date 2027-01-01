@@ -1,7 +1,7 @@
 # O que o Testcontainers e outros programas pedem ao motor: o socket dentro do contêiner, o "zelador" que limpa
 # pelas etiquetas quando a conexão cai, esperar por registros e portas soltas. Tudo pela API, com a alpine e o
 # cliente oficial do Docker em /var/tmp/ow-dock/docker-cli.
-C=casa-tc; export RUSTDOCK_HOME=/var/tmp/ow-dock/$C; R=/var/tmp/ow-dock/src/target/debug/rustdock; cd /var/tmp/ow-dock || exit 1
+C=casa-tc; export RUSTDOCK_KEY_DIR=/var/tmp/ow-dock/cofres RUSTDOCK_HOME=/var/tmp/ow-dock/$C; R=/var/tmp/ow-dock/src/target/debug/rustdock; cd /var/tmp/ow-dock || exit 1
 rm -rf $C cx-tc; cp -a semente $C; mkdir cx-tc; falhas=0
 quero(){ if [ "$2" = "$3" ]; then echo "ok    $1 (${SECONDS}s)"; else falhas=$((falhas+1)); echo "FALHA $1: veio [$2], queria [$3]"; fi; }
 tem(){ case "$2" in *"$3"*) echo "ok    $1 (${SECONDS}s)";; *) falhas=$((falhas+1)); echo "FALHA $1: [$2] não tem [$3]";; esac; }

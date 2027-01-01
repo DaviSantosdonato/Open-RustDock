@@ -195,6 +195,7 @@ pub fn reset(engine: &Engine) -> Result<()> {
         let old = folder(engine).join(old);
         let _ = if old.is_dir() { std::fs::remove_dir_all(old) } else { std::fs::remove_file(old) };
     }
+    let _ = std::fs::remove_dir_all(super::memory(engine));
     if before.on {
         turn_on(engine, Wish::default())?;
     }

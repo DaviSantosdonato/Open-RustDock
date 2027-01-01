@@ -73,7 +73,8 @@ pub fn prepare(engine: &Engine, a: &CommonRunArgs, on_event: &mut dyn FnMut(Prog
         }
     }
     let extra_hosts = a.add_host.iter().map(|h| parse::host(h)).collect::<Result<_>>()?;
-    let extra = extra(a, memory)?;
+    let mut extra = extra(a, memory)?;
+    extra.secrets = a.secrets.iter().map(|s| s.parse()).collect::<rd_core::Result<_>>()?;
     extra.check(joined[0].name == "host")?;
     let healthcheck = health(a)?;
     let entrypoint = a.entrypoint.as_deref().map(parse::words).transpose()?;

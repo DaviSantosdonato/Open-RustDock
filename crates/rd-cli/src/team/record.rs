@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::Who;
-use crate::args::{Cmd, ComposeCmd, HubCmd, KubeCmd, NetworkCmd, SystemCmd, TeamCmd, VolumeCmd};
+use crate::args::{Cmd, ComposeCmd, HubCmd, KubeCmd, NetworkCmd, SecretCmd, SystemCmd, TeamCmd, VolumeCmd};
 
 /// Quem chama o próprio programa de novo já contou o que está fazendo.
 pub const TOLD: &str = "RUSTDOCK_HISTORY_TOLD";
@@ -132,6 +132,8 @@ pub fn asked(method: &str, parts: &[&str]) -> Option<(&'static str, String)> {
         ("POST", ["volumes", "create"]) => ("criar volume", String::new()),
         ("POST", ["volumes", "prune"]) => ("limpar volumes", String::new()),
         ("DELETE", ["volumes", name]) => ("remover volume", name.to_string()),
+        ("POST", ["secrets", "create"]) => ("criar segredo", String::new()),
+        ("DELETE", ["secrets", name]) => ("remover segredo", name.to_string()),
         ("POST", ["build"]) => ("construir imagem", String::new()),
         ("POST", ["build", "prune"]) => ("limpar o cache de build", String::new()),
         // O começo de um programa já foi contado quando ele foi pedido, e o
@@ -177,6 +179,9 @@ pub fn typed(command: &Cmd) -> Option<(&'static str, String)> {
         Cmd::Volume(VolumeCmd::Create { name, .. }) => ("criar volume", name.clone().unwrap_or_default()),
         Cmd::Volume(VolumeCmd::Rm { names, .. }) => ("remover volume", many(names)),
         Cmd::Volume(VolumeCmd::Prune { .. }) => ("limpar volumes", String::new()),
+        Cmd::Secret(SecretCmd::Create { name, trocar, .. }) => (if *trocar { "trocar segredo" } else { "criar segredo" }, name.clone()),
+        Cmd::Secret(SecretCmd::Rm { names }) => ("remover segredo", many(names)),
+        Cmd::Secret(SecretCmd::Key { pasta: Some(_) }) => ("mudar a chave dos segredos de lugar", String::new()),
         Cmd::Network(NetworkCmd::Create { name, .. }) => ("criar rede", name.clone()),
         Cmd::Network(NetworkCmd::Rm { names, .. }) => ("remover rede", many(names)),
         Cmd::Network(NetworkCmd::Connect { network, container, .. }) => ("ligar contêiner à rede", format!("{container} em {network}")),

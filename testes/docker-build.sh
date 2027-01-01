@@ -1,5 +1,5 @@
 # O `docker build` novo (BuildKit), o buildx e o compose build falando com o nosso motor (precisa de testes/imagens-registro.sh antes e do cliente em docker-cli/)
-C=casa-bk; export RUSTDOCK_HOME=/var/tmp/ow-dock/$C; R=/var/tmp/ow-dock/src/target/debug/rustdock; cd /var/tmp/ow-dock || exit 1
+C=casa-bk; export RUSTDOCK_KEY_DIR=/var/tmp/ow-dock/cofres RUSTDOCK_HOME=/var/tmp/ow-dock/$C; R=/var/tmp/ow-dock/src/target/debug/rustdock; cd /var/tmp/ow-dock || exit 1
 [ -x docker-cli/docker ] || { echo "falta docker-cli/docker"; exit 1; }
 rm -rf $C cx-bk; cp -a semente $C; mkdir -p cx-bk/cfg/cli-plugins cx-bk/a/p; for p in compose buildx; do ln -s $PWD/docker-cli/plugins/docker-$p cx-bk/cfg/cli-plugins/; done; falhas=0; N="--network none"
 export DOCKER_CONFIG=$PWD/cx-bk/cfg DOCKER_HOST=unix://$PWD/cx-bk/s BUILDKIT_PROGRESS=plain; D="timeout --foreground -k 1 ${ESPERA:-15} docker-cli/docker"

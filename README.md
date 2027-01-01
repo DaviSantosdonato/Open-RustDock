@@ -51,10 +51,27 @@ Também há `build`, `create`, `pull`, `push`, `start`, `stop`, `restart`, `kill
 - `build`, `env_file`, `.env` com `${VARIAVEL:-padrão}`, `extends`, `include` e vários arquivos com `-f`;
 - `develop: watch:` com `sync`, `restart`, `rebuild`, `sync+restart` e `sync+exec`;
 - `post_start` e `pre_stop`, `links`, `volumes_from` e `logging` com `max-size` e `max-file`;
-- volumes, pastas, `tmpfs`, `secrets` e `configs` (de arquivo, de variável ou escritos ali mesmo), várias redes com apelidos e faixas de portas;
+- volumes, pastas, `tmpfs`, `secrets` (de arquivo, de variável ou do `rustdock secret`) e `configs` (de arquivo, de variável ou escritos ali mesmo), várias redes com apelidos e faixas de portas;
 - `privileged`, `cap_add`, `cap_drop`, `devices`, `dns`, `ulimits`, `sysctls`, `read_only`, `init` e `network_mode: service:<nome>`.
 
 Campos que ainda não funcionam, como `gpus`, `domainname` e `blkio_config`, geram um aviso. O `include` só aceita arquivos do seu computador.
+
+## Segredos
+
+Senhas e chaves não precisam ficar em variáveis nem em arquivos abertos:
+
+```sh
+rustdock secret create senha-do-banco
+rustdock run -d --secret senha-do-banco minha/app
+```
+
+O programa lê o valor em `/run/secrets/senha-do-banco`, um arquivo que só existe na memória do contêiner. No Compose, use `external: true` em `secrets:`.
+
+- No disco, o valor fica fechado com AES-256. Os comandos e a API nunca o mostram, e ele não vai para imagens nem para `export`.
+- Também ficam fechados os Secrets do Kubernetes, as contas dos registros e o segredo do login da empresa.
+- A chave que abre tudo fica fora da pasta de dados, em `/var/lib/rustdock-chaves`. Uma cópia da pasta sozinha não abre nada, então guarde a chave à parte: `rustdock secret key` mostra onde ela está e a leva para outra pasta.
+- `secret create --trocar` muda o valor, que vale quando o contêiner reiniciar.
+- Quem manda no computador, como o `root`, consegue abrir. Variáveis de ambiente continuam abertas, mesmo as que um pod recebe de um Secret.
 
 ## Hub
 
@@ -203,6 +220,7 @@ rustdock compose up -d
 | Imagens | `pull`, `push`, `search`, `build`, `images`, `tag`, `rmi`, `history`, `commit`, `save`, `load`, `export`, `import` |
 | Hub próprio | `hub` (`on`, `off`, `status`, `ls`, `push`, `rm`, `prune`) |
 | Time | `team` (`on`, `off`, `status`, `ls`, `add`, `role`, `group`, `renew`, `block`, `unblock`, `rm`, `sso`, `login`, `history`) |
+| Segredos | `secret` (`create`, `ls`, `inspect`, `rm`, `key`) |
 | Redes e volumes | `network` (com `connect` e `disconnect`), `volume` |
 | Outros computadores | `context` |
 | Limpeza | `container prune`, `image prune`, `network prune`, `volume prune`, `builder prune`, `system prune`, `system df` |
@@ -325,7 +343,7 @@ Para o aplicativo do Windows levar o motor dentro:
 
 O aplicativo conversa com o motor pela entrada e saída do programa, sem abrir portas. Os programas do Docker são atendidos por um socket no Linux e por um pipe no Windows, também sem portas. O Kubernetes, quando ligado, atende em `127.0.0.1:6443`, com HTTPS e chave. O seu Hub, quando ligado, atende em `127.0.0.1:5000`, só para este computador e sem senha: outros usuários da mesma máquina também chegam nele. A porta do time, quando ligada, atende na 2376, com HTTPS, e só aceita quem tem uma chave feita por este motor.
 
-`cargo test --workspace --locked` roda os testes de código. Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `tela.sh` (o que o aplicativo pede ao motor), `construtor.sh`, `compose.sh`, `compose-mais.sh` (`include`, `watch` e os outros comandos), os `docker-*.sh`, `boot.sh`, `motor-dificil.sh`, `seg.sh` e os demais. O `hub.sh` testa o Hub próprio, e o `equipe.sh`, os papéis do time, e o `equipes.sh`, a separação entre as equipes, com tentativas de burlar cada coisa, e o `empresa.sh`, o login da empresa; os quatro rodam sozinhos. O `atendente.sh` confere quem atende com o aplicativo aberto, fechado e atualizado; ele e o `servico.sh` rodam sozinhos. Os `motor-*`, `net` e `seg*` usam a mesma pasta e rodam um de cada vez; o `contextos.sh` imita o SSH dentro do mesmo Linux; o `plataformas.sh` precisa do cliente do Docker; o `docker-rede` e o `redes` rodam sozinhos, porque testes juntos podem repetir endereços; o `compose.sh` e o `compose-mais.sh` não rodam ao mesmo tempo, pelo mesmo motivo; o `carga.sh` (muitos contêineres; `bash testes/carga.sh 400`) e o `quedas.sh` também; os outros podem ir juntos, e no Windows o `bash testes/varios.sh docker-comandos comandos` faz isso. O `kubernetes.sh`, o `kubernetes-mais.sh`, o `kubernetes-rede.sh` (Ingress e NetworkPolicy) e o `kubernetes-tipos.sh` (CRD e escala automática) usam o `kubectl` oficial do Docker Desktop e rodam sozinhos. O `windows.sh` roda no Git Bash, com o aplicativo aberto e o `docker.exe` oficial, e o `windows-comando.sh` testa ali o comando `rustdock`. O `docker-api.sh` usa o cliente oficial do Docker, que precisa estar em `/var/tmp/ow-dock/docker-cli` (`docker` e `plugins/docker-compose`). O `compose.sh` e o `compose-mais.sh` criam uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apagam.
+`cargo test --workspace --locked` roda os testes de código. Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `tela.sh` (o que o aplicativo pede ao motor), `construtor.sh`, `compose.sh`, `compose-mais.sh` (`include`, `watch` e os outros comandos), os `docker-*.sh`, `boot.sh`, `motor-dificil.sh`, `seg.sh` e os demais. O `hub.sh` testa o Hub próprio, e o `equipe.sh`, os papéis do time, e o `equipes.sh`, a separação entre as equipes, com tentativas de burlar cada coisa, e o `empresa.sh`, o login da empresa; os quatro rodam sozinhos. O `segredos.sh` procura os valores em todo o disco, e roda sozinho também. O `atendente.sh` confere quem atende com o aplicativo aberto, fechado e atualizado; ele e o `servico.sh` rodam sozinhos. Os `motor-*`, `net` e `seg*` usam a mesma pasta e rodam um de cada vez; o `contextos.sh` imita o SSH dentro do mesmo Linux; o `plataformas.sh` precisa do cliente do Docker; o `docker-rede` e o `redes` rodam sozinhos, porque testes juntos podem repetir endereços; o `compose.sh` e o `compose-mais.sh` não rodam ao mesmo tempo, pelo mesmo motivo; o `carga.sh` (muitos contêineres; `bash testes/carga.sh 400`) e o `quedas.sh` também; os outros podem ir juntos, e no Windows o `bash testes/varios.sh docker-comandos comandos` faz isso. O `kubernetes.sh`, o `kubernetes-mais.sh`, o `kubernetes-rede.sh` (Ingress e NetworkPolicy) e o `kubernetes-tipos.sh` (CRD e escala automática) usam o `kubectl` oficial do Docker Desktop e rodam sozinhos. O `windows.sh` roda no Git Bash, com o aplicativo aberto e o `docker.exe` oficial, e o `windows-comando.sh` testa ali o comando `rustdock`. O `docker-api.sh` usa o cliente oficial do Docker, que precisa estar em `/var/tmp/ow-dock/docker-cli` (`docker` e `plugins/docker-compose`). O `compose.sh` e o `compose-mais.sh` criam uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apagam.
 
 ## Documentação
 

@@ -1,5 +1,5 @@
 # O programa `docker` de verdade falando com o nosso motor (precisa de testes/imagens-registro.sh antes e do cliente em docker-cli/)
-C=casa-api; export RUSTDOCK_HOME=/var/tmp/ow-dock/$C; R=/var/tmp/ow-dock/src/target/debug/rustdock; cd /var/tmp/ow-dock || exit 1
+C=casa-api; export RUSTDOCK_KEY_DIR=/var/tmp/ow-dock/cofres RUSTDOCK_HOME=/var/tmp/ow-dock/$C; R=/var/tmp/ow-dock/src/target/debug/rustdock; cd /var/tmp/ow-dock || exit 1
 [ -x docker-cli/docker ] || { echo "falta docker-cli/docker"; exit 1; }
 rm -rf $C cx-api; cp -a semente $C; mkdir -p cx-api/cfg/cli-plugins; ln -s /var/tmp/ow-dock/docker-cli/plugins/docker-compose cx-api/cfg/cli-plugins/; falhas=0; N="--network none"
 export DOCKER_CONFIG=$PWD/cx-api/cfg DOCKER_HOST=unix://$PWD/cx-api/s DOCKER_BUILDKIT=0 COMPOSE_BAKE=false; D="timeout --foreground -k 1 10 docker-cli/docker"

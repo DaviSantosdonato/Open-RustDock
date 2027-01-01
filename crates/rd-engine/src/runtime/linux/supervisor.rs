@@ -389,6 +389,7 @@ impl<'a> Supervisor<'a> {
             share_pid: Extra::shares_with(&cfg.extra.pid_mode).map(of).transpose()?,
             share_ipc: Extra::shares_with(&cfg.extra.ipc_mode).map(of).transpose()?,
             share_net: self.networks[0].owner().map(of).transpose()?,
+            secrets: cfg.extra.secrets.iter().map(|s| self.engine.open_secret(&s.id).map(hex::encode).map_err(|e| sys::invalid(format!("segredo {}: {e}", s.name)))).collect::<io::Result<_>>()?,
             extra: cfg.extra.clone(),
         })
     }

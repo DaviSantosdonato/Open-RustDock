@@ -1,7 +1,6 @@
 //! Credenciais de registro em `~/.rustdock/config.json`.
 
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
@@ -22,6 +21,9 @@ pub struct AuthEntry {
     pub auth: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
+    /// O `auth` no cofre.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed: Option<String>,
 }
 
 impl AuthConfig {
@@ -37,22 +39,7 @@ impl AuthConfig {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
-        }
-        let data = serde_json::to_vec_pretty(self)?;
-        // Já nasce fechado: ninguém mais lê a senha nem por um instante.
-        let tmp = path.with_extension(format!("tmp-{}", crate::store::random_hex(4)));
-        let mut options = std::fs::File::options();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let saved = options.open(&tmp).and_then(|mut f| f.write_all(&data).and_then(|()| f.sync_all())).and_then(|()| std::fs::rename(&tmp, path));
-        if let Err(e) = saved {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(Error::io(path, e));
-        }
-        Ok(())
+        crate::vault::write_private(path, &serde_json::to_vec_pretty(self)?)
     }
 
     fn canonical_host(registry: &str) -> &str {
@@ -77,7 +64,7 @@ impl AuthConfig {
     pub fn set(&mut self, registry: &str, username: &str, password: &str) {
         let host = Self::canonical_host(registry).to_string();
         let token = base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
-        self.auths.insert(host, AuthEntry { auth: Some(token), username: Some(username.to_string()) });
+        self.auths.insert(host, AuthEntry { auth: Some(token), username: Some(username.to_string()), sealed: None });
     }
 
     pub fn remove(&mut self, registry: &str) -> bool {
@@ -125,6 +112,10 @@ pub fn from_header(text: &str) -> Option<(String, String)> {
 /// O base64 dos endereços, com `-` e `_`.
 pub fn decode_url(text: &str) -> Option<Vec<u8>> {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(text.trim_end_matches('=')).ok()
+}
+
+pub fn decode(text: &str) -> Option<Vec<u8>> {
+    base64::engine::general_purpose::STANDARD.decode(text).ok()
 }
 
 pub fn encode(bytes: &[u8]) -> String {

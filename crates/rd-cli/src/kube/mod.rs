@@ -81,6 +81,18 @@ impl Default for Config {
     }
 }
 
+/// Onde ficam os segredos dos pods: na memória, e no disco só se não houver
+/// `/run` na memória.
+fn memory(engine: &Engine) -> PathBuf {
+    let mut about: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(c"/run".as_ptr(), &mut about) } != 0 || about.f_type as i64 != libc::TMPFS_MAGIC as i64 {
+        return folder(engine).join("pods");
+    }
+    let root = engine.store.root();
+    let root = root.canonicalize().unwrap_or_else(|_| root.into());
+    PathBuf::from("/run/rustdock-pods").join(&hex::encode(Sha256::digest(root.as_os_str().as_encoded_bytes()))[..16])
+}
+
 fn folder(engine: &Engine) -> PathBuf {
     engine.store.root().join("kube")
 }
@@ -237,7 +249,7 @@ impl Cluster {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port)).with_context(|| format!("a porta {} do computador já está em uso; escolha outra com --porta", config.port))?;
         ensure_pause(&engine)?;
         let (authority, key) = tls::own_authority(&folder(&engine))?;
-        let store = Store::open(folder(&engine).join("objects.json"))?;
+        let store = Store::open(folder(&engine).join("objects.json"), engine.store.root().into())?;
         let net = Net::new(&config.pods, &config.services)?;
         let cluster = Arc::new(Cluster { engine, store, net, config, authority, meter: Default::default(), since: store::now(), stop: Arc::default(), said: Mutex::default() });
         cluster.net.prepare(&cluster)?;
@@ -334,6 +346,11 @@ impl Cluster {
     /// Onde ficam os arquivos de um pod.
     fn pod_dir(&self, uid: &str) -> PathBuf {
         folder(&self.engine).join("pods").join(uid)
+    }
+
+    /// Onde ficam os segredos e as chaves de um pod.
+    fn secret_dir(&self, uid: &str) -> PathBuf {
+        memory(&self.engine).join(uid)
     }
 
     /// Cria e liga um contêiner descrito como na API do Docker.
@@ -438,7 +455,7 @@ fn sweep(engine: &Engine, pods: &[Value]) -> Result<()> {
 
 /// Desliga sem o motor: ele pode ter saído e deixado os pods rodando.
 fn sweep_saved(engine: &Engine) -> Result<()> {
-    let store = Store::open(folder(engine).join("objects.json"))?;
+    let store = Store::open(folder(engine).join("objects.json"), engine.store.root().into())?;
     sweep(engine, &store.list("Pod", ""))
 }
 

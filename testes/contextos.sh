@@ -36,6 +36,7 @@ $R cp um:/opt volta; quero "cp de lá" "$(cat volta/sub/y)" dois; $R cp um:/opt 
 $R cp um:/z ./arq; quero "cp de arquivo" "$(cat arq)" um; quero "cp para -" "$($R cp um:/z - | tar xO)" um; tar c -C b x | $R cp - um:/srv; quero "cp de -" "$($R exec um cat /srv/x)" um
 tem "cp do que não existe" "$($R cp um:/nada k 2>&1)" "não existe"; [ -e k ]; quero "e não cria nada" $? 1; quero "nada de sobra aqui" "$(ls -a | grep -c rustdock-cp)" 0
 # imagens
+printf segredo-de-longe > sec.txt; $R secret create longe sec.txt > /dev/null; quero "segredo daqui para lá" "$($R run --rm $N --secret longe alpine cat /run/secrets/longe)" segredo-de-longe; $R secret rm longe > /dev/null
 $R save -o im.tar alpine:latest; tar tf im.tar | grep -q index.json; quero "save -o" $? 0; $R -c default load -i im.tar > /dev/null; quero "load aqui" "$($R -c default images -q | wc -l)" 1
 $R export -o ex.tar um; quero "export" "$(tar xOf ex.tar z)" um; $R import ex.tar imp:1 > /dev/null; quero "import" "$($R run --rm $N imp:1 cat /z)" um; $R tag alpine:latest al:2; $R save al:2 > s.tar; $R rmi al:2 > /dev/null; tem "load de lá" "$($R load -i s.tar 2>&1)" al:2
 $R save -o ruim.tar nao-existe:1 2> /dev/null; [ -e ruim.tar ]; quero "save que falha não deixa arquivo" $? 1

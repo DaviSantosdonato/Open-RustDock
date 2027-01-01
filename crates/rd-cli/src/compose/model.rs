@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
+use rd_engine::secret::SecretUse;
 use rd_engine::build::{is_address, BuildOptions, Context as BuildContext, Local, Secret};
 use rd_engine::network::{sort_options, Fixed, NewNetwork, Pool};
 use rd_engine::container::{valid_restart, Extra, HealthOptions, PortSpec};
@@ -166,6 +167,8 @@ pub enum After {
 enum Given {
     File(PathBuf),
     Text(String),
+    /// Guardado no Open RustDock, com este nome.
+    Kept(String),
     /// Não dá para usar, e o motivo.
     Bad(String),
 }
@@ -328,7 +331,10 @@ impl Project {
                         (Some(path), None, None) => Given::File(local(&path, dir)),
                         (None, Some(name), None) => vars.get(&name).map_or_else(|| Given::Bad(format!("a variável {name} não tem valor")), Given::Text),
                         (None, None, Some(text)) => Given::Text(text),
-                        (None, None, None) if v.get("external").is_some() => Given::Bad("external só existe no Docker Swarm; use file:, environment: ou content:".into()),
+                        (None, None, None) if v.one("external", |e| if e.value.is_object() { Ok(true) } else { e.yes() })?.unwrap_or(false) => match kind {
+                            "secrets" => Given::Kept(part("name")?.unwrap_or_else(|| k.clone())),
+                            _ => Given::Bad("external só funciona em secrets:; use file:, environment: ou content:".into()),
+                        },
                         _ => return Err(v.wrong("use um destes: file:, environment: ou content:")),
                     };
                     Ok((k.clone(), given))
@@ -522,7 +528,7 @@ impl Reader<'_> {
         let limits = at.get("deploy").and_then(|d| d.get("resources")).and_then(|r| r.get("limits"));
         let limit = |name: &str| limits.as_ref().and_then(|l| l.get(name));
         let (networks, network_mode) = self.networks(name, at)?;
-        let (mounts, inner_files) = self.mounts(at)?;
+        let (mounts, inner_files, secrets) = self.mounts(at)?;
         let mut hooks = BTreeMap::new();
         for when in [POST_START, PRE_STOP] {
             let list = at.get(when).iter().map(At::list).collect::<Result<Vec<_>>>()?.into_iter().flatten().map(|h| self.hook(&h)).collect::<Result<Vec<_>>>()?;
@@ -568,7 +574,7 @@ impl Reader<'_> {
             stop_timeout: at.one("stop_grace_period", At::time)?.map(|t| t.as_secs_f64().ceil() as u64),
             platform: at.one("platform", At::text)?,
             build,
-            extra: self.extra(at)?,
+            extra: Extra { secrets, ..self.extra(at)? },
             hash: String::new(),
         };
         for link in at.one("links", At::texts)?.into_iter().flatten() {
@@ -747,6 +753,7 @@ impl Reader<'_> {
             let secret = match self.secrets.get(&name).ok_or_else(|| item.wrong(format!("{name} não está em secrets: no fim do arquivo")))? {
                 Given::File(path) => Secret::File(path.clone()),
                 Given::Text(text) => Secret::Text(text.clone()),
+                Given::Kept(_) => return Err(item.wrong("um segredo external só vai para o contêiner, não para o build; use file: ou environment:")),
                 Given::Bad(why) => return Err(item.wrong(format!("{name}: {why}"))),
             };
             client.secrets.insert(name, secret);
@@ -839,8 +846,8 @@ impl Reader<'_> {
         Ok(out)
     }
 
-    fn mounts(&mut self, at: &At) -> Result<(Vec<Mount>, Vec<InnerFile>)> {
-        let (mut out, mut inner): (Vec<Mount>, Vec<InnerFile>) = Default::default();
+    fn mounts(&mut self, at: &At) -> Result<(Vec<Mount>, Vec<InnerFile>, Vec<SecretUse>)> {
+        let (mut out, mut inner, mut kept): (Vec<Mount>, Vec<InnerFile>, Vec<SecretUse>) = Default::default();
         for item in at.get("volumes").iter().map(At::list).collect::<Result<Vec<_>>>()?.into_iter().flatten() {
             out.push(if item.value.is_object() { self.long_mount(&item)? } else { self.short_mount(&item)? });
         }
@@ -855,18 +862,21 @@ impl Reader<'_> {
                 let target = item.one("target", At::text)?.unwrap_or_else(|| name.clone());
                 let target = if target.starts_with('/') { target } else { format!("{base}{target}") };
                 let target = clean_container_path(&target).ok_or_else(|| item.wrong("destino inválido"))?;
+                let number = |name: &str| item.one(name, At::number::<u64>).map(Option::unwrap_or_default);
+                // `0440` chega aqui como 440, mas é escrito em base 8.
+                let mode = || item.one("mode", |m| {
+                    let text = m.text()?;
+                    let octal = text.chars().all(|c| ('0'..='7').contains(&c));
+                    u32::from_str_radix(&text, if octal { 8 } else { 10 }).map_err(|_| m.wrong(format!("'{text}' não é uma permissão")))
+                }).map(|m| m.unwrap_or(0o444));
                 match given {
+                    Given::Kept(known) => {
+                        kept.push(SecretUse { uid: number("uid")? as u32, gid: number("gid")? as u32, mode: mode()?, ..SecretUse::new(known).at(&target).map_err(|e| item.wrong(e))? });
+                    }
                     Given::File(path) if !path.is_file() => return Err(item.wrong(format!("o arquivo {} não existe", path.display()))),
                     Given::File(path) => out.push(Mount { source: Source::Path(path.to_string_lossy().into()), target, read_only: true }),
                     Given::Text(text) => {
-                        let number = |name: &str| item.one(name, At::number::<u64>).map(Option::unwrap_or_default);
-                        // `0440` chega aqui como 440, mas é escrito em base 8.
-                        let mode = item.one("mode", |m| {
-                            let text = m.text()?;
-                            let octal = text.chars().all(|c| ('0'..='7').contains(&c));
-                            u32::from_str_radix(&text, if octal { 8 } else { 10 }).map_err(|_| m.wrong(format!("'{text}' não é uma permissão")))
-                        });
-                        inner.push(InnerFile { target, text: text.clone(), owner: (number("uid")?, number("gid")?), mode: mode?.unwrap_or(0o444) });
+                        inner.push(InnerFile { target, text: text.clone(), owner: (number("uid")?, number("gid")?), mode: mode()? });
                     }
                     Given::Bad(why) => return Err(item.wrong(format!("{name}: {why}"))),
                 }
@@ -877,7 +887,7 @@ impl Reader<'_> {
                 bail!("{}.volumes: o destino {} está montado mais de uma vez", at.path, mount.target);
             }
         }
-        Ok((out, inner))
+        Ok((out, inner, kept))
     }
 
     fn short_mount(&self, at: &At) -> Result<Mount> {
@@ -1193,7 +1203,7 @@ mod tests {
         assert_eq!((a.watch[0].target.as_deref(), &a.watch[0].after), (Some("/app"), &After::Nothing));
         for (text, want) in [
             ("services: {a: {image: x, develop: {watch: [{action: rebuild, path: .}]}}}", "precisa de um build"),
-            ("services: {a: {image: x, secrets: [s]}}\nsecrets: {s: {external: true}}", "Swarm"),
+            ("services: {a: {image: x, configs: [s]}}\nconfigs: {s: {external: true}}", "só funciona em secrets"),
             ("services: {a: {image: x, secrets: [s]}}\nsecrets: {s: {environment: NAO_EXISTE_9}}", "não tem valor"),
         ] {
             let error = format!("{:#}", read(text).err().unwrap_or_else(|| panic!("passou: {text}")));

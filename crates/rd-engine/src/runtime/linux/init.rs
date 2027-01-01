@@ -180,6 +180,7 @@ pub fn run_step(step: &StepSpec, listen: Option<Listen>) -> Result<i32> {
         share_pid: None,
         share_ipc: None,
         share_net: None,
+        secrets: Vec::new(),
     };
     match run.begin(&spec) {
         Ok(_) => {

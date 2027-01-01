@@ -120,6 +120,9 @@ pub enum Cmd {
     /// Volumes persistentes
     #[command(subcommand)]
     Volume(VolumeCmd),
+    /// Senhas e chaves guardadas com criptografia
+    #[command(subcommand)]
+    Secret(SecretCmd),
     /// Redes de contêineres
     #[command(subcommand)]
     Network(NetworkCmd),
@@ -376,6 +379,9 @@ pub struct CommonRunArgs {
     /// Nome fixo dentro do contêiner (NOME:IP); host-gateway é este computador
     #[arg(long = "add-host", value_name = "NOME:IP")]
     pub add_host: Vec<String>,
+    /// Entrega um segredo em /run/secrets/NOME (também source=NOME,target=ARQUIVO,uid=,gid=,mode=); pode repetir
+    #[arg(long = "secret", value_name = "NOME")]
+    pub secrets: Vec<String>,
     /// Pasta na memória: destino[:opções]
     #[arg(long, value_name = "DESTINO[:OPÇÕES]")]
     pub tmpfs: Vec<String>,
@@ -1606,6 +1612,49 @@ pub enum VolumeCmd {
         /// Não pergunta confirmação
         #[arg(short = 'f', long)]
         force: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SecretCmd {
+    /// Guarda um segredo; sem arquivo, lê da entrada ou pergunta
+    Create {
+        /// Nome do segredo
+        #[arg(value_name = "NOME")]
+        name: String,
+        /// De onde ler o valor
+        #[arg(value_name = "ARQUIVO", default_value = "-", hide_default_value = true)]
+        file: PathBuf,
+        /// Rótulo CHAVE[=VALOR]; pode repetir
+        #[arg(short = 'l', long = "label", value_name = "CHAVE=VALOR")]
+        labels: Vec<String>,
+        /// Troca o valor de um segredo que já existe
+        #[arg(long)]
+        trocar: bool,
+    },
+    /// Lista os segredos, sem os valores
+    #[command(alias = "list")]
+    Ls {
+        /// Mostra só os nomes
+        #[arg(short = 'q', long)]
+        quiet: bool,
+    },
+    /// Mostra os detalhes, sem os valores (JSON)
+    Inspect {
+        #[arg(required = true, value_name = "SEGREDO")]
+        names: Vec<String>,
+    },
+    /// Remove segredos
+    #[command(alias = "remove")]
+    Rm {
+        #[arg(required = true, value_name = "SEGREDO")]
+        names: Vec<String>,
+    },
+    /// Mostra onde está a chave que abre tudo, ou a leva para outra pasta
+    Key {
+        /// Por exemplo, um disco com criptografia
+        #[arg(value_name = "PASTA")]
+        pasta: Option<PathBuf>,
     },
 }
 

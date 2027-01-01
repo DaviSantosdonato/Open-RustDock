@@ -19,6 +19,7 @@ pub mod filter;
 pub mod image;
 pub mod network;
 pub mod runtime;
+pub mod secret;
 pub mod util;
 pub mod volume;
 

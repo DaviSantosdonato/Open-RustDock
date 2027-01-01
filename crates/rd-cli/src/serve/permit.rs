@@ -116,8 +116,8 @@ pub fn check(api: &Api, r: &mut Request, c: &Conn) -> Result<()> {
     let method = r.method.as_str();
     let looks = match (method, parts.as_slice()) {
         ("GET" | "HEAD", ["_ping"]) => true,
-        ("GET", ["version" | "info" | "metrics" | "events" | "plugins" | "networks" | "volumes"]) => true,
-        ("GET", ["system", "df"] | ["networks" | "volumes", _] | ["containers", "json"] | ["exec" | "plugins", _, "json"]) => true,
+        ("GET", ["version" | "info" | "metrics" | "events" | "plugins" | "networks" | "volumes" | "secrets"]) => true,
+        ("GET", ["system", "df"] | ["networks" | "volumes" | "secrets", _] | ["containers", "json"] | ["exec" | "plugins", _, "json"]) => true,
         ("GET", ["containers", _, "json" | "logs" | "stats" | "top" | "changes"]) | ("POST", ["containers", _, "wait"]) => true,
         ("GET", ["images", "json" | "search"] | ["images", _, .., "json" | "history"]) => true,
         _ => false,
@@ -156,6 +156,7 @@ pub fn check(api: &Api, r: &mut Request, c: &Conn) -> Result<()> {
         ("POST", ["networks" | "volumes", "create" | "prune"]) => {}
         ("POST", ["networks", id, "connect" | "disconnect"]) => r.path = format!("/networks/{}/{}", network(e, id)?, parts[2]),
         ("DELETE", ["networks", id]) => r.path = format!("/networks/{}", network(e, id)?),
+        ("POST", ["secrets", "create"]) | ("DELETE", ["secrets", _]) => {}
         ("DELETE", ["volumes", id]) => volume(e, id)?,
         _ => return Err(no(format!("o papel operador não pode pedir {method} /{}", parts.join("/")))),
     }

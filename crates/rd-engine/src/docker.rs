@@ -117,6 +117,11 @@ impl Engine {
         Value::Object(map)
     }
 
+    /// Como `docker secret inspect` mostra: tudo, menos o valor.
+    pub fn secret_view(&self, s: &crate::secret::Secret) -> Value {
+        json!({"ID": s.id, "Version": {"Index": 1}, "CreatedAt": s.created, "UpdatedAt": s.updated, "Spec": {"Name": s.name, "Labels": s.labels}})
+    }
+
     /// Como `docker inspect` mostra um contêiner.
     pub fn container_view(&self, c: &ContainerRecord) -> Value {
         let (cfg, s, x) = (&c.config, &c.state, &c.config.extra);

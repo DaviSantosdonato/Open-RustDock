@@ -207,6 +207,7 @@ pub struct Extra {
     /// De que tamanho o registro começa outro arquivo, e quantos ficam.
     pub log_size: Option<u64>,
     pub log_files: Option<u32>,
+    pub secrets: Vec<crate::secret::SecretUse>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

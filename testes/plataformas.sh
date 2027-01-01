@@ -1,6 +1,6 @@
 # Imagens para vários tipos de computador (precisa de testes/imagens-registro.sh antes e do cliente em docker-cli/)
 # Um processador x86-64 roda os programas de 32 bits de verdade; os de arm64 não, e servem para provar o resto.
-C=casa-pl; export RUSTDOCK_HOME=/var/tmp/ow-dock/$C; R="timeout 60 /var/tmp/ow-dock/src/target/debug/rustdock"; cd /var/tmp/ow-dock || exit 1
+C=casa-pl; export RUSTDOCK_KEY_DIR=/var/tmp/ow-dock/cofres RUSTDOCK_HOME=/var/tmp/ow-dock/$C; R="timeout 60 /var/tmp/ow-dock/src/target/debug/rustdock"; cd /var/tmp/ow-dock || exit 1
 [ -x docker-cli/docker ] || { echo "falta docker-cli/docker"; exit 1; }
 rm -rf $C cx-pl; cp -a semente $C; mkdir -p cx-pl/cfg/cli-plugins cx-pl/a; for p in compose buildx; do ln -s $PWD/docker-cli/plugins/docker-$p cx-pl/cfg/cli-plugins/; done; falhas=0; N="--network none"
 export DOCKER_CONFIG=$PWD/cx-pl/cfg DOCKER_HOST=unix://$PWD/cx-pl/s BUILDKIT_PROGRESS=plain; D="timeout --foreground -k 1 30 docker-cli/docker"

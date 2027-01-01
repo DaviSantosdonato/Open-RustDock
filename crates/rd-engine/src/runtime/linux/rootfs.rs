@@ -155,6 +155,29 @@ fn file_inside(root: &Path, rel: &Path) -> io::Result<PathBuf> {
     }
 }
 
+/// Os segredos ficam em uma pasta na memória que só este contêiner tem: nada
+/// deles passa pelo disco.
+fn place_secrets(root: &Path, spec: &InitSpec) -> io::Result<()> {
+    if spec.secrets.is_empty() {
+        return Ok(());
+    }
+    let desk = root.parent().unwrap_or(root).join("segredos");
+    fs::create_dir_all(&desk)?;
+    mount_new(c"tmpfs", &desk, NO_TRICKS, "mode=700").doing("preparar os segredos")?;
+    for (i, (secret, value)) in spec.extra.secrets.iter().zip(&spec.secrets).enumerate() {
+        let file = desk.join(i.to_string());
+        fs::write(&file, hex::decode(value).map_err(|e| invalid(e.to_string()))?)?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(secret.mode))?;
+        if (secret.uid, secret.gid) != (0, 0) {
+            std::os::unix::fs::chown(&file, Some(secret.uid), Some(secret.gid)).doing(format_args!("dar o segredo {} ao usuário {}", secret.name, secret.uid))?;
+        }
+        bind_inside(root, &file, &secret.target, true)?;
+    }
+    // Os arquivos continuam onde foram entregues.
+    let desk = cpath(&desk)?;
+    check(unsafe { libc::umount2(desk.as_ptr(), libc::MNT_DETACH) }).map(drop)
+}
+
 /// Monta tudo e troca a raiz deste processo pela do contêiner. Precisa rodar
 /// já como processo 1, senão `/proc` mostraria os processos do computador.
 /// Com `tty`, devolve o terminal criado lá dentro.
@@ -189,6 +212,7 @@ pub fn enter(spec: &InitSpec) -> io::Result<Option<Pty>> {
         }
         bind_inside(root, &m.source, &m.target, m.read_only)?;
     }
+    place_secrets(root, spec)?;
     for (name, value) in &extra.sysctls {
         let path = root.join("proc/sys").join(name.replace('.', "/"));
         fs::write(&path, value).doing(format_args!("mudar o ajuste {name}"))?;

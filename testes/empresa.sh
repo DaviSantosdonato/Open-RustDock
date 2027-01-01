@@ -1,5 +1,5 @@
 # O login da empresa, com uma empresa de mentira (empresa.py): OIDC, LDAP e tentativas de entrar sem direito.
-C=casa-empresa; export RUSTDOCK_HOME=/var/tmp/ow-dock/casa-empresa; R=/var/tmp/ow-dock/src/target/debug/rustdock; M=/var/tmp/ow-dock/src/testes/empresa.py; cd /var/tmp/ow-dock || exit 1
+C=casa-empresa; export RUSTDOCK_KEY_DIR=/var/tmp/ow-dock/cofres RUSTDOCK_HOME=/var/tmp/ow-dock/casa-empresa; R=/var/tmp/ow-dock/src/target/debug/rustdock; M=/var/tmp/ow-dock/src/testes/empresa.py; cd /var/tmp/ow-dock || exit 1
 T=/var/tmp/ow-dock/chaves-empresa; falhas=0; P=23780; L=23789
 rm -rf /var/tmp/ow-dock/casa-empresa /var/tmp/ow-dock/chaves-empresa; mkdir -p $T
 quero(){ if [ "$2" = "$3" ]; then echo "ok    $1 (${SECONDS}s)"; else falhas=$((falhas+1)); echo "FALHA $1: veio [$2], queria [$3]"; fi; }

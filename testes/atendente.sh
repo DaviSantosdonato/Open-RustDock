@@ -1,5 +1,5 @@
 # Quem atende em /run/rustdock.sock com o aplicativo aberto, fechado e atualizado (precisa de testes/imagens-registro.sh antes; não roda se já houver alguém atendendo)
-C=casa-at; export RUSTDOCK_HOME=/var/tmp/ow-dock/$C; cd /var/tmp/ow-dock || exit 1; S=/run/rustdock.sock
+C=casa-at; export RUSTDOCK_KEY_DIR=/var/tmp/ow-dock/cofres RUSTDOCK_HOME=/var/tmp/ow-dock/$C; cd /var/tmp/ow-dock || exit 1; S=/run/rustdock.sock
 curl -s --unix-socket $S http://x/_ping >/dev/null && { echo "já há alguém atendendo aqui"; exit 1; }
 rm -rf $C; cp -a semente $C; mkdir $C/bin; R=$PWD/$C/bin/rustdock; cp src/target/debug/rustdock $R; falhas=0; rm -f $S $S.vez
 quero(){ if [ "$2" = "$3" ]; then echo "ok    $1 (${SECONDS}s)"; else falhas=$((falhas+1)); echo "FALHA $1: veio [$2], queria [$3]"; fi; }

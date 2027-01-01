@@ -28,6 +28,7 @@ use crate::layer::extract_layer;
 use crate::oci::{parse_manifest_or_index, ImageConfig, ImageIndex, ImageManifest, ManifestOrIndex};
 use crate::platform::Platform;
 use crate::reference::Reference;
+use crate::vault::Vault;
 
 type Repositories = BTreeMap<String, BTreeMap<String, Digest>>;
 
@@ -186,11 +187,29 @@ impl Store {
     }
 
     pub fn load_auth(&self) -> Result<AuthConfig> {
-        AuthConfig::load(&self.root.join("config.json"))
+        let mut all = AuthConfig::load(&self.root.join("config.json"))?;
+        // Um arquivo de antes do cofre: passa a ser guardado nele.
+        let old = all.auths.values().any(|a| a.auth.is_some());
+        for (host, entry) in &mut all.auths {
+            if let Some(sealed) = entry.sealed.take() {
+                let plain = Vault::open(&self.root)?.unseal(&format!("registro {host}"), &sealed)?;
+                entry.auth = String::from_utf8(plain).ok();
+            }
+        }
+        if old {
+            let _ = self.save_auth(&all);
+        }
+        Ok(all)
     }
 
     pub fn save_auth(&self, cfg: &AuthConfig) -> Result<()> {
-        cfg.save(&self.root.join("config.json"))
+        let mut closed = cfg.clone();
+        for (host, entry) in &mut closed.auths {
+            if let Some(plain) = entry.auth.take() {
+                entry.sealed = Some(Vault::open(&self.root)?.seal(&format!("registro {host}"), plain.as_bytes())?);
+            }
+        }
+        closed.save(&self.root.join("config.json"))
     }
 
     // ---------- conteúdo ----------

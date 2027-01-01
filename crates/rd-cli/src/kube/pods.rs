@@ -631,7 +631,9 @@ impl<'a> Worker<'a> {
         for r in containers(self.c, &self.uid) {
             let _ = self.c.engine.remove_container(&r.config.id, true, true);
         }
-        let _ = std::fs::remove_dir_all(self.c.pod_dir(&self.uid));
+        for dir in [self.c.pod_dir(&self.uid), self.c.secret_dir(&self.uid)] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }
 

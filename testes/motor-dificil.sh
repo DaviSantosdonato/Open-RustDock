@@ -1,5 +1,5 @@
 # Casos difíceis do motor. Cada linha compara o que veio com o esperado.
-export RUSTDOCK_HOME=/var/tmp/ow-dock/casa; R=/var/tmp/ow-dock/src/target/debug/rustdock; cd /var/tmp/ow-dock
+export RUSTDOCK_KEY_DIR=/var/tmp/ow-dock/cofres RUSTDOCK_HOME=/var/tmp/ow-dock/casa; R=/var/tmp/ow-dock/src/target/debug/rustdock; cd /var/tmp/ow-dock
 falhas=0; CABOS=$(ip -br link | grep -c '^rdv') # os de outro motor no mesmo WSL
 quero(){ if [ "$2" = "$3" ]; then echo "ok    $1"; else falhas=$((falhas+1)); echo "FALHA $1: veio [$2], queria [$3]"; fi; }
 tem(){ case "$2" in *"$3"*) echo "ok    $1";; *) falhas=$((falhas+1)); echo "FALHA $1: [$2] não tem [$3]";; esac; }

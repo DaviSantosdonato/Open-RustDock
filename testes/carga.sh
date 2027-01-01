@@ -1,5 +1,5 @@
 # Muitos contêineres de uma vez: tempo, memória e sobras. Roda sozinho: bash carga.sh [quantos] [motor]
-N=${1:-100}; C=casa-cg; export RUSTDOCK_HOME=/var/tmp/ow-dock/$C; R=${2:-/var/tmp/ow-dock/src/target/debug/rustdock}; cd /var/tmp/ow-dock || exit 1
+N=${1:-100}; C=casa-cg; export RUSTDOCK_KEY_DIR=/var/tmp/ow-dock/cofres RUSTDOCK_HOME=/var/tmp/ow-dock/$C; R=${2:-/var/tmp/ow-dock/src/target/debug/rustdock}; cd /var/tmp/ow-dock || exit 1
 rm -rf $C cx-cg; cp -a semente $C; mkdir cx-cg; falhas=0; T=$PWD/cx-cg; CABOS=$(ip -o link | grep -c rdv) # os de outro motor no mesmo WSL
 quero(){ if [ "$2" = "$3" ]; then echo "ok    $1"; else falhas=$((falhas+1)); echo "FALHA $1: veio [$2], queria [$3]"; fi; }
 mede(){ local t=$1 a=$(date +%s%N); shift; "$@"; echo "      $t: $(( ($(date +%s%N)-a)/1000000 )) ms"; }

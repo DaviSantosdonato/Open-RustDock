@@ -1,4 +1,4 @@
-export RUSTDOCK_HOME=/var/tmp/ow-dock/casa; R=/var/tmp/ow-dock/src/target/debug/rustdock; cd /var/tmp/ow-dock
+export RUSTDOCK_KEY_DIR=/var/tmp/ow-dock/cofres RUSTDOCK_HOME=/var/tmp/ow-dock/casa; R=/var/tmp/ow-dock/src/target/debug/rustdock; cd /var/tmp/ow-dock
 t(){ n="$1"; shift; o=$(timeout 60 "$@" 2>&1); c=$?; echo "[$c] $n :: $(echo "$o" | tail -4 | tr '\n' '|' | cut -c1-260)"; }
 t selftest $R self-test
 t pull $R pull alpine:latest

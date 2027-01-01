@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::there::{GONE, MARK, PROJECT, VARIABLES};
 use super::{Copy, PLACE};
-use crate::args::{BuildArgs, Cmd, CommonRunArgs, ComposeArgs, ComposeCmd, CpArgs, KubeCmd};
+use crate::args::{BuildArgs, Cmd, CommonRunArgs, ComposeArgs, ComposeCmd, CpArgs, KubeCmd, SecretCmd};
 use crate::context::Host;
 use crate::parse::{self, Source};
 
@@ -173,6 +173,14 @@ impl Errand {
                     let first = self.args.iter().position(|w| *w == a.source).ok_or_else(|| anyhow!("não entendi o argumento {}", a.source))?;
                     self.args[first] = "-".into();
                     self.input = Some(a.source.clone().into());
+                }
+                Ok(())
+            }
+            Cmd::Secret(SecretCmd::Create { file, .. }) => {
+                // Direto na conexão, sem deixar o valor em um arquivo de lá.
+                if file != Path::new("-") {
+                    swap_loose(&mut self.args, &text(file), "-")?;
+                    self.input = Some(file.clone());
                 }
                 Ok(())
             }

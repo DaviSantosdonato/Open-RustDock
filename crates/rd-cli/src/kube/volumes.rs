@@ -111,7 +111,8 @@ pub fn refresh(c: &Cluster, pod: &Value) {
 
 /// Onde fica um volume do pod no computador.
 fn place(c: &Cluster, pod: &Value, v: &Value) -> Result<PathBuf, Trouble> {
-    let dir = c.pod_dir(uid(pod)).join(text(v, "/name"));
+    let secret = v["secret"].is_object() || v["projected"].is_object();
+    let dir = if secret { c.secret_dir(uid(pod)) } else { c.pod_dir(uid(pod)) }.join(text(v, "/name"));
     let new = !dir.exists();
     let make = |mode: u32| {
         if new {
@@ -183,7 +184,7 @@ fn account(c: &Cluster, pod: &Value) -> Result<Option<PathBuf>, Trouble> {
         return Ok(None);
     }
     // Um ponto no nome não repete o de nenhum volume da pessoa.
-    let dir = c.pod_dir(uid(pod)).join(".account");
+    let dir = c.secret_dir(uid(pod)).join(".account");
     write(&dir, "token", key_of(c, pod).as_bytes(), 0o644)?;
     write(&dir, "ca.crt", c.authority.as_bytes(), 0o644)?;
     write(&dir, "namespace", space(pod).as_bytes(), 0o644)?;

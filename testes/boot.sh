@@ -1,5 +1,5 @@
 # Religar quando o computador liga. O desligamento é imitado: matamos quem cuida de cada contêiner e tiramos a marca desta partida (precisa de testes/imagens-registro.sh antes)
-C=casa-boot; export RUSTDOCK_HOME=/var/tmp/ow-dock/$C; R=/var/tmp/ow-dock/src/target/debug/rustdock; cd /var/tmp/ow-dock || exit 1
+C=casa-boot; export RUSTDOCK_KEY_DIR=/var/tmp/ow-dock/cofres RUSTDOCK_HOME=/var/tmp/ow-dock/$C; R=/var/tmp/ow-dock/src/target/debug/rustdock; cd /var/tmp/ow-dock || exit 1
 rm -rf $C cx-boot; cp -a semente $C; mkdir cx-boot; falhas=0; N="--network none"
 MARCA=/run/rustdock-$(printf %s "$RUSTDOCK_HOME" | sha256sum | cut -c1-12).boot; rm -f $MARCA
 quero(){ if [ "$2" = "$3" ]; then echo "ok    $1 (${SECONDS}s)"; else falhas=$((falhas+1)); echo "FALHA $1: veio [$2], queria [$3]"; fi; }

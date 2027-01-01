@@ -114,6 +114,9 @@ pub struct InitSpec {
     pub share_ipc: Option<i32>,
     #[serde(default)]
     pub share_net: Option<i32>,
+    /// Cada segredo, na ordem de `extra.secrets`, em hexadecimal.
+    #[serde(default)]
+    pub secrets: Vec<String>,
 }
 
 /// Rodar mais um programa em um contêiner que já está ligado.
