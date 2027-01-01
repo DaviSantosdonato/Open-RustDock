@@ -19,10 +19,12 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::api::{fail, same, Answer};
+use super::council::Outbox;
 use super::mesh::{Mesh, Peer};
 use super::metrics::Usage;
 use super::net::Block;
 use super::place::{is_over, KEPT_ON};
+use super::raft::Seat;
 use super::store::{leaving, list, name, space, text, uid};
 use super::{kinds, rbac, Cluster, NODE};
 use crate::serve::http::{gone, Conn, Request};
@@ -47,6 +49,9 @@ fn print(secret: &str) -> String {
 struct Invite {
     print: String,
     until: i64,
+    /// Para ser mais um gerente.
+    #[serde(default)]
+    manager: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -57,6 +62,16 @@ struct Member {
     /// Volumes de pedidos apagados, que ele ainda precisa apagar.
     #[serde(default)]
     drop: BTreeSet<String>,
+    /// O lugar dele entre os gerentes, se é um.
+    #[serde(default)]
+    seat: Option<Seat>,
+    /// Um gerente de saída: os outros ainda estão tirando o lugar dele.
+    #[serde(default)]
+    leaving: bool,
+    /// A sessão, o endereço e a porta de agora, para o próximo gerente que
+    /// mandar já saber.
+    #[serde(default)]
+    last: Option<(u64, SocketAddr, u16)>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -68,24 +83,103 @@ struct Book {
     tunnel: String,
     /// Quem foi retirado, para saber por que não entra mais.
     removed: Vec<String>,
+    /// O último número dado a um gerente.
+    seats: u32,
 }
 
 struct Life {
     heard: Instant,
+    /// Já contou tudo a este gerente?
+    told: bool,
     session: u64,
     address: Option<SocketAddr>,
     port: u16,
     usage: HashMap<(String, String), Usage>,
 }
 
+/// Onde a lista de servidores fica guardada.
+pub enum Shelf {
+    File(PathBuf),
+    Shared(Value, Arc<Outbox>),
+}
+
 pub struct Nodes {
-    file: PathBuf,
+    shelf: Shelf,
     book: Mutex<Book>,
     lives: Mutex<HashMap<String, Life>>,
     span: Block,
-    mesh: Arc<Mesh>,
+    /// Com vários gerentes, o túnel é de outra parte.
+    mesh: Option<Arc<Mesh>>,
+    porch: Porch,
+}
+
+/// A entrada: quem ainda não provou quem é tem pouco tempo e pouco espaço.
+#[derive(Default)]
+pub struct Porch {
     strangers: Mutex<HashMap<u64, (Instant, UnixStream)>>,
     visits: AtomicU64,
+}
+
+impl Porch {
+    /// Lê o pedido e passa adiante, com o que chamar quando ele provar quem é.
+    pub fn greet(&self, stream: UnixStream, answer: impl FnOnce(&mut Conn, &Request, &dyn Fn())) {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+        let visit = self.visits.fetch_add(1, Ordering::Relaxed);
+        let Ok(copy) = stream.try_clone() else { return };
+        {
+            let mut strangers = self.strangers.lock().unwrap();
+            if strangers.len() >= STRANGERS {
+                return;
+            }
+            strangers.insert(visit, (Instant::now(), copy));
+        }
+        let known = || drop(self.strangers.lock().unwrap().remove(&visit));
+        if let Ok(Some((mut conn, r))) = Conn::new(stream).and_then(|mut conn| Ok(conn.next_request()?.map(|r| (conn, r)))) {
+            conn.keep = false;
+            answer(&mut conn, &r, &known);
+        }
+        known();
+    }
+
+    /// Desliga quem demora.
+    pub fn sweep(&self) {
+        for (since, stream) in self.strangers.lock().unwrap().values() {
+            if since.elapsed() > PATIENCE {
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+        }
+    }
+}
+
+/// O cluster passa a ter lugar para mais gerentes: este vira o primeiro da
+/// lista. Devolve a lista, a chave dele e o que já se sabe dos volumes.
+pub fn crowned(file: &std::path::Path, address: &str) -> Result<(Value, String, Seat)> {
+    let mut book: Book = match std::fs::read(file) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(_) => Book::default(),
+    };
+    book.seats = 1;
+    let seat = Seat { id: 1, index: 0, name: NODE.into(), address: address.into(), voter: true };
+    let key = random_hex(32);
+    book.members.insert(0, Member { name: NODE.into(), index: 0, key: key.clone(), drop: BTreeSet::new(), seat: Some(seat.clone()), leaving: false, last: None });
+    Ok((serde_json::to_value(&book)?, key, seat))
+}
+
+/// O caminho de volta: a lista sem o único gerente que sobrou. Falha se há
+/// outro.
+pub fn uncrowned(book: &Value, file: &std::path::Path) -> Result<()> {
+    let mut book: Book = serde_json::from_value(book.clone())?;
+    ensure!(book.members.iter().filter(|m| m.seat.is_some()).count() < 2, "há outros gerentes neste cluster; tire-os antes, com `rustdock kube leave` em cada um");
+    book.members.retain(|m| m.seat.is_none());
+    super::keep_secret(file, &serde_json::to_vec(&book)?)
+}
+
+impl Life {
+    /// Quem já era daqui tem um prazo inteiro para aparecer.
+    fn new(last: Option<(u64, SocketAddr, u16)>) -> Life {
+        let (session, address, port) = last.map_or((0, None, 0), |(s, a, p)| (s, Some(a), p));
+        Life { heard: Instant::now(), told: false, session, address, port, usage: HashMap::new() }
+    }
 }
 
 fn valid(name: &str) -> bool {
@@ -130,49 +224,65 @@ fn needs(pod: &Value) -> Vec<(&'static str, String)> {
 }
 
 impl Nodes {
-    pub fn open(file: PathBuf, span: Block, mesh: Arc<Mesh>) -> Result<Nodes> {
-        let mut book: Book = match std::fs::read(&file) {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(_) => Book::default(),
+    pub fn open(shelf: Shelf, span: Block, mesh: Option<Arc<Mesh>>) -> Result<Nodes> {
+        let mut book: Book = match &shelf {
+            Shelf::File(file) => std::fs::read(file).map_or_else(|_| Ok(Book::default()), |bytes| serde_json::from_slice(&bytes))?,
+            Shelf::Shared(book, _) => serde_json::from_value(book.clone())?,
         };
         if book.tunnel.is_empty() {
             book.tunnel = random_hex(32);
         }
-        // Quem já era daqui tem um prazo inteiro para aparecer.
-        let fresh = || Life { heard: Instant::now(), session: 0, address: None, port: 0, usage: HashMap::new() };
-        let lives = book.members.iter().map(|m| (m.name.clone(), fresh())).collect();
-        let nodes = Nodes { file, book: Mutex::new(book), lives: Mutex::new(lives), span, mesh, strangers: Mutex::default(), visits: AtomicU64::new(0) };
+        let lives = book.members.iter().map(|m| (m.name.clone(), Life::new(m.last))).collect();
+        let nodes = Nodes { shelf, book: Mutex::new(book), lives: Mutex::new(lives), span, mesh, porch: Porch::default() };
         nodes.save(&nodes.book.lock().unwrap())?;
         nodes.introduce();
         Ok(nodes)
     }
 
     fn save(&self, book: &Book) -> Result<()> {
-        super::keep_secret(&self.file, &serde_json::to_vec(book)?)
+        match &self.shelf {
+            Shelf::File(file) => super::keep_secret(file, &serde_json::to_vec(book)?),
+            Shelf::Shared(_, outbox) => {
+                outbox.book(serde_json::to_value(book)?);
+                Ok(())
+            }
+        }
+    }
+
+    /// Quem deve ser gerente, pela lista.
+    pub fn managers(&self) -> Vec<Seat> {
+        self.book.lock().unwrap().members.iter().filter(|m| !m.leaving).filter_map(|m| m.seat.clone()).collect()
+    }
+
+    /// O último gerente não pode sair: não sobraria quem cuidasse do cluster.
+    pub fn is_last_manager(&self, name: &str) -> bool {
+        let managers = self.managers();
+        managers.len() == 1 && managers[0].name == name
     }
 
     /// Os vizinhos de agora, com o gerente na frente.
     fn peers(&self) -> Vec<Peer> {
         let (book, lives) = (self.book.lock().unwrap(), self.lives.lock().unwrap());
-        let mut out = vec![Peer { index: 0, session: self.mesh.session(), address: None }];
+        let mut out: Vec<Peer> = self.mesh.iter().map(|m| Peer { index: 0, session: m.session(), address: None }).collect();
         out.extend(book.members.iter().filter_map(|m| lives.get(&m.name).filter(|l| l.session != 0).map(|l| Peer { index: m.index, session: l.session, address: l.address })));
         out
     }
 
     /// Conta ao nosso lado do túnel quem existe.
     fn introduce(&self) {
+        let Some(mesh) = &self.mesh else { return };
         let peers = self.peers();
         let secret = self.book.lock().unwrap().tunnel.clone();
-        self.mesh.learn(secret.as_bytes(), &peers);
+        mesh.learn(secret.as_bytes(), &peers);
     }
 
     /// Um código que serve para um servidor só.
-    pub fn invite(&self, hours: i64) -> Result<String> {
+    pub fn invite(&self, hours: i64, manager: bool) -> Result<String> {
         let code = random_hex(16);
         let mut book = self.book.lock().unwrap();
         let now = chrono::Utc::now().timestamp();
         book.invites.retain(|i| i.until > now);
-        book.invites.push(Invite { print: print(&code), until: now + hours.clamp(1, 24 * 7) * 3600 });
+        book.invites.push(Invite { print: print(&code), until: now + hours.clamp(1, 24 * 7) * 3600, manager });
         self.save(&book)?;
         Ok(code)
     }
@@ -189,48 +299,37 @@ impl Nodes {
         Err(fail(401, "Unauthorized", "o gerente não conhece este servidor"))
     }
 
-    pub fn attend(&self, c: &Cluster, stream: UnixStream, from: SocketAddr) {
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-        let visit = self.visits.fetch_add(1, Ordering::Relaxed);
-        let Ok(copy) = stream.try_clone() else { return };
-        {
-            let mut strangers = self.strangers.lock().unwrap();
-            if strangers.len() >= STRANGERS {
-                return;
-            }
-            strangers.insert(visit, (Instant::now(), copy));
-        }
-        {
-            let conn = Conn::new(stream).and_then(|mut conn| Ok(conn.next_request()?.map(|r| (conn, r))));
-            if let Ok(Some((mut conn, r))) = conn {
-                conn.keep = false;
-                let member = match (r.method.as_str(), r.path.as_str()) {
-                    ("GET", "/node/ca") => Err(Ok(json!({"ca": c.authority}))),
-                    ("POST", "/node/join") => Err(self.join(c, &r, &mut conn)),
-                    _ => self.known(&r).map_err(Err),
-                };
-                self.strangers.lock().unwrap().remove(&visit);
-                let done = match member {
-                    Err(done) => done,
-                    Ok(m) => match r.path.as_str() {
-                        "/node/feed" => return drop(self.feed(c, &m, &r, &mut conn)),
-                        "/node/report" => self.report(c, &m, &mut conn, from),
-                        "/node/leave" => {
-                            c.store.remove("Node", "", &m.name);
-                            Ok(json!({}))
-                        }
-                        _ => Err(fail(404, "NotFound", "não existe")),
-                    },
-                };
-                let (code, view) = done.map_or_else(|e| (e.code(), json!({"message": e.message()})), |v| (200, v));
-                let _ = conn.reply(code, &[("Content-Type", "application/json"), ("Connection", "close")], view.to_string().as_bytes());
-                return;
-            }
-        }
-        self.strangers.lock().unwrap().remove(&visit);
+    pub fn attend(&self, c: &Arc<Cluster>, stream: UnixStream, from: SocketAddr) {
+        self.porch.greet(stream, |conn, r, known| self.welcome(c, conn, r, from, known));
     }
 
-    fn join(&self, c: &Cluster, r: &Request, conn: &mut Conn) -> Answer<Value> {
+    /// Um pedido de outro servidor, depois de lido.
+    pub fn welcome(&self, c: &Arc<Cluster>, conn: &mut Conn, r: &Request, from: SocketAddr, known: &dyn Fn()) {
+        conn.hold = c.hold();
+        let member = match (r.method.as_str(), r.path.as_str()) {
+            ("GET", "/node/ca") => Err(Ok(json!({"ca": c.authority}))),
+            ("POST", "/node/join") => Err(self.join(c, r, conn, from)),
+            _ => self.known(r).map_err(Err),
+        };
+        known();
+        let done = match member {
+            Err(done) => done,
+            Ok(m) => match r.path.as_str() {
+                "/node/feed" => return drop(self.feed(c, &m, r, conn)),
+                "/node/report" => self.report(c, &m, conn, from),
+                "/node/leave" if self.is_last_manager(&m.name) => Err(fail(409, "Conflict", "este é o único gerente do cluster; para desligar, use `rustdock kube off`; para apagar tudo, `rustdock kube reset`")),
+                "/node/leave" => {
+                    c.store.remove("Node", "", &m.name);
+                    Ok(json!({}))
+                }
+                _ => Err(fail(404, "NotFound", "não existe")),
+            },
+        };
+        let (code, view) = done.map_or_else(|e| (e.code(), json!({"message": e.message()})), |v| (200, v));
+        let _ = conn.reply(code, &[("Content-Type", "application/json"), ("Connection", "close")], view.to_string().as_bytes());
+    }
+
+    fn join(&self, c: &Cluster, r: &Request, conn: &mut Conn, from: SocketAddr) -> Answer<Value> {
         let bad = |why: &str| fail(400, "BadRequest", why);
         if r.header("content-length").parse::<u64>().is_ok_and(|n| n > 16 * 1024) {
             return Err(bad("pedido grande demais"));
@@ -242,11 +341,11 @@ impl Nodes {
         let code = print(text(&ask, "/code"));
         let now = chrono::Utc::now().timestamp();
         let mut book = self.book.lock().unwrap();
-        if !book.invites.iter().any(|i| i.until > now && same(&i.print, &code)) {
+        let Some(manager) = book.invites.iter().find(|i| i.until > now && same(&i.print, &code)).map(|i| i.manager) else {
             return Err(fail(401, "Unauthorized", "o convite não vale mais; peça outro com `rustdock kube invite`"));
-        }
+        };
         // Daqui para baixo, só quem foi convidado lê o motivo.
-        if ask["speech"] != SPEECH {
+        if ask["speech"] != SPEECH || c.throne.is_some() && ask["managers"] != 1 {
             return Err(bad("as versões do Open RustDock não combinam; use a mesma nos dois servidores"));
         }
         if !valid(&title) {
@@ -256,7 +355,15 @@ impl Nodes {
             return Err(fail(409, "AlreadyExists", format!("já há um servidor chamado {title} no cluster; escolha outro com --nome ou retire o antigo com `rustdock kube delete node {title}`")));
         }
         let index = (1..=self.span.pieces()).find(|i| book.members.iter().all(|m| m.index != *i)).ok_or_else(|| fail(409, "Conflict", "não cabem mais servidores nesta faixa de endereços"))?;
-        let member = Member { name: title.clone(), index, key: random_hex(32), drop: BTreeSet::new() };
+        let (share, crown) = (c.config.share.as_ref(), c.config.council.as_ref());
+        let mut seat = None;
+        if manager {
+            let port = share.map_or(6444, |s| s.port);
+            let ip = text(&ask, "/address").parse::<IpAddr>().unwrap_or(from.ip());
+            book.seats += 1;
+            seat = Some(Seat { id: book.seats, index, name: title.clone(), address: SocketAddr::new(ip, port).to_string(), voter: false });
+        }
+        let member = Member { name: title.clone(), index, key: random_hex(32), drop: BTreeSet::new(), seat: seat.clone(), leaving: false, last: None };
         // O objeto vem antes: um servidor da lista sem objeto é um que apagaram.
         c.store.remove("Node", "", &title);
         self.enlist(c, &member);
@@ -264,24 +371,34 @@ impl Nodes {
         book.members.push(member.clone());
         self.save(&book)?;
         drop(book);
-        self.lives.lock().unwrap().insert(title.clone(), Life { heard: Instant::now(), session: 0, address: None, port: 0, usage: HashMap::new() });
-        Ok(json!({"name": title, "index": index, "key": member.key, "ca": c.authority, "pods": c.config.pods, "services": c.config.services}))
+        self.lives.lock().unwrap().insert(title.clone(), Life::new(None));
+        let mut view = json!({"name": title, "index": index, "key": member.key, "ca": c.authority, "pods": c.config.pods, "services": c.config.services});
+        if let (Some(seat), Some(crown)) = (seat, crown) {
+            // Um gerente guarda tudo o que os outros guardam, até a chave.
+            let (_, key) = super::tls::own_authority(&super::folder(&c.engine))?;
+            view["council"] = json!({"id": seat.id, "secret": crown.secret, "token": c.config.token, "authority": key, "share": share, "port": c.config.port, "http": c.config.http, "https": c.config.https});
+        }
+        Ok(view)
     }
 
     fn enlist(&self, c: &Cluster, m: &Member) {
         let waiting = json!([{"type": "Ready", "status": "False", "reason": "NodeStatusNeverUpdated", "message": "o servidor ainda está chegando", "lastTransitionTime": super::store::now()}]);
         let range = self.span.piece(m.index).to_string();
-        c.store.create(kinds::of("Node"), json!({"metadata": {"name": m.name, "labels": {"kubernetes.io/hostname": m.name, "kubernetes.io/os": "linux"}}, "spec": {"podCIDR": range, "podCIDRs": [range]}, "status": {"conditions": waiting}}));
+        let mut labels = json!({"kubernetes.io/hostname": m.name, "kubernetes.io/os": "linux"});
+        if m.seat.is_some() {
+            labels["node-role.kubernetes.io/control-plane"] = json!("");
+        }
+        c.store.create(kinds::of("Node"), json!({"metadata": {"name": m.name, "labels": labels}, "spec": {"podCIDR": range, "podCIDRs": [range]}, "status": {"conditions": waiting}}));
     }
 
     /// Ao ligar, todos da lista têm um objeto: só conta como apagado o que
     /// sumir com o cluster ligado.
     pub fn restore(&self, c: &Cluster) {
-        self.book.lock().unwrap().members.iter().for_each(|m| self.enlist(c, m));
+        self.book.lock().unwrap().members.iter().filter(|m| !m.leaving).for_each(|m| self.enlist(c, m));
     }
 
     /// Tudo o que este servidor precisa ter: a chave de cada um é a versão dele.
-    fn gather(c: &Cluster, node: &str) -> HashMap<(&'static str, String, String), (u64, Value)> {
+    fn gather(c: &Cluster, node: &str, manager: bool) -> HashMap<(&'static str, String, String), (u64, Value)> {
         let mut out = HashMap::new();
         let mut put = |kind: &'static str, o: Value| {
             let mut hasher = DefaultHasher::new();
@@ -293,6 +410,14 @@ impl Nodes {
         };
         for kind in ["Namespace", "Service", "Endpoints", "NetworkPolicy", "ServiceAccount", "PersistentVolumeClaim"] {
             c.store.list(kind, "").into_iter().for_each(|o| put(kind, o));
+        }
+        if manager {
+            // A entrada dos sites fica aberta em todos os gerentes.
+            c.store.list("IngressClass", "").into_iter().for_each(|o| put("IngressClass", o));
+            for i in c.store.list("Ingress", "") {
+                list(&i, "/spec/tls").iter().filter_map(|t| c.store.get("Secret", space(&i), text(t, "/secretName"))).for_each(|s| put("Secret", s));
+                put("Ingress", i);
+            }
         }
         for p in c.store.list("Pod", "") {
             if text(&p, "/spec/nodeName") != node {
@@ -314,7 +439,7 @@ impl Nodes {
         let peers = self.peers();
         let book = self.book.lock().unwrap();
         let drop = book.members.iter().find(|m| m.name == node).map(|m| m.drop.clone()).unwrap_or_default();
-        json!({"tunnel": book.tunnel, "peers": peers, "tokens": tokens, "drop": drop, "door": c.config.share.as_ref().map(|s| s.tunnel)})
+        json!({"tunnel": book.tunnel, "peers": peers, "tokens": tokens, "drop": drop, "door": c.config.share.as_ref().map(|s| s.tunnel), "managers": c.throne.as_ref().map(|t| t.seats().into_iter().map(|s| s.address).collect::<Vec<_>>())})
     }
 
     fn is_member(&self, m: &Member) -> bool {
@@ -329,7 +454,7 @@ impl Nodes {
         let (mut first, mut last) = (true, Instant::now());
         while !c.stopping() && !gone(&out) && self.is_member(m) {
             let seen = c.store.version();
-            let now = Nodes::gather(c, &m.name);
+            let now = Nodes::gather(c, &m.name, m.seat.is_some());
             let left: Vec<Value> = sent.keys().filter(|k| !now.contains_key(*k)).map(|(kind, ns, name): &(&str, String, String)| json!([kind, ns, name])).collect();
             let set: Vec<&Value> = now.iter().filter(|(k, (v, _))| sent.get(*k) != Some(v)).map(|(_, (_, o))| o).collect();
             let about = self.about(c, &m.name);
@@ -340,6 +465,10 @@ impl Nodes {
                 }
                 let mut bytes = serde_json::to_vec(&line)?;
                 bytes.push(b'\n');
+                // Ninguém age sobre o que ainda pode não valer.
+                if !c.agreed() {
+                    break;
+                }
                 out.write_all(&bytes)?;
                 sent = now.into_iter().map(|(k, (v, _))| (k, v)).collect();
                 (first, told, last) = (false, about, Instant::now());
@@ -359,9 +488,22 @@ impl Nodes {
         let ip = text(&said, "/address").parse::<IpAddr>().unwrap_or(from.ip());
         let usage = list(&said, "/usage").iter().filter_map(|u| Some(((u[0].as_str()?.into(), u[1].as_str()?.into()), (u[2].as_u64()?, u[3].as_u64()?)))).collect();
         let session = said["session"].as_u64().unwrap_or(0);
-        let life = Life { heard: Instant::now(), session, address: Some(SocketAddr::new(ip, port("tunnel"))), port: port("port"), usage };
+        let at = SocketAddr::new(ip, port("tunnel"));
+        let life = Life { heard: Instant::now(), told: true, session, address: Some(at), port: port("port"), usage };
         let before = self.lives.lock().unwrap().insert(m.name.clone(), life);
-        let late = before.is_none_or(|b| b.session != session || b.heard.elapsed() > SILENT);
+        let late = before.is_none_or(|b| !b.told || b.session != session || b.heard.elapsed() > SILENT);
+        if matches!(self.shelf, Shelf::Shared(..)) {
+            let mut book = self.book.lock().unwrap();
+            let now = Some((session, at, port("port")));
+            if let Some(o) = book.members.iter_mut().find(|o| o.key == m.key && o.last != now) {
+                o.last = now;
+                if let Some(seat) = &mut o.seat {
+                    // O endereço dele na rede pode ter mudado.
+                    seat.address = seat.address.parse::<SocketAddr>().map_or(seat.address.clone(), |old| SocketAddr::new(ip, old.port()).to_string());
+                }
+                self.save(&book)?;
+            }
+        }
         self.introduce();
         let mine = |p: &Value, about: &Value| text(p, "/spec/nodeName") == m.name && uid(p) == text(about, "/uid");
         let piece = self.span.piece(m.index);
@@ -418,14 +560,18 @@ impl Nodes {
     pub fn watch(&self, c: &Cluster) {
         let members = self.book.lock().unwrap().members.clone();
         c.net.meet(members.iter().map(|m| m.index));
-        for (since, stream) in self.strangers.lock().unwrap().values() {
-            if since.elapsed() > PATIENCE {
-                let _ = stream.shutdown(Shutdown::Both);
-            }
-        }
+        self.porch.sweep();
         for m in members {
             let Some(node) = c.store.get("Node", "", &m.name) else {
-                self.forget(c, &m);
+                // Um gerente só sai da lista depois de perder o lugar.
+                let seated = m.seat.as_ref().is_some_and(|s| c.throne.as_ref().is_some_and(|t| t.seats().iter().any(|o| o.id == s.id)));
+                if !seated {
+                    self.forget(c, &m);
+                } else if !m.leaving {
+                    let mut book = self.book.lock().unwrap();
+                    book.members.iter_mut().filter(|o| o.key == m.key).for_each(|o| o.leaving = true);
+                    let _ = self.save(&book);
+                }
                 continue;
             };
             let quiet = self.lives.lock().unwrap().get(&m.name).map_or(LOST, |l| l.heard.elapsed());
@@ -498,6 +644,9 @@ impl Nodes {
         let member = self.book.lock().unwrap().members.iter().find(|m| m.name == node).cloned();
         let away = || fail(503, "ServiceUnavailable", format!("o servidor {node}, onde este pod roda, não está respondendo"));
         let member = member.ok_or_else(away)?;
+        if !c.agreed() {
+            return Err(fail(503, "ServiceUnavailable", "o gerente do cluster mudou agora; tente de novo"));
+        }
         let port = self.lives.lock().unwrap().get(node).map_or(0, |l| l.port);
         let at = SocketAddr::new(self.span.piece(member.index).nth(1).into(), port);
         let mut there = TcpStream::connect_timeout(&at, Duration::from_secs(5)).map_err(|_| away())?;

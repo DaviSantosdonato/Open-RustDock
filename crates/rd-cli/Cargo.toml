@@ -34,6 +34,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 libc.workspace = true
 miniz_oxide = "0.8"
 sha1.workspace = true
+# O tempo de espera de cada gerente antes de tentar mandar.
+rand.workspace = true
 # O BuildKit conversa por gRPC, que é HTTP/2 com mensagens em protobuf.
 bytes = "1"
 h2 = "0.4"

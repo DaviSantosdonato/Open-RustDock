@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -11,6 +11,7 @@ use rd_core::store::random_hex;
 use rd_core::vault::Vault;
 use serde_json::{json, Value};
 
+use super::council::{self, Outbox, World};
 use super::crd::{self, CRD};
 use super::kinds::{self, Kind};
 
@@ -51,6 +52,8 @@ pub struct Store {
     root: PathBuf,
     state: Mutex<State>,
     changed: Condvar,
+    /// Com vários gerentes, quem guarda são eles: as mudanças vão para lá.
+    outbox: Option<Arc<Outbox>>,
 }
 
 /// Um texto lá dentro, ou vazio.
@@ -130,7 +133,16 @@ impl Store {
         }
         // Quem acompanhava antes de desligar não pode achar que não perdeu nada.
         let version = saved["version"].as_u64().unwrap_or(0) + 1000;
-        Ok(Store { file, root, state: Mutex::new(State { objects, version, changes: VecDeque::new(), unsaved, pending: None }), changed: Condvar::new() })
+        Ok(Store { file, root, state: Mutex::new(State { objects, version, changes: VecDeque::new(), unsaved, pending: None }), changed: Condvar::new(), outbox: None })
+    }
+
+    /// O que os gerentes guardam, na mão de quem manda agora.
+    pub fn open_shared(world: &World, outbox: Arc<Outbox>) -> Store {
+        let crds: Vec<Value> = world.objects.values().filter(|o| text(o, "/kind") == CRD).cloned().collect();
+        crd::learn(0, &crds, true);
+        let objects = world.objects.values().filter_map(|o| Some(((kinds::of_object(o)?.id, space(o).to_string(), name(o).to_string()), o.clone()))).collect();
+        let state = State { objects, version: world.version + 1000, changes: VecDeque::new(), unsaved: false, pending: None };
+        Store { file: PathBuf::new(), root: PathBuf::new(), state: Mutex::new(state), changed: Condvar::new(), outbox: Some(outbox) }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -140,7 +152,7 @@ impl Store {
     /// Escreve no disco o que mudou desde a última vez.
     pub fn save(&self) -> Result<()> {
         let mut state = self.lock();
-        if !std::mem::take(&mut state.unsaved) {
+        if !std::mem::take(&mut state.unsaved) || self.outbox.is_some() {
             return Ok(());
         }
         let (version, mut objects): (u64, Vec<Value>) = (state.version, state.objects.values().cloned().collect());
@@ -201,6 +213,9 @@ impl Store {
             state.changes.pop_front();
         }
         state.unsaved = true;
+        if let Some(outbox) = &self.outbox {
+            outbox.object(council::key(kind.id, &object), (what != "DELETED").then_some(&object), state.version);
+        }
         self.changed.notify_all();
         object
     }

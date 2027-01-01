@@ -2720,6 +2720,7 @@ dependencies = [
  "libc",
  "miniz_oxide 0.8.9",
  "prost",
+ "rand 0.8.8",
  "rcgen",
  "rd-core",
  "rd-engine",

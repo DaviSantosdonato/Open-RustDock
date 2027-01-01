@@ -14,6 +14,7 @@ use super::kinds::{self, Kind};
 use super::net::Block;
 use super::store::{list, name, space, text};
 use super::join::{self, Join};
+use super::council::{self, Membership};
 use super::{folder, nodes, Config, Share, State};
 use crate::args::KubeCmd;
 
@@ -46,7 +47,7 @@ struct Api {
 impl Api {
     fn open(engine: &Engine) -> Result<Api> {
         let config = Config::read(engine).filter(|c| c.on).ok_or_else(|| anyhow!("o Kubernetes está desligado; ligue com `rustdock kube on`"))?;
-        if let Some(j) = &config.join {
+        if let Some(j) = config.join.as_ref().filter(|_| config.council.is_none()) {
             bail!("este servidor faz parte do cluster de {}; use os comandos de lá", j.server);
         }
         ensure!(State::read(engine).alive(), "o Kubernetes está ligado, mas o motor não está atendendo; abra o aplicativo ou use `rustdock serve`");
@@ -159,6 +160,7 @@ pub fn turn_on(engine: &Engine, wish: Wish) -> Result<String> {
     let mut config = Config::read(engine).unwrap_or_default();
     let before = config.clone();
     if let Some(j) = &config.join {
+        ensure!(config.council.is_none() || wish.port.is_none() && wish.http.is_none() && wish.https.is_none(), "as portas são as mesmas em todos os gerentes e não mudam com o cluster montado");
         ensure!(wish.pods.is_none() && wish.services.is_none() && wish.share.is_none(), "este servidor faz parte do cluster de {}; quem escolhe isso é ele", j.server);
     }
     config.on = true;
@@ -186,6 +188,7 @@ pub fn turn_on(engine: &Engine, wish: Wish) -> Result<String> {
     }
     wait_for(engine, "on", 90)?;
     Ok(match &config.join {
+        Some(j) if config.council.is_some() => format!("Kubernetes ligado em https://127.0.0.1:{}; {} é um dos gerentes", config.port, j.name),
         Some(j) => format!("Kubernetes ligado, como {} no cluster de {}", j.name, j.server),
         None => format!("Kubernetes ligado em https://127.0.0.1:{}", config.port),
     })
@@ -193,7 +196,7 @@ pub fn turn_on(engine: &Engine, wish: Wish) -> Result<String> {
 
 /// Um código para outro servidor entrar. Na primeira vez, o cluster recomeça
 /// com a rede dividida.
-fn invite(engine: &Engine, address: Option<String>) -> Result<String> {
+fn invite(engine: &Engine, address: Option<String>, manager: bool) -> Result<String> {
     Api::open(engine)?;
     let mut config = Config::read(engine).unwrap_or_default();
     if config.share.is_none() {
@@ -201,10 +204,51 @@ fn invite(engine: &Engine, address: Option<String>) -> Result<String> {
         turn_on(engine, Wish { share: Some(Share { port: 6444, tunnel: 6445 }), ..Wish::default() })?;
         config = Config::read(engine).unwrap_or_default();
     }
-    let port = config.share.map_or(6444, |s| s.port);
+    let port = config.share.as_ref().map_or(6444, |s| s.port);
     let address = address.or_else(|| join::own_address().map(|ip| ip.to_string())).ok_or_else(|| anyhow!("não descobri o endereço deste servidor na rede; diga com --endereco"))?;
-    let made: Value = Api::open(engine)?.ask("POST", "/rustdock/invite", "application/json", "application/json", Some(&json!({})))?.json()?;
+    if manager && config.council.is_none() {
+        println!("Preparando o cluster para vários gerentes; os pods deste servidor recomeçam...");
+        crown(engine, config, &address)?;
+    }
+    let made: Value = Api::open(engine)?.ask("POST", "/rustdock/invite", "application/json", "application/json", Some(&json!({"manager": manager})))?.json()?;
     Ok(format!("rustdock kube join {address}:{port} {}", text(&made, "/code")))
+}
+
+/// Este deixa de ser o único que manda e vira o primeiro de vários gerentes.
+fn crown(engine: &Engine, config: Config, address: &str) -> Result<()> {
+    let ip: std::net::IpAddr = address.parse().map_err(|_| anyhow!("--endereco precisa ser um endereço IP"))?;
+    let (dir, share) = (folder(engine), config.share.clone().unwrap_or(Share { port: 6444, tunnel: 6445 }));
+    turn_off(engine)?;
+    let done = (|| {
+        let store = super::Store::open(dir.join("objects.json"), engine.store.root().into())?;
+        for claim in store.list("PersistentVolumeClaim", "") {
+            // De quando o cluster era só este computador: os dados moram aqui.
+            store.change("PersistentVolumeClaim", space(&claim), name(&claim), |o| {
+                if o["metadata"]["annotations"][super::place::KEPT_ON].is_null() && !text(o, "/spec/volumeName").is_empty() {
+                    o["metadata"]["annotations"][super::place::KEPT_ON] = json!(super::NODE);
+                }
+            });
+        }
+        let server = std::net::SocketAddr::new(ip, share.port).to_string();
+        let (book, key, seat) = nodes::crowned(&dir.join("nodes.json"), &server)?;
+        council::found(engine, store.all(), store.version(), book, seat.clone())?;
+        let own = Join { server, name: super::NODE.into(), index: 0, key, ca: authority(engine)?, address: address.into(), tunnel: share.tunnel, before: (config.pods.clone(), config.services.clone()) };
+        let _ = std::fs::remove_file(dir.join("mirror.json"));
+        let _ = std::fs::remove_file(dir.join("servidores.json"));
+        Config { on: false, share: Some(share), join: Some(own), council: Some(Membership { id: seat.id, secret: random_hex(32) }), ..config.clone() }.write(engine)
+    })();
+    if let Err(e) = done {
+        council::forget(&dir);
+        turn_on(engine, Wish::default())?;
+        return Err(e);
+    }
+    turn_on(engine, Wish::default())?;
+    // Tudo isto já mora no cofre dos gerentes.
+    for old in ["objects.json", "nodes.json"] {
+        let _ = std::fs::remove_file(dir.join(old));
+    }
+    // A API responde quando este assumir.
+    Api::open(engine)?.ask("GET", "/healthz", "", "*/*", None).map(drop)
 }
 
 /// Entra no cluster de outro servidor.
@@ -221,15 +265,42 @@ fn enter(engine: &Engine, server: &str, code: &str, name: Option<String>, addres
     let name = name.unwrap_or_else(|| std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim().to_ascii_lowercase().replace('_', "-"));
     let (mut join, view) = join::enter(&server, code, &name, &address.unwrap_or_default(), tunnel)?;
     join.before = (before.pods.clone(), before.services.clone());
+    let _ = std::fs::remove_file(folder(engine).join("servidores.json"));
     // Uma cópia antiga não é deste cluster.
     let _ = std::fs::remove_file(folder(engine).join("mirror.json"));
-    Config { on: false, pods: text(&view, "/pods").into(), services: text(&view, "/services").into(), share: None, join: Some(join.clone()), ..before }.write(engine)?;
+    let mut config = Config { on: false, pods: text(&view, "/pods").into(), services: text(&view, "/services").into(), share: None, join: Some(join.clone()), ..before };
+    let role = &view["council"];
+    if role.is_object() {
+        let port = |at: &str| role[at].as_u64().and_then(|n| u16::try_from(n).ok()).ok_or_else(|| anyhow!("resposta estranha do gerente"));
+        (config.port, config.http, config.https) = (port("port")?, port("http")?, port("https")?);
+        (config.token, config.share) = (text(role, "/token").into(), Some(serde_json::from_value(role["share"].clone())?));
+        config.council = Some(Membership { id: serde_json::from_value(role["id"].clone())?, secret: text(role, "/secret").into() });
+        super::keep_secret(&folder(engine).join("ca.key"), text(role, "/authority").as_bytes())?;
+        super::keep_secret(&folder(engine).join("ca.crt"), join.ca.as_bytes())?;
+        council::arrive(engine)?;
+    }
+    config.write(engine)?;
     Ok(join)
 }
 
 fn leave(engine: &Engine) -> Result<()> {
-    let join = Config::read(engine).and_then(|c| c.join).ok_or_else(|| anyhow!("este servidor não faz parte do cluster de outro"))?;
-    let told = join::farewell(&join);
+    let config = Config::read(engine).unwrap_or_default();
+    let join = config.join.ok_or_else(|| anyhow!("este servidor não faz parte do cluster de outro"))?;
+    let told = join::farewell(&join, &folder(engine));
+    if config.council.is_some() {
+        told?;
+        println!("Avisei os outros gerentes; esperando eles tirarem este da votação...");
+        // Até lá ele ainda conta para a maioria: sair antes pararia o cluster.
+        let until = Instant::now() + Duration::from_secs(120);
+        while Config::read(engine).is_some_and(|c| c.council.is_some()) {
+            ensure!(State::read(engine).alive(), "o motor precisa estar atendendo para este gerente sair");
+            ensure!(Instant::now() < until, "os outros gerentes não responderam a tempo; este continua no cluster até eles voltarem");
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        wait_for(engine, "off", 120)?;
+        let _ = std::fs::remove_file(folder(engine).join("mirror.json"));
+        return Ok(());
+    }
     turn_off(engine)?;
     join::leave(engine)?;
     let _ = std::fs::remove_file(folder(engine).join("mirror.json"));
@@ -252,7 +323,19 @@ pub fn turn_off(engine: &Engine) -> Result<()> {
 /// Apaga tudo o que o cluster guarda, com os volumes.
 pub fn reset(engine: &Engine) -> Result<()> {
     let before = Config::read(engine).ok_or_else(|| anyhow!("o Kubernetes nunca foi ligado aqui"))?;
-    ensure!(before.join.is_none(), "este servidor faz parte do cluster de outro; para sair, use `rustdock kube leave`");
+    ensure!(before.join.is_none() || before.council.is_some(), "este servidor faz parte do cluster de outro; para sair, use `rustdock kube leave`");
+    if before.council.is_some() {
+        // Só o último gerente pode apagar tudo; ele volta a ser o único.
+        let all: Value = Api::open(engine)?.ask("GET", "/rustdock/managers", "", "application/json", None)?.json()?;
+        ensure!(all.as_array().is_some_and(|a| a.len() == 1), "há outros gerentes neste cluster; tire-os antes, com `rustdock kube leave` em cada um");
+        turn_off(engine)?;
+        let world = council::kept(engine)?;
+        nodes::uncrowned(&world.book, &folder(engine).join("nodes.json"))?;
+        let all: Vec<&Value> = world.objects.values().filter(|o| o["kind"] == "PersistentVolumeClaim").collect();
+        super::keep_secret(&folder(engine).join("objects.json"), &serde_json::to_vec(&json!({"version": world.version, "objects": all}))?)?;
+        Config { on: false, join: None, council: None, ..before.clone() }.write(engine)?;
+        council::forget(&folder(engine));
+    }
     turn_off(engine)?;
     let store = super::Store::open(folder(engine).join("objects.json"), engine.store.root().into())?;
     nodes::drop_all(&folder(engine).join("nodes.json"), &store.list("PersistentVolumeClaim", ""))?;
@@ -261,7 +344,7 @@ pub fn reset(engine: &Engine) -> Result<()> {
             engine.remove_volume(&v.name, true)?;
         }
     }
-    for old in ["objects.json", "pods"] {
+    for old in ["objects.json", "mirror.json", "servidores.json", "pods"] {
         let old = folder(engine).join(old);
         let _ = if old.is_dir() { std::fs::remove_dir_all(old) } else { std::fs::remove_file(old) };
     }
@@ -270,6 +353,13 @@ pub fn reset(engine: &Engine) -> Result<()> {
         turn_on(engine, Wish::default())?;
     }
     Ok(())
+}
+
+/// Os objetos destes tipos, para a janela. Vazio se o cluster não responder.
+pub fn all_of(engine: &Engine, kinds: &[&str]) -> Vec<Value> {
+    let Ok(api) = Api::open(engine) else { return Vec::new() };
+    let one = |k: &str| api.ask("GET", &path(kinds::of(k), "", ""), "", "application/json", None).ok()?.json::<Value>().ok();
+    kinds.iter().map_while(|k| one(k).map(|v| (*k, v))).flat_map(|(k, v)| list(&v, "/items").iter().map(|o| { let mut o = o.clone(); o["kind"] = json!(k); o }).collect::<Vec<_>>()).collect()
 }
 
 /// Cria ou muda o que está no arquivo, na ordem dele. Diz o que houve com cada um.
@@ -305,7 +395,7 @@ pub fn run(engine: &Engine, command: KubeCmd) -> Result<i32> {
     match command {
         KubeCmd::On { porta, rede, servicos, porta_http, porta_https } => {
             println!("{}", turn_on(engine, Wish { port: porta, pods: rede, services: servicos, http: porta_http, https: porta_https, share: None })?);
-            if State::read(engine).alive() && Config::read(engine).is_some_and(|c| c.join.is_none()) {
+            if State::read(engine).alive() && Config::read(engine).is_some_and(|c| c.join.is_none() || c.council.is_some()) {
                 println!("Para o kubectl: export KUBECONFIG={}", folder(engine).join("config").display());
             }
         }
@@ -313,15 +403,23 @@ pub fn run(engine: &Engine, command: KubeCmd) -> Result<i32> {
             turn_off(engine)?;
             println!("Kubernetes desligado. O que você criou continua guardado.");
         }
-        KubeCmd::Invite { endereco } => {
-            let line = invite(engine, endereco)?;
+        KubeCmd::Invite { endereco, gerente } => {
+            let line = invite(engine, endereco, gerente)?;
             println!("No outro servidor, use este comando. Ele serve para um servidor só e vale por 24 horas:\n\n  {line}\n");
             println!("Os servidores precisam se alcançar pelas portas 6444/tcp e 6445/udp.");
+            if gerente {
+                println!("\nO convidado vai ser um gerente: ele recebe a chave do cluster e tudo o que está guardado nele, com os segredos. Convide só um servidor seu.");
+                println!("Com 3 gerentes, o cluster continua se 1 cair; com 5, se 2 caírem. Com 2, o segundo é só uma cópia.");
+            }
         }
         KubeCmd::Join { server, code, nome, endereco, porta_rede } => {
             let join = enter(engine, &server, &code, nome, endereco, porta_rede)?;
             println!("{}", turn_on(engine, Wish::default())?);
-            println!("Para conferir, no gerente: rustdock kube get nodes (aqui é {})", join.name);
+            if Config::read(engine).is_some_and(|c| c.council.is_some()) {
+                println!("Para conferir: rustdock kube status (aqui é {})", join.name);
+            } else {
+                println!("Para conferir, no gerente: rustdock kube get nodes (aqui é {})", join.name);
+            }
         }
         KubeCmd::Leave => {
             leave(engine)?;
@@ -342,6 +440,21 @@ pub fn run(engine: &Engine, command: KubeCmd) -> Result<i32> {
                 println!("  {}", state.error);
             }
             if let Some(j) = config.as_ref().and_then(|c| c.join.as_ref()) {
+                if config.as_ref().is_some_and(|c| c.council.is_some()) && state.state == "on" {
+                    println!("  Este aqui: {}, um dos gerentes\n  Kubectl:   {}", j.name, folder(engine).join("config").display());
+                    let all: Value = Api::open(engine)?.ask("GET", "/rustdock/managers", "", "application/json", None)?.json()?;
+                    for m in all.as_array().into_iter().flatten() {
+                        let role = match (m["leads"] == true, m["votes"] == true, m["ready"] == true) {
+                            (true, ..) => "no comando",
+                            (_, true, true) => "pronto para assumir",
+                            (_, false, true) => "cópia, sem voto",
+                            (_, false, false) => "recebendo a cópia, ou parado",
+                            _ => "não responde",
+                        };
+                        println!("  Gerente:   {} ({}): {role}", text(m, "/name"), text(m, "/address"));
+                    }
+                    return Ok(0);
+                }
                 println!("  Gerente:   {}\n  Este aqui: {}", j.server, j.name);
                 return Ok(i32::from(state.state != "on"));
             }

@@ -117,8 +117,15 @@ fn route(cluster: &Cluster, who: &Who, r: &Request, c: &mut Conn) -> Answer<()> 
     }
     if let (["rustdock", "invite"], "POST") = (parts.as_slice(), r.method.as_str()) {
         let nodes = cluster.nodes.as_ref().filter(|_| matches!(who, Who::Owner)).ok_or_else(|| fail(403, "Forbidden", "só quem cuida do cluster convida servidores"))?;
-        let hours = body(r, c)?["hours"].as_i64().unwrap_or(24);
-        return Ok(c.json(201, &json!({"code": format!("{}.{}", nodes.invite(hours)?, crate::team::print(cluster.authority.trim().as_bytes()))}))?);
+        let asked = body(r, c)?;
+        let (hours, manager) = (asked["hours"].as_i64().unwrap_or(24), asked["manager"] == true);
+        if manager && cluster.throne.is_none() {
+            return Err(fail(409, "Conflict", "este cluster ainda não está pronto para mais de um gerente"));
+        }
+        return Ok(c.json(201, &json!({"code": format!("{}.{}", nodes.invite(hours, manager)?, crate::team::print(cluster.authority.trim().as_bytes()))}))?);
+    }
+    if let (["rustdock", "managers"], "GET", Who::Owner) = (parts.as_slice(), r.method.as_str(), who) {
+        return Ok(c.json(200, &cluster.throne.as_ref().map_or(json!([]), |t| t.view()))?);
     }
     if let Some(found) = kinds::discover(&parts) {
         return Ok(c.json(200, &found)?);
@@ -260,6 +267,9 @@ fn watch(cluster: &Cluster, p: &Place, r: &Request, c: &mut Conn) -> Answer<()> 
             send("ERROR", &status(&old))?;
             break;
         };
+        if !changes.is_empty() && !cluster.agreed() {
+            break;
+        }
         for change in changes {
             from = change.version;
             let o = &change.object;
@@ -530,6 +540,9 @@ pub fn remove(cluster: &Cluster, kind: &'static Kind, ns: &str, name: &str, opti
     }
     if kind.id == "Node" && name == cluster.name {
         return Err(fail(403, "Forbidden", format!("nodes \"{name}\" is forbidden: este é o gerente do cluster e não pode sair dele")));
+    }
+    if kind.id == "Node" && cluster.nodes.as_ref().is_some_and(|n| n.is_last_manager(name)) {
+        return Err(fail(403, "Forbidden", format!("nodes \"{name}\" is forbidden: este é o único gerente do cluster e não pode sair dele")));
     }
     if kind.id == "Namespace" && matches!(name, "default" | "kube-system") {
         return Err(fail(403, "Forbidden", format!("namespaces \"{name}\" is forbidden: this namespace may not be deleted")));

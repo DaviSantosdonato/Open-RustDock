@@ -206,6 +206,19 @@ fn certify(c: &Cluster, all: &[Value], made_of: &mut Option<Value>, out: &Certif
     missing
 }
 
+fn status_of(c: &Cluster, plain: bool, safe: bool) -> Value {
+    let ports: Vec<Value> = [(plain, c.config.http), (safe, c.config.https)].into_iter().filter(|p| p.0).map(|(_, port)| json!({"port": port, "protocol": "TCP"})).collect();
+    if ports.is_empty() { json!({"loadBalancer": {}}) } else { json!({"loadBalancer": {"ingress": [{"hostname": "localhost", "ports": ports}]}}) }
+}
+
+/// Com vários gerentes, a cabeça só anota: quem abre as portas é cada um.
+pub fn promise(c: &Cluster) {
+    let status = status_of(c, true, true);
+    for i in c.store.list("Ingress", "").iter().filter(|i| !leaving(i) && ours(c, i) && i["status"] != status) {
+        c.store.change("Ingress", space(i), name(i), |i| i["status"] = status.clone());
+    }
+}
+
 /// Deixa a entrada igual ao que os Ingress pedem agora.
 pub fn sync(c: &Cluster, front: &mut Option<Front>, served: &Served) {
     let mut all: Vec<Value> = c.store.list("Ingress", "").into_iter().filter(|i| !leaving(i) && ours(c, i)).collect();
@@ -238,19 +251,17 @@ pub fn sync(c: &Cluster, front: &mut Option<Front>, served: &Served) {
         if let Some(k) = i["metadata"]["annotations"].as_object().into_iter().flatten().map(|(k, _)| k).find(|k| k.contains("ingress.kubernetes.io/") && !k.starts_with("ingressclass.")) {
             trouble.push((i.clone(), format!("a anotação {k} é de outro programa de Ingress e não tem efeito aqui")));
         }
-        let mut ports = Vec::new();
-        for (open, port) in [(front.plain, c.config.http), (front.safe, c.config.https)] {
-            if open {
-                ports.push(json!({"port": port, "protocol": "TCP"}));
-            }
-        }
-        let status = if ports.is_empty() { json!({"loadBalancer": {}}) } else { json!({"loadBalancer": {"ingress": [{"hostname": "localhost", "ports": ports}]}}) };
-        if i["status"] != status {
+        let status = status_of(c, front.plain, front.safe);
+        if c.link.is_none() && i["status"] != status {
             c.store.change("Ingress", space(i), name(i), |i| i["status"] = status);
         }
     }
     for (about, what) in trouble {
         if front.said.insert(format!("{}{what}", uid(&about))) {
+            if c.link.is_some() {
+                // Aviso de site não passa pelo relato dos pods.
+                eprintln!("kubernetes: Ingress {}/{}: {what}", space(&about), name(&about));
+            }
             c.event(&about, "Warning", "Ingress", &what, "ingress-controller", String::new());
         }
     }

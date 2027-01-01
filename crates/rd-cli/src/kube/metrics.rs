@@ -44,7 +44,8 @@ pub fn measure(c: &Cluster) -> HashMap<(String, String), Usage> {
 
 /// O uso daqui e o dos outros servidores.
 pub fn measure_all(c: &Cluster) -> HashMap<(String, String), Usage> {
-    let mut out = measure(c);
+    // Com vários gerentes, até os pods deste computador chegam pelo relato.
+    let mut out = if c.throne.is_some() { HashMap::new() } else { measure(c) };
     out.extend(c.nodes.iter().flat_map(|n| n.usage()));
     out
 }

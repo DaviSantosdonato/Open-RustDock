@@ -109,6 +109,8 @@ pub struct Conn {
     pub note: String,
     /// O que deu errado depois de a resposta começar.
     pub trouble: Option<String>,
+    /// Nada é respondido antes de isto dizer que sim.
+    pub hold: Option<Box<dyn Fn() -> bool + Send>>,
 }
 
 /// O outro lado foi embora de vez. Fechar só o que ele manda não conta.
@@ -127,7 +129,7 @@ impl Conn {
     }
 
     pub fn of(stream: UnixStream, who: Who) -> io::Result<Conn> {
-        Ok(Conn { reader: BufReader::new(stream.try_clone()?), stream, body: Body::Exact(0), started: false, keep: true, who, note: String::new(), trouble: None })
+        Ok(Conn { reader: BufReader::new(stream.try_clone()?), stream, body: Body::Exact(0), started: false, keep: true, who, note: String::new(), trouble: None, hold: None })
     }
 
     fn line(&mut self) -> io::Result<String> {
@@ -192,6 +194,9 @@ impl Conn {
     }
 
     pub fn head(&mut self, status: u16, headers: &[(&str, &str)]) -> io::Result<()> {
+        if self.hold.as_ref().is_some_and(|ready| !ready()) {
+            return Err(io::Error::other("a resposta não vale mais"));
+        }
         self.started = true;
         let word = match status {
             101 => "UPGRADED",
@@ -209,6 +214,7 @@ impl Conn {
             409 => "Conflict",
             410 => "Gone",
             413 => "Content Too Large",
+            421 => "Misdirected Request",
             415 => "Unsupported Media Type",
             416 => "Range Not Satisfiable",
             422 => "Unprocessable Entity",

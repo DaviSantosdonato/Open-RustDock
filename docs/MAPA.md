@@ -57,7 +57,7 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 - [ ] Gerar arquivos do Kubernetes a partir de um Compose.
 - [x] Página do Hub: procurar, ver versões, baixar e enviar imagens do Docker Hub.
 - [x] Terminal dentro do contêiner e navegação pelos arquivos dele, no próprio aplicativo.
-- [ ] Busca de falhas conhecidas nas imagens, com a lista do que vem dentro (SBOM).
+- [ ] Lista do que vem dentro de cada imagem (SBOM).
 - [ ] Extensões, ambientes de desenvolvimento e modelos de IA em contêiner, ligados ao Open LLMs.
 - [ ] Limites de memória, CPU e disco do motor ajustáveis na tela.
 
@@ -68,7 +68,7 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 - [ ] Volumes com cópia em mais de um servidor.
 - [ ] Os comandos do Swarm (`docker service`, `docker stack`) por cima do mesmo cluster.
 - [ ] Atualização sem parar o serviço e volta automática quando dá errado.
-- [ ] Continua funcionando se um servidor gerente cair (consenso Raft).
+- [x] Continua funcionando se um servidor gerente cair (consenso Raft), com três gerentes ou mais.
 - [x] Segredos guardados com criptografia (`rustdock secret`), inclusive os do Kubernetes e as contas dos registros.
 - [ ] Trocar a chave dos segredos por outra, e segredos na tela do aplicativo.
 - [x] Registro de imagens próprio, neste computador (`rustdock hub`).

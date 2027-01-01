@@ -335,8 +335,29 @@ impl Net {
         Ok(())
     }
 
+    /// O que só a cabeça do cluster faz: dizer quem atende por cada Service.
+    /// Portas e nomes são de cada servidor.
+    fn direct(&self, c: &Cluster) {
+        let services = c.store.list("Service", "");
+        let pods: Vec<Value> = c.store.list("Pod", "").into_iter().filter(|p| !text(p, "/status/podIP").is_empty() && !matches!(text(p, "/status/phase"), "Succeeded" | "Failed")).collect();
+        self.remember(&services);
+        for s in services.iter().filter(|s| !leaving(s) && text(s, "/spec/type") != "ExternalName") {
+            if s["spec"]["selector"].as_object().is_some_and(|o| !o.is_empty()) {
+                self.write_ends(c, s, &pods);
+            }
+            let status = if text(s, "/spec/type") == "LoadBalancer" { json!({"loadBalancer": {"ingress": [{"hostname": "localhost"}]}}) } else { json!({"loadBalancer": {}}) };
+            if s["status"] != status {
+                c.store.change("Service", space(s), name(s), |s| s["status"] = status);
+            }
+        }
+        ingress::promise(c);
+    }
+
     /// Deixa portas, nomes e a lista de quem atende iguais ao que existe agora.
     pub fn sync(&self, c: &Cluster) {
+        if c.throne.is_some() {
+            return self.direct(c);
+        }
         if let Err(e) = self.prepare(c) {
             c.complain(&format!("rede do cluster: {e:#}"));
             return;
@@ -407,7 +428,11 @@ impl Net {
         *self.names.lock().unwrap() = names;
         let refused = self.open_doors(c, &wanted);
         if c.link.is_some() {
-            // O resto é trabalho do gerente.
+            // O resto é trabalho do gerente. Os sites atendem em todos os que
+            // podem vir a mandar.
+            if c.head.is_some() {
+                ingress::sync(c, &mut self.front.lock().unwrap(), &served);
+            }
             return;
         }
         for s in services.iter().filter(|s| !leaving(s)) {

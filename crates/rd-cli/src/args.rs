@@ -2173,6 +2173,9 @@ pub enum KubeCmd {
         /// O endereço por onde o outro servidor chega neste
         #[arg(long, value_name = "ENDEREÇO")]
         endereco: Option<String>,
+        /// O convidado também manda: com 3 gerentes, o cluster continua se 1 cair
+        #[arg(long)]
+        gerente: bool,
     },
     /// Entra no cluster de outro servidor, com o código que ele deu
     Join {
