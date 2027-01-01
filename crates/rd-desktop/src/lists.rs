@@ -15,7 +15,7 @@ const IMAGES: [Column; 7] = [
     Column("ID", 112.0, 0.0, 2),
     Column("Criada", 84.0, 0.0, 3),
     Column("Tamanho", 76.0, 0.0, 5),
-    Column("Ações", 132.0, 0.0, 9),
+    Column("Ações", 168.0, 0.0, 9),
 ];
 const VOLUMES: [Column; 6] = [
     Column("", 18.0, 0.0, 9),
@@ -151,6 +151,9 @@ impl App {
                         self.trash(ui, &name, WARNING, json!({"action": "remove_image", "image": name}));
                         if theme::solid(ui, &p, ph::PLAY, "Criar um contêiner", p.primary_ink).clicked() {
                             self.open(Dialog::New(Box::new(NewContainer::of(&name))));
+                        }
+                        if theme::icon(ui, &p, ph::SHIELD_CHECK, "Procurar falhas conhecidas").clicked() {
+                            self.find_flaws(ui.ctx(), &name, false);
                         }
                         if text(v, "name") != "<none>" && theme::icon(ui, &p, ph::UPLOAD_SIMPLE, "Enviar para um Hub").clicked() {
                             let target = if self.own_hub().is_some() || text(&self.data, "account").is_empty() { dialogs::Target::Mine } else { dialogs::Target::DockerHub };

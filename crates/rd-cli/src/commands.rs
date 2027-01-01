@@ -5,6 +5,7 @@ pub mod compose;
 pub mod containers;
 pub mod create;
 pub mod files;
+pub mod flaws;
 pub mod images;
 pub mod inspect;
 pub mod networks;

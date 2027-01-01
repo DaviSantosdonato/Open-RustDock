@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::there::{GONE, MARK, PROJECT, VARIABLES};
 use super::{Copy, PLACE};
-use crate::args::{BuildArgs, Cmd, CommonRunArgs, ComposeArgs, ComposeCmd, CpArgs, KubeCmd, SecretCmd, TrustCmd};
+use crate::args::{BuildArgs, Cmd, CommonRunArgs, ComposeArgs, ComposeCmd, CpArgs, FlawsCmd, KubeCmd, SecretCmd, TrustCmd};
 use crate::context::Host;
 use crate::parse::{self, Source};
 
@@ -184,6 +184,7 @@ impl Errand {
                 }
                 Ok(())
             }
+            Cmd::Flaws(FlawsCmd::Update { de: Some(file), .. }) => self.carry_option(&["--de"], file),
             Cmd::Trust(TrustCmd::Sign { chave: Some(file), .. }) => {
                 // A chave que assina também não fica em um arquivo de lá.
                 if file != Path::new("-") {

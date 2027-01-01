@@ -41,6 +41,8 @@ pub enum Dialog {
     Group { name: String, team: String },
     /// A senha de alguém no Hub: primeiro a pergunta, depois a resposta.
     HubPassword { name: String, had: bool, given: Value },
+    /// As falhas de uma imagem; sem nada em `found`, ainda está procurando.
+    Flaws { image: String, found: Option<Result<Value, String>> },
     Confirm { title: String, text: String, yes: &'static str, payloads: Vec<Value> },
 }
 
@@ -58,6 +60,72 @@ pub fn suggested(image: &str, target: Target, account: &str) -> String {
         Target::Mine => name.into(),
         Target::DockerHub => format!("{}/{}", account.to_ascii_lowercase(), name.rsplit('/').next().unwrap_or(name)),
     }
+}
+
+/// O meio da janela de falhas. Devolve o que o botão faz, se houver.
+fn flaws(ui: &mut egui::Ui, p: &Palette, found: Option<&Result<Value, String>>) -> &'static str {
+    /// Mais do que isto ninguém lê em uma janela.
+    const MOST: usize = 300;
+    let found = match found {
+        None => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(theme::muted(p, "Procurando…"));
+            });
+            return "";
+        }
+        Some(Err(e)) => {
+            ui.add(egui::Label::new(theme::muted(p, e.as_str())).wrap());
+            return "";
+        }
+        Some(Ok(found)) => found,
+    };
+    if let Some(distro) = found["missing"].as_str() {
+        let about = format!("Falta a lista pública de falhas do {distro}, do projeto OSV. São uns {} MB, e a busca acontece neste computador: o que há nas suas imagens não sai daqui.", found["megabytes"]);
+        ui.add(egui::Label::new(theme::muted(p, about)).wrap());
+        return "Baixar e procurar";
+    }
+    let report = &found["report"];
+    let release = text(report, "release").trim_start_matches('v');
+    ui.label(theme::muted(p, format!("{} {release}   ·   {} pacotes   ·   lista de {}", text(found, "name"), report["packages"], when::ago(when::seconds(text(report, "date"))))));
+    // As que a distribuição não considera problema só aparecem no terminal.
+    let all: Vec<&Value> = report["flaws"].as_array().into_iter().flatten().filter(|f| f["level"] != "minimal").collect();
+    if all.is_empty() {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(ph::SEAL_CHECK).size(20.0).color(p.success));
+            ui.label(theme::strong("Nenhuma falha conhecida nos pacotes", 14.0));
+        });
+    } else {
+        ui.label(theme::strong(text(found, "summary"), 14.0));
+        egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).show(ui, |ui| {
+            for f in all.iter().take(MOST) {
+                let (name, fill, ink) = match text(f, "level") {
+                    "critical" => ("Crítica", p.danger_subtle, p.danger_ink),
+                    "high" => ("Alta", p.danger_subtle, p.danger_ink),
+                    "medium" => ("Média", p.active, p.text),
+                    "low" => ("Baixa", p.active, p.text2),
+                    _ => ("Sem nota", p.active, p.text2),
+                };
+                ui.horizontal(|ui| {
+                    theme::badge(ui, name, fill, ink);
+                    ui.label(theme::strong(text(f, "id"), 13.0));
+                    ui.add(egui::Label::new(theme::muted(p, format!("{} {}", text(f, "package"), text(f, "version")))).truncate());
+                });
+                let about = match text(f, "fixed") {
+                    "" => "Ainda sem conserto".to_string(),
+                    fixed => format!("Consertada na {fixed}"),
+                };
+                let about = if text(f, "about").is_empty() { about } else { format!("{about}. {}", text(f, "about")) };
+                ui.add(egui::Label::new(theme::note(p, about)).wrap());
+                ui.add_space(4.0);
+            }
+            if all.len() > MOST {
+                ui.label(theme::muted(p, format!("E mais {}. Veja todas com rustdock flaws check.", all.len() - MOST)));
+            }
+        });
+        ui.add(egui::Label::new(theme::note(p, "Para consertar, baixe a imagem de novo ou refaça a sua em cima de uma base mais nova.")).wrap());
+    }
+    if found["old"].is_number() { "Atualizar a lista" } else { "" }
 }
 
 impl NewContainer {
@@ -119,7 +187,7 @@ impl App {
         let frame = Frame::window(&ctx.style()).inner_margin(20);
         // Cada tipo de janela com o seu tamanho.
         let modal = egui::Modal::new(egui::Id::new(("dialog", std::mem::discriminant(&dialog)))).frame(frame).show(ctx, |ui| {
-            ui.set_width(440.0);
+            ui.set_width(if matches!(dialog, Dialog::Flaws { .. }) { 620.0 } else { 440.0 });
             ui.spacing_mut().item_spacing.y = 10.0;
             let confirm = match &mut dialog {
                 Dialog::Confirm { title, text, yes, .. } => {
@@ -188,6 +256,10 @@ impl App {
                     }
                     ui.add(egui::Label::new(theme::note(&p, "A pessoa só vê o que é da equipe dela. Vazio, só o que não é de nenhuma. O que ela já criou continua onde está.")).wrap());
                     "Salvar"
+                }
+                Dialog::Flaws { image, found } => {
+                    ui.label(theme::strong(format!("Falhas em {image}"), 18.0));
+                    flaws(ui, &p, found.as_ref())
                 }
                 Dialog::HubPassword { name, had, given } => {
                     ui.label(theme::strong(format!("Senha de {name} no Hub"), 18.0));
@@ -303,11 +375,11 @@ impl App {
                     _ => {
                         let typing = ui.memory(|m| m.focused().is_some());
                         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.any());
-                        theme::primary(ui, "", confirm).clicked() || (enter && !typing)
+                        !confirm.is_empty() && (theme::primary(ui, "", confirm).clicked() || (enter && !typing))
                     }
                 };
                 // Com a senha já feita, não há o que cancelar.
-                let made = matches!(dialog, Dialog::HubPassword { ref given, .. } if !given.is_null());
+                let made = matches!(dialog, Dialog::HubPassword { ref given, .. } if !given.is_null()) || matches!(dialog, Dialog::Flaws { .. });
                 close = theme::secondary(ui, &p, "", if made { "Fechar" } else { "Cancelar" }).clicked();
             });
         });
@@ -319,12 +391,19 @@ impl App {
         }
         // Clicar fora não joga no lixo o que a pessoa digitou.
         let leave = match dialog {
-            Dialog::Confirm { .. } => modal.should_close(),
+            Dialog::Confirm { .. } | Dialog::Flaws { .. } => modal.should_close(),
             _ => ctx.input(|i| i.key_pressed(egui::Key::Escape)),
         };
         if !close && !leave {
             self.dialog = Some(dialog);
         }
+    }
+
+    /// Abre a janela e procura. `update` baixa antes a lista mais nova.
+    pub fn find_flaws(&mut self, ctx: &egui::Context, image: &str, update: bool) {
+        self.open(Dialog::Flaws { image: image.into(), found: None });
+        let about = image.to_string();
+        self.ask(ctx, json!({"action": "flaws", "image": image, "update": update}), move |r| Message::Flaws(about, r));
     }
 
     fn submit(&mut self, ctx: &egui::Context, dialog: &Dialog) -> Result<(), String> {
@@ -371,6 +450,7 @@ impl App {
             Dialog::HubPassword { name, given, .. } if given.is_null() => {
                 self.ask(ctx, json!({"action": "team_password", "name": name}), Message::Password);
             }
+            Dialog::Flaws { image, .. } => self.find_flaws(ctx, image, true),
             Dialog::HubPassword { given, .. } => {
                 ctx.copy_text(text(given, "password").into());
                 self.say("Senha copiada", false);

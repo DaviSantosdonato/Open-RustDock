@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use rd_core::error::{Error, Result};
+use rd_core::flaws::{self, Report};
 use rd_core::oci::{ImageConfig, ImageManifest};
 use rd_core::reference::Reference;
 use rd_core::sign::{self, PrivateKey, PublicKey};
@@ -197,6 +198,25 @@ impl Engine {
         sign::keep(self.store.root(), &digest, &[signature])?;
         self.event("image", "sign", &reference.display(), [("name".to_string(), reference.display())].into());
         Ok(digest)
+    }
+
+    /// A imagem aberta em uma pasta, só para olhar: nada dela roda.
+    pub fn open_image(&self, image: &str, on_event: &mut dyn FnMut(ProgressEvent)) -> Result<PathBuf> {
+        let digest = match self.find_image(image) {
+            Ok(found) => found.1,
+            Err(_) => {
+                self.pull(image, None, on_event)?;
+                self.find_image(image)?.1
+            }
+        };
+        let version = self.store.version(&digest, None)?.unwrap_or(digest);
+        let (manifest, config) = self.store.load_image(&version)?;
+        self.store.materialize_rootfs(&manifest, &config)
+    }
+
+    /// As falhas conhecidas nos pacotes da imagem.
+    pub fn flaws(&self, image: &str, on_event: &mut dyn FnMut(ProgressEvent)) -> Result<Report> {
+        flaws::check(self.store.root(), &self.open_image(image, on_event)?)
     }
 
     /// Quem assinou a imagem, entre estas chaves.

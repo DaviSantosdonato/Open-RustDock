@@ -126,6 +126,9 @@ pub enum Cmd {
     /// Assina imagens, confere quem assinou e exige assinatura
     #[command(subcommand)]
     Trust(TrustCmd),
+    /// Procura falhas conhecidas nos pacotes das imagens
+    #[command(subcommand)]
+    Flaws(FlawsCmd),
     /// Redes de contêineres
     #[command(subcommand)]
     Network(NetworkCmd),
@@ -1622,6 +1625,38 @@ pub enum VolumeCmd {
         #[arg(short = 'f', long)]
         force: bool,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum FlawsCmd {
+    /// Procura as falhas de uma imagem, sem rodar nada dela
+    Check {
+        #[arg(value_name = "IMAGEM")]
+        image: String,
+        /// Mostra a partir desta gravidade: minima, baixa, media, alta ou critica
+        #[arg(long, value_name = "GRAVIDADE")]
+        nivel: Option<String>,
+        /// Só as que já têm uma versão com o conserto
+        #[arg(long)]
+        corrigidas: bool,
+        /// Termina com erro se sobrar alguma falha na lista
+        #[arg(long)]
+        reprovar: bool,
+        /// Sai em JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Baixa as listas de falhas (alpine, debian; sem dizer, todas)
+    Update {
+        #[arg(value_name = "DISTRIBUIÇÃO")]
+        distros: Vec<String>,
+        /// Usa um all.zip do OSV que já está neste computador
+        #[arg(long, value_name = "ARQUIVO")]
+        de: Option<PathBuf>,
+    },
+    /// Mostra as listas guardadas
+    #[command(alias = "list")]
+    Ls,
 }
 
 #[derive(Subcommand, Debug)]

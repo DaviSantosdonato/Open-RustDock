@@ -31,7 +31,7 @@ use clap::Parser;
 use rd_engine::{runtime, Engine};
 
 use args::{Cli, Cmd};
-use commands::{build, compose as compose_command, containers, create, files, images, inspect, networks, registry, secrets, service, system, trust, volumes, watch};
+use commands::{build, compose as compose_command, containers, create, files, flaws, images, inspect, networks, registry, secrets, service, system, trust, volumes, watch};
 
 fn main() {
     let code = run().unwrap_or_else(|e| {
@@ -185,6 +185,7 @@ fn obey(command: Cmd, context: Option<String>) -> Result<i32> {
         Cmd::Volume(c) => volumes::run(&engine()?, c),
         Cmd::Secret(c) => secrets::run(&engine()?, c),
         Cmd::Trust(c) => trust::run(&engine()?, c),
+        Cmd::Flaws(c) => flaws::run(&engine()?, c),
         Cmd::Network(c) => networks::run(&engine()?, c),
         Cmd::System(c) => system::run(&engine()?, c),
         Cmd::Info => system::info(&engine()?),
@@ -218,6 +219,7 @@ fn only_prints(command: &Cmd) -> bool {
             | Cmd::Compose(ComposeArgs { command: ComposeCmd::Ps { .. } | ComposeCmd::Logs { .. } | ComposeCmd::Config { .. } | ComposeCmd::Ls { .. } | ComposeCmd::Images { .. } | ComposeCmd::Volumes { .. } | ComposeCmd::Port { .. } | ComposeCmd::Top { .. } | ComposeCmd::Stats { .. } | ComposeCmd::Version { .. }, .. })
             | Cmd::Volume(VolumeCmd::Ls { .. } | VolumeCmd::Inspect { .. })
             | Cmd::Secret(args::SecretCmd::Ls { .. } | args::SecretCmd::Inspect { .. })
+            | Cmd::Flaws(args::FlawsCmd::Ls)
             | Cmd::Trust(args::TrustCmd::Ls | args::TrustCmd::Verify { .. })
             | Cmd::Network(NetworkCmd::Ls { .. } | NetworkCmd::Inspect { .. })
             | Cmd::Builder(BuilderCmd::Du)

@@ -7,6 +7,7 @@
 pub mod auth;
 pub mod digest;
 pub mod error;
+pub mod flaws;
 pub mod git;
 pub mod layer;
 pub mod oci;

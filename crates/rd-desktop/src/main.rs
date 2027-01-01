@@ -88,6 +88,8 @@ enum Message {
     Team(Result<Value, String>),
     /// A senha nova de alguém no Hub.
     Password(Result<Value, String>),
+    /// As falhas que a busca achou nesta imagem.
+    Flaws(String, Result<Value, String>),
     /// A pasta escolhida para a chave de alguém.
     #[cfg(windows)]
     Folder(std::path::PathBuf),
@@ -356,6 +358,14 @@ impl App {
                 Message::Hub(what, serial, result) => self.heard_hub(what, serial, result),
                 Message::Team(result) => self.heard_team(result),
                 Message::Password(result) => self.heard_password(result),
+                Message::Flaws(about, result) => {
+                    // Se a janela já fechou, ninguém espera a resposta.
+                    if let Some(Dialog::Flaws { image, found }) = &mut self.dialog {
+                        if *image == about {
+                            *found = Some(result);
+                        }
+                    }
+                }
                 #[cfg(windows)]
                 Message::Folder(path) => {
                     if let Some(Dialog::Person { folder, .. }) = &mut self.dialog {
@@ -729,6 +739,10 @@ mod tests {
             Dialog::Person { name: String::new(), role: "operador", team: "loja".into(), folder: "x".into(), renew: false },
             Dialog::Group { name: "ana".into(), team: "loja".into() },
             Dialog::HubPassword { name: "ana".into(), had: true, given: Value::Null },
+            Dialog::Flaws { image: "web".into(), found: None },
+            Dialog::Flaws { image: "web".into(), found: Some(Err("não deu".into())) },
+            Dialog::Flaws { image: "web".into(), found: Some(Ok(json!({"missing": "Debian", "megabytes": 100}))) },
+            Dialog::Flaws { image: "web".into(), found: Some(Ok(json!({"name": "Debian", "summary": "1 alta", "old": 9, "report": {"release": "12", "packages": 3, "date": "2026-12-30T00:00:00Z", "flaws": [{"id": "CVE-2026-1", "level": "high", "score": 7.5, "about": "Um problema", "package": "openssl", "version": "1", "fixed": "2"}, {"id": "CVE-2026-2", "level": "unknown", "score": null, "about": "", "package": "zlib", "version": "1", "fixed": ""}]}}))) },
             Dialog::HubPassword { name: "ana".into(), had: false, given: json!({"password": "rdh_0", "address": "10.0.0.5:5443", "print": "00"}) },
             Dialog::Person { name: "ana".into(), role: "", team: String::new(), folder: "x".into(), renew: true },
             app.sending("nginx:alpine", dialogs::Target::Mine),

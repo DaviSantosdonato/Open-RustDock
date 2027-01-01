@@ -74,6 +74,8 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 - [x] Registro de imagens próprio, neste computador (`rustdock hub`).
 - [x] Registro próprio para o time, na rede, com senha por pessoa e imagens separadas por equipe (`rustdock hub on --rede`).
 - [x] Imagens assinadas, e só as assinadas podendo rodar, se você quiser (`rustdock trust`).
+- [x] Busca de falhas conhecidas nos pacotes do Alpine e do Debian (`rustdock flaws`).
+- [ ] Busca de falhas no Ubuntu e nas bibliotecas de Node, Python e outras linguagens.
 - [ ] Regras de assinatura na tela do aplicativo, e as assinaturas sem chave do Sigstore.
 - [x] No Windows, outros computadores chegando ao time e ao Hub, com o aplicativo aberto.
 - [x] Usuários com papéis, chave própria para cada um e histórico de quem fez o quê (`rustdock team`).

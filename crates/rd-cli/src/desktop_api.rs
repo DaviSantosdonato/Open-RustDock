@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, Read, Write};
 use std::time::{Duration, Instant};
 
+use crate::commands::flaws;
 use crate::compose::{self, Say};
 use crate::hub::{self, Hub};
 use crate::team::{self, record, Role, Team, Who};
@@ -183,6 +184,12 @@ enum Request {
     HubKeep {
         image: String,
         name: String,
+    },
+    /// As falhas conhecidas de uma imagem. `update` baixa a lista antes.
+    Flaws {
+        image: String,
+        #[serde(default)]
+        update: bool,
     },
     HubSign {
         image: String,
@@ -693,6 +700,18 @@ fn execute(request: Request) -> Result<Value> {
             required(&image, "imagem")?;
             hub::turn_on(&engine, &hub::Wish::default())?;
             json!({"message": format!("Guardada em {}", hub::push(&engine, &image, &name, &mut Progress::default().sink())?)})
+        }
+        Request::Flaws { image, update } => {
+            let needs = rd_core::flaws::needs(&engine.open_image(&image, &mut |_| {})?)?;
+            if update {
+                flaws::update(&engine, needs, None)?;
+            }
+            if rd_core::flaws::info(engine.store.root(), needs).is_none() {
+                json!({"missing": needs.name(), "megabytes": needs.megabytes()})
+            } else {
+                let report = engine.flaws(&image, &mut |_| {})?;
+                json!({"name": needs.name(), "megabytes": needs.megabytes(), "summary": flaws::summary(&report, rd_core::flaws::Level::Low), "old": flaws::old(&report.date), "report": report})
+            }
         }
         Request::HubSign { image } => {
             // Assina-se o que já está aqui; o que outra pessoa guardou vem antes.
