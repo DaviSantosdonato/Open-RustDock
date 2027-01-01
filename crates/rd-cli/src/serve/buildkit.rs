@@ -20,6 +20,7 @@ use tokio::sync::{oneshot, watch};
 
 use super::http::{Conn, Request};
 use super::{wrong, Api};
+use crate::team::{record, Who};
 use grpc::{accept, fault, runtime, Input, Output, Result, NOT_FOUND, UNIMPLEMENTED, UNKNOWN};
 use session::Session;
 use wire::*;
@@ -165,6 +166,7 @@ async fn inner_session(hub: &Hub, id: String, input: &mut Input, output: &mut Ou
 
 /// `/grpc`: os pedidos de quem constrói.
 pub fn control(api: &Arc<Api>, r: &Request, c: &mut Conn) -> anyhow::Result<()> {
+    let who = Arc::new(c.who.clone());
     let stream = upgrade(r, c)?;
     runtime().block_on(async move {
         let (from, mut to) = tokio::net::UnixStream::from_std(stream)?.into_split();
@@ -179,26 +181,26 @@ pub fn control(api: &Arc<Api>, r: &Request, c: &mut Conn) -> anyhow::Result<()> 
         builder.initial_window_size(1 << 20).initial_connection_window_size(4 << 20);
         let Ok(mut conn) = builder.handshake::<_, Bytes>(stream).await else { return Ok(()) };
         while let Some(Ok((request, respond))) = conn.accept().await {
-            tokio::spawn(answer(api.clone(), request, respond));
+            tokio::spawn(answer(api.clone(), who.clone(), request, respond));
         }
         Ok(())
     })
 }
 
-async fn answer(api: Arc<Api>, request: http::Request<h2::RecvStream>, mut respond: SendResponse<Bytes>) {
+async fn answer(api: Arc<Api>, who: Arc<Who>, request: http::Request<h2::RecvStream>, mut respond: SendResponse<Bytes>) {
     let method = request.uri().path().trim_start_matches('/').to_string();
     let header = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok()).map(String::from);
     let id = header("buildkit-controlapi-buildid").or_else(|| header("x-docker-expose-session-uuid")).unwrap_or_default();
     let mut input = Input::new(request.into_body());
     let Ok(mut output) = accept(&mut respond) else { return };
-    let result = route(&api, &method, &id, &mut input, &mut output).await;
+    let result = route(&api, &who, &method, &id, &mut input, &mut output).await;
     output.end(result);
 }
 
-async fn route(api: &Arc<Api>, method: &str, id: &str, input: &mut Input, output: &mut Output) -> Result<()> {
+async fn route(api: &Arc<Api>, who: &Arc<Who>, method: &str, id: &str, input: &mut Input, output: &mut Output) -> Result<()> {
     let hub = &api.buildkit;
     match method {
-        "moby.buildkit.v1.Control/Solve" => solve(api, input.one().await?, output).await,
+        "moby.buildkit.v1.Control/Solve" => solve(api, who, input.one().await?, output).await,
         "moby.buildkit.v1.Control/Session" => inner_session(hub, id.into(), input, output).await,
         "moby.buildkit.v1.Control/Status" => {
             let request: StatusRequest = input.one().await?;
@@ -237,7 +239,7 @@ async fn route(api: &Arc<Api>, method: &str, id: &str, input: &mut Input, output
                 let built = Some(Ref { id: "antes".into() });
                 return output.send(&BuildResponse { result: Some(Outcome { built, metadata: HashMap::new() }) }).await;
             }
-            let exported = work(api, &build, request.attrs, output).await?;
+            let exported = work(api, who, &build, request.attrs, output).await?;
             *lock(&build.exported) = exported;
             let built = Some(Ref { id: build.request.id.clone() });
             output.send(&BuildResponse { result: Some(Outcome { built, metadata: HashMap::new() }) }).await
@@ -256,7 +258,15 @@ async fn route(api: &Arc<Api>, method: &str, id: &str, input: &mut Input, output
 }
 
 /// Fica aberto até o fim do build. Se quem pediu desistir, o build para.
-async fn solve(api: &Arc<Api>, request: SolveRequest, output: &mut Output) -> Result<()> {
+async fn solve(api: &Arc<Api>, who: &Arc<Who>, request: SolveRequest, output: &mut Output) -> Result<()> {
+    let names = request.exporters.iter().map(|e| &e.attrs).chain([&request.old_exporter_attrs]).filter_map(|a| a.get("name").cloned()).collect::<Vec<_>>().join(", ");
+    let result = attempt(api, who, request, output).await;
+    let why = result.as_ref().err().map_or(String::new(), |e| e.text.clone());
+    record::write(api.engine.store.root(), who, "construir imagem", &names, if result.is_ok() { "ok" } else { "erro" }, &why);
+    result
+}
+
+async fn attempt(api: &Arc<Api>, who: &Arc<Who>, request: SolveRequest, output: &mut Output) -> Result<()> {
     let hub = api.buildkit.clone();
     let (tell, mut told) = oneshot::channel();
     let id = request.id.clone();
@@ -288,7 +298,7 @@ async fn solve(api: &Arc<Api>, request: SolveRequest, output: &mut Output) -> Re
     } else {
         // Sem ninguém no meio: o próprio pedido traz o Dockerfile.
         let attrs = build.request.attrs.clone();
-        work(api, &build, attrs, output).await.map(|exported| *lock(&build.exported) = exported)
+        work(api, who, &build, attrs, output).await.map(|exported| *lock(&build.exported) = exported)
     };
     build.stop.store(result.is_err(), Ordering::SeqCst);
     build.finish(Ok(()));
@@ -299,12 +309,12 @@ async fn solve(api: &Arc<Api>, request: SolveRequest, output: &mut Output) -> Re
 }
 
 /// Constrói em uma thread comum, porque os passos esperam uns pelos outros.
-async fn work(api: &Arc<Api>, build: &Arc<Build>, attrs: HashMap<String, String>, output: &mut Output) -> Result<HashMap<String, String>> {
+async fn work(api: &Arc<Api>, who: &Arc<Who>, build: &Arc<Build>, attrs: HashMap<String, String>, output: &mut Output) -> Result<HashMap<String, String>> {
     let session = api.buildkit.session(&build.request.session).await?;
     let (tell, mut told) = oneshot::channel();
-    let (api, its) = (api.clone(), build.clone());
+    let (api, its, who) = (api.clone(), build.clone(), who.clone());
     std::thread::spawn(move || {
-        let _ = tell.send(run::run(&api.engine, session, &its, &attrs));
+        let _ = tell.send(run::run(api.engine_for(&who), session, &its, &attrs));
     });
     let gone = |_| fault(UNKNOWN, "o build parou no meio");
     let result = tokio::select! {

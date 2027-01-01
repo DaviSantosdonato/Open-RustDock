@@ -24,6 +24,9 @@ pub struct Engine {
     /// Tamanhos medidos há pouco. O aplicativo pergunta a cada segundo, e
     /// percorrer um volume grande toda vez esquentaria o computador.
     sizes: Mutex<HashMap<PathBuf, (Instant, u64)>>,
+    /// Trabalha para alguém do time: não usa as contas guardadas aqui, e o
+    /// build não alcança a rede do computador.
+    pub guest: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -96,7 +99,12 @@ impl Engine {
     }
 
     fn with_store(store: Store) -> Result<Self> {
-        Ok(Engine { registry: RegistryClient::new(store.clone())?, store, sizes: Mutex::default() })
+        Ok(Engine { registry: RegistryClient::new(store.clone())?, store, sizes: Mutex::default(), guest: false })
+    }
+
+    /// O mesmo motor, a serviço de outra pessoa.
+    pub fn for_guest(&self) -> Result<Engine> {
+        Ok(Engine { registry: RegistryClient::with_logins(self.store.clone(), Default::default())?, store: self.store.clone(), sizes: Mutex::default(), guest: true })
     }
 
     pub(crate) fn recent_size(&self, path: &Path) -> u64 {
@@ -128,9 +136,9 @@ impl Engine {
 
     /// Um motor igual a este, com um login a mais que não fica guardado.
     pub fn with_login(&self, registry: &str, user: &str, pass: &str) -> Result<Engine> {
-        let mut logins = self.store.load_auth()?;
+        let mut logins = if self.guest { Default::default() } else { self.store.load_auth()? };
         logins.set(registry, user, pass);
-        Ok(Engine { registry: RegistryClient::with_logins(self.store.clone(), logins)?, store: self.store.clone(), sizes: Mutex::default() })
+        Ok(Engine { registry: RegistryClient::with_logins(self.store.clone(), logins)?, store: self.store.clone(), sizes: Mutex::default(), guest: self.guest })
     }
 
     /// Só confere, sem guardar.

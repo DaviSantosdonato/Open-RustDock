@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use crate::compose::{self, Say};
 use crate::hub::{self, Hub};
+use crate::team::{self, record, Role, Team, Who};
 
 const VERSION: u32 = 1;
 /// Cabe o maior texto que a tela deixa editar.
@@ -184,6 +185,34 @@ enum Request {
         tag: String,
     },
     HubPrune {},
+    /// Sem dizer, fica como estava: na rede ou só aqui.
+    TeamOn {
+        #[serde(default)]
+        open: Option<bool>,
+    },
+    TeamOff {},
+    /// A pasta é onde fica a chave da pessoa.
+    TeamAdd {
+        name: String,
+        role: Role,
+        folder: String,
+    },
+    TeamRole {
+        name: String,
+        role: Role,
+    },
+    TeamRenew {
+        name: String,
+        folder: String,
+    },
+    TeamBlock {
+        name: String,
+        blocked: bool,
+    },
+    TeamRemove {
+        name: String,
+    },
+    TeamHistory {},
     KubeOn {},
     KubeOff {},
     /// Apaga tudo do cluster, com os volumes.
@@ -343,6 +372,7 @@ fn snapshot(engine: &Engine) -> Result<Value> {
         "networks": engine.list_networks()?,
         "kube": cluster(engine, &containers),
         "hub": Hub::of(engine).view()?,
+        "team": Team::of(engine).view()?,
         // Quem entrou no Docker Hub. A senha não sai do motor.
         "account": engine.store.load_auth()?.get(rd_core::reference::DOCKER_HUB).map_or(String::new(), |a| a.0),
     }))
@@ -406,7 +436,7 @@ fn terminal(engine: &Engine, id: &str, rows: u16, cols: u16) -> Result<Value> {
     let (mut ours, theirs) = open_terminal()?;
     set_size(&ours, rows.max(2), cols.max(2));
     let mut cmd = std::process::Command::new("/proc/self/exe");
-    cmd.args(["exec", "-it", "-e", "TERM=xterm-256color", id, "/bin/sh", "-c", SHELL]).env("RUSTDOCK_HOME", engine.store.root());
+    cmd.env(record::TOLD, "1").args(["exec", "-it", "-e", "TERM=xterm-256color", id, "/bin/sh", "-c", SHELL]).env("RUSTDOCK_HOME", engine.store.root());
     own_session(&mut cmd, true);
     let mut child = cmd.stdin(theirs.try_clone()?).stdout(theirs.try_clone()?).stderr(theirs).spawn()?;
     drop(cmd);
@@ -647,6 +677,36 @@ fn execute(request: Request) -> Result<Value> {
             json!({"message": format!("{name}:{tag} apagada do seu Hub")})
         }
         Request::HubPrune {} => json!({"message": format!("{} liberados", rd_engine::util::human_size(Hub::of(&engine).prune()?))}),
+        Request::TeamOn { open } => {
+            let config = team::turn_on(&engine, team::Wish { open, ..Default::default() })?;
+            json!({"message": format!("O time já entra pela porta {}", config.port)})
+        }
+        Request::TeamOff {} => {
+            team::turn_off(&engine)?;
+            json!({"message": "Entrada desligada. As pessoas continuam guardadas"})
+        }
+        Request::TeamAdd { name, role, folder } => {
+            required(&folder, "pasta")?;
+            let made = Team::of(&engine).add(name.trim(), role, team::DAYS, folder.as_ref())?;
+            json!({"message": key_ready(&made)})
+        }
+        Request::TeamRenew { name, folder } => {
+            required(&folder, "pasta")?;
+            json!({"message": format!("{}. A antiga parou de valer", key_ready(&Team::of(&engine).renew(&name, team::DAYS, folder.as_ref())?))})
+        }
+        Request::TeamRole { name, role } => {
+            Team::of(&engine).edit(&name, |u| u.role = role)?;
+            json!({"message": format!("{name} agora é {}", role.name())})
+        }
+        Request::TeamBlock { name, blocked } => {
+            Team::of(&engine).edit(&name, |u| u.blocked = blocked)?;
+            json!({"message": if blocked { format!("{name} não entra mais") } else { format!("{name} pode entrar de novo") }})
+        }
+        Request::TeamRemove { name } => {
+            Team::of(&engine).remove(&name)?;
+            json!({"message": format!("{name} não faz mais parte do time")})
+        }
+        Request::TeamHistory {} => json!(record::last(engine.store.root(), 200, |_| true)),
         Request::KubeOn {} => json!({"message": kube::turn_on(&engine, None, None, None)?}),
         Request::KubeOff {} => {
             kube::turn_off(&engine)?;
@@ -681,7 +741,35 @@ fn execute(request: Request) -> Result<Value> {
     })
 }
 
-fn read_request() -> Result<Request> {
+fn key_ready(folder: &std::path::Path) -> String {
+    format!("A chave está na pasta {}, com um LEIA-ME", folder.file_name().unwrap_or_default().to_string_lossy())
+}
+
+/// Atende e anota no histórico o que muda alguma coisa.
+fn attend(request: Value) -> Result<Value> {
+    let told = record::clicked(&request);
+    let request = serde_json::from_value(request)?;
+    let Some((what, mut on)) = told else { return execute(request) };
+    let store = rd_core::auth::default_home();
+    // O aplicativo só conhece o ID, que não diz nada a quem lê depois.
+    let (id, rest) = on.split_once(':').map_or((on.as_str(), String::new()), |(id, rest)| (id, format!(":{rest}")));
+    if let Some(found) = Engine::open().ok().and_then(|e| e.get_container(id).ok()).filter(|c| c.config.id == id) {
+        on = found.config.name + &rest;
+    }
+    let note = |result: &str, why: &str| record::write(&store, &Who::here("aplicativo"), what, &on, result, why);
+    if matches!(request, Request::Terminal { .. }) {
+        note("começou", "");
+        return execute(request);
+    }
+    let result = execute(request);
+    match &result {
+        Ok(_) => note("ok", ""),
+        Err(e) => note("erro", &crate::output::explain(e)),
+    }
+    result
+}
+
+fn read_request() -> Result<Value> {
     let mut bytes = Vec::new();
     std::io::stdin().lock().take(MAX_REQUEST + 1).read_until(b'\n', &mut bytes)?;
     if bytes.len() as u64 > MAX_REQUEST {
@@ -691,7 +779,7 @@ fn read_request() -> Result<Request> {
 }
 
 pub fn run() -> Result<i32> {
-    let result = read_request().and_then(execute);
+    let result = read_request().and_then(attend);
     let (response, code) = match result {
         Ok(data) => (json!({"version": VERSION, "ok": true, "data": data}), 0),
         Err(e) => (

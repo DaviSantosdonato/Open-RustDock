@@ -18,6 +18,7 @@ mod markdown;
 mod script;
 mod settings;
 mod shell;
+mod team;
 mod terminal;
 mod theme;
 mod when;
@@ -44,6 +45,7 @@ enum Page {
     Volumes,
     Networks,
     Kubernetes,
+    Team,
     Settings,
 }
 
@@ -80,6 +82,11 @@ enum Message {
     Done(u64, Result<Value, String>),
     /// O que o Docker Hub respondeu.
     Hub(hub::Ask, u64, Result<Value, String>),
+    /// O histórico do time.
+    Team(Result<Value, String>),
+    /// A pasta escolhida para a chave de alguém.
+    #[cfg(windows)]
+    Folder(std::path::PathBuf),
     /// Algo para o contêiner que está aberto na tela.
     Heard(u64, Heard),
     /// Um arquivo do computador para uma pasta do contêiner.
@@ -109,6 +116,7 @@ struct App {
     /// A aba aberta na página do Kubernetes.
     view: kube::View,
     hub: hub::Model,
+    team: team::Model,
     search: String,
     /// A busca do topo, que procura em tudo.
     find: String,
@@ -186,6 +194,7 @@ impl App {
             page: Page::Containers,
             view: kube::View::Pods,
             hub: hub::Model::default(),
+            team: team::Model::default(),
             search: String::new(),
             find: String::new(),
             finding: false,
@@ -341,6 +350,13 @@ impl App {
                     }
                 }
                 Message::Hub(what, serial, result) => self.heard_hub(what, serial, result),
+                Message::Team(result) => self.heard_team(result),
+                #[cfg(windows)]
+                Message::Folder(path) => {
+                    if let Some(Dialog::Person { folder, .. }) = &mut self.dialog {
+                        *folder = path.display().to_string();
+                    }
+                }
                 Message::Heard(serial, heard) => {
                     if let Some(e) = heard.trouble().map(String::from) {
                         self.say(e, true);
@@ -627,6 +643,7 @@ mod tests {
             "networks": [{"name": "bridge", "builtin": true, "subnet": "172.17.0.0/16"}, {"name": "loja"}],
             "account": "eu",
             "hub": {"state": "on", "address": "localhost:5000", "size": 7, "loose": 3, "repos": [{"name": "loja", "tags": [{"name": "1", "size": 5}]}]},
+            "team": {"state": "on", "port": 2376, "open": false, "history": 1, "users": [{"name": "ana", "role": "operador", "until": "2027-12-31"}, {"name": "rui", "role": "leitor", "blocked": true, "until": "2027-12-31"}]},
             "kube": {
                 "state": "on", "address": "https://127.0.0.1:6443",
                 "pods": [{"name": "web-1", "ns": "default", "status": "Running", "ready": 1, "wanted": 1, "restarts": 0, "container": "a"}, {"name": "x", "ns": "a", "status": "CrashLoopBackOff"}],
@@ -639,7 +656,7 @@ mod tests {
         app.measure(usage(2));
         for data in [Value::Null, full] {
             app.data = data;
-            for page in [Page::Containers, Page::Images, Page::Volumes, Page::Networks, Page::Kubernetes, Page::Settings] {
+            for page in [Page::Containers, Page::Images, Page::Volumes, Page::Networks, Page::Kubernetes, Page::Team, Page::Settings] {
                 app.go(page);
                 show(&mut app);
             }
@@ -655,6 +672,16 @@ mod tests {
         app.pretend_hub(false, false);
         for state in ["off", "waiting", "error"] {
             app.data["hub"]["state"] = json!(state);
+            show(&mut app);
+        }
+        app.page = Page::Team;
+        for state in ["on", "off", "waiting", "error"] {
+            app.data["team"]["state"] = json!(state);
+            show(&mut app);
+        }
+        app.team.tab = team::Tab::Past;
+        for past in [Err("x".into()), Ok(json!([])), Ok(json!([{"who": "ana", "at": "2026-12-31T00:00:00Z", "what": "parar contêiner", "on": "web", "result": "negado", "why": "é leitor"}, {"result": "ok"}]))] {
+            app.heard_team(past);
             show(&mut app);
         }
         app.page = Page::Kubernetes;
@@ -694,6 +721,8 @@ mod tests {
             Dialog::New(Box::new(NewContainer { env: "A=".into(), ..Default::default() })),
             Dialog::Name { title: "t", label: "l", hint: "h", action: "pull", value: String::new() },
             Dialog::login(),
+            Dialog::Person { name: String::new(), role: "administrador", folder: "x".into(), renew: false },
+            Dialog::Person { name: "ana".into(), role: "", folder: "x".into(), renew: true },
             app.sending("nginx:alpine", dialogs::Target::Mine),
             app.sending("", dialogs::Target::DockerHub),
             Dialog::Confirm { title: "t".into(), text: "x".into(), yes: "s", payloads: vec![] },

@@ -39,8 +39,19 @@ fn find(api: &Api, id: &str) -> Result<Arc<Exec>> {
     api.execs.lock().unwrap().get(id).cloned().ok_or_else(|| wrong(404, format!("não há execução com o ID {id}")))
 }
 
+/// O contêiner e se foi pedido com todos os poderes.
+pub fn about(api: &Api, id: &str) -> Result<(String, bool)> {
+    let exec = find(api, id)?;
+    Ok((exec.container.clone(), exec.yes("Privileged")))
+}
+
 pub fn create(api: &Api, container: &str, c: &mut Conn) -> Result<()> {
     let config = c.body()?;
+    // Só o nome do programa: o resto pode ter uma senha.
+    c.note = format!("{}: {}", container, texts(&config, "Cmd").first().map_or("", String::as_str));
+    if config["Privileged"].as_bool() == Some(true) && !super::permit::is_free(&c.who) {
+        return Err(wrong(403, "só um administrador pode usar --privileged"));
+    }
     let rec = api.engine.get_container(container)?;
     if rec.state.status != Status::Running {
         let why = if rec.state.status == Status::Paused { "está pausado" } else { "não está em execução" };
@@ -49,6 +60,7 @@ pub fn create(api: &Api, container: &str, c: &mut Conn) -> Result<()> {
     if texts(&config, "Cmd").is_empty() {
         return Err(wrong(400, "falta o comando"));
     }
+    c.note = format!("{}: {}", rec.config.name, texts(&config, "Cmd")[0]);
     let id = rd_core::store::random_hex(32);
     let exec = Exec { id: id.clone(), container: rec.config.id, config, now: Mutex::default() };
     let mut all = api.execs.lock().unwrap();
@@ -68,12 +80,12 @@ impl Exec {
 
     fn command(&self, api: &Api, tty: bool) -> Command {
         let mut cmd = Command::new("/proc/self/exe");
-        cmd.arg("exec").env("RUSTDOCK_HOME", api.engine.store.root());
+        cmd.arg("exec").env("RUSTDOCK_HOME", api.engine.store.root()).env(crate::team::record::TOLD, "1");
         for env in texts(&self.config, "Env") {
-            cmd.arg("--env").arg(env);
+            cmd.arg(format!("--env={env}"));
         }
         for (flag, name) in [("--workdir", "WorkingDir"), ("--user", "User")] {
-            cmd.args(text(&self.config, name).iter().flat_map(|v| [flag, v]));
+            cmd.args(text(&self.config, name).map(|v| format!("{flag}={v}")));
         }
         cmd.args(self.yes("Privileged").then_some("--privileged")).args(tty.then_some("--tty"));
         cmd.arg(&self.container).args(texts(&self.config, "Cmd"));

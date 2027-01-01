@@ -157,9 +157,10 @@ pub fn take(socket: &Path, until: Until, meanwhile: impl FnOnce()) -> Result<Tur
     Ok(Turn { listener: listen(socket)?, lock: turn, app_open })
 }
 
-/// Um contêiner que fala com o motor, ou o Hub próprio, que mora nele.
+/// Um contêiner que fala com o motor, ou o Hub próprio e a porta do time, que
+/// moram nele.
 fn someone_needs(engine: &Engine, socket: &Path) -> bool {
-    if crate::hub::Hub::of(engine).config().on {
+    if crate::hub::Hub::of(engine).config().on || crate::team::Team::of(engine).config().on {
         return true;
     }
     let uses = |m: &rd_engine::container::MountSpec| m.kind == "bind" && socket.as_os_str() == m.source.as_str();

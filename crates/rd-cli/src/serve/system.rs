@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use super::create::{text, texts};
 use super::http::{gone, Conn, Request};
-use super::{filters, name, wrong, Api, API, API_MIN};
+use super::{filters, permit, wrong, Api, API, API_MIN};
 
 /// O construtor que temos é o antigo do Docker.
 const ABOUT: [(&str, &str); 5] = [("Docker-Experimental", "false"), ("Ostype", "linux"), ("Builder-Version", "2"), ("Swarm", "inactive"), ("Cache-Control", "no-cache")];
@@ -111,7 +111,7 @@ pub fn login(api: &Api, c: &mut Conn) -> Result<()> {
     let body = c.body()?;
     let server = text(&body, "serveraddress").unwrap_or_else(|| "docker.io".into());
     let field = |name: &str| text(&body, name).unwrap_or_default();
-    match api.engine.check_login(&server, &field("username"), &field("password")) {
+    match api.engine_for(&c.who).check_login(&server, &field("username"), &field("password")) {
         Ok(()) => Ok(c.json(200, &json!({"Status": "Login Succeeded", "IdentityToken": ""}))?),
         Err(e) => Err(wrong(401, e.to_string())),
     }
@@ -125,6 +125,8 @@ pub fn networks(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
 
 pub fn create_network(api: &Api, c: &mut Conn) -> Result<()> {
     let body = c.body()?;
+    c.note = text(&body, "Name").unwrap_or_default();
+    permit::labels(&c.who, &body["Labels"])?;
     if let Some(driver) = text(&body, "Driver").filter(|d| d != "bridge" && d != "default") {
         return Err(wrong(400, format!("rede do tipo {driver} ainda não funciona; use bridge")));
     }
@@ -151,19 +153,26 @@ pub fn fixed(end: &Value) -> Result<Fixed> {
 
 pub fn connect(api: &Api, network: &str, c: &mut Conn) -> Result<()> {
     let body = c.body()?;
-    api.engine.connect_network(network, name(&text(&body, "Container").unwrap_or_default()), &texts(&body["EndpointConfig"], "Aliases"), &fixed(&body["EndpointConfig"])?)?;
+    let container = text(&body, "Container").unwrap_or_default();
+    c.note = format!("{container} em {network}");
+    let container = permit::touch(&api.engine, &c.who, &container)?;
+    api.engine.connect_network(network, &container, &texts(&body["EndpointConfig"], "Aliases"), &fixed(&body["EndpointConfig"])?)?;
     Ok(c.empty(200)?)
 }
 
 pub fn disconnect(api: &Api, network: &str, c: &mut Conn) -> Result<()> {
     let body = c.body()?;
-    api.engine.disconnect_network(network, name(&text(&body, "Container").unwrap_or_default()))?;
+    let container = text(&body, "Container").unwrap_or_default();
+    c.note = format!("{container} de {network}");
+    let container = permit::touch(&api.engine, &c.who, &container)?;
+    api.engine.disconnect_network(network, &container)?;
     Ok(c.empty(200)?)
 }
 
 pub fn prune_networks(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
     let fits: Vec<String> = api.engine.filter_networks(&filters(r)?)?.into_iter().map(|n| n.name).collect();
-    let unused = api.engine.filter_networks(&Filters::from_words(&["dangling=true".into()])?)?;
+    let mut unused = api.engine.filter_networks(&Filters::from_words(&["dangling=true".into()])?)?;
+    unused.retain(|n| permit::is_free(&c.who) || permit::labels(&c.who, &json!(n.labels)).is_ok());
     let removed: Vec<String> = unused.into_iter().map(|n| n.name).filter(|n| fits.contains(n) && api.engine.remove_network(n).is_ok()).collect();
     Ok(c.json(200, &json!({"NetworksDeleted": removed}))?)
 }
@@ -176,6 +185,8 @@ pub fn volumes(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
 
 pub fn create_volume(api: &Api, c: &mut Conn) -> Result<()> {
     let body = c.body()?;
+    c.note = text(&body, "Name").unwrap_or_default();
+    permit::labels(&c.who, &body["Labels"])?;
     if text(&body, "Driver").is_some_and(|d| d != "local") || body["DriverOpts"].as_object().is_some_and(|o| !o.is_empty()) {
         return Err(wrong(400, "só volumes locais, sem opções, funcionam por enquanto"));
     }

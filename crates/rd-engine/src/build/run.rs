@@ -66,6 +66,9 @@ impl Builder<'_> {
         if !matches!(network, "default" | "host" | "none") {
             return Err(ins.fail(format!("--network={network} não existe; use none, host ou default")));
         }
+        if network == "host" && self.engine.guest {
+            return Err(ins.fail("só um administrador pode construir com a rede do computador"));
+        }
         let alone = network == "none";
         if ins.flag("security").is_some_and(|s| s != "sandbox") {
             return Err(ins.fail("--security=insecure não é aceito"));

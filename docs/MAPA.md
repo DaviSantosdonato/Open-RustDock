@@ -68,7 +68,8 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 - [ ] Segredos e configurações guardados com criptografia.
 - [x] Registro de imagens próprio, neste computador (`rustdock hub`).
 - [ ] Registro próprio para o time, na rede, com senha, assinatura e busca de falhas conhecidas.
-- [ ] Usuários, equipes, permissões, login da empresa (OIDC e LDAP) e histórico de quem fez o quê.
+- [x] Usuários com papéis, chave própria para cada um e histórico de quem fez o quê (`rustdock team`).
+- [ ] Equipes separadas, cada uma com os seus contêineres, e login da empresa (OIDC e LDAP).
 - [x] Aguenta centenas de contêineres, programas mortos no meio, cadastro estragado e disco cheio (`testes/carga.sh` e `testes/quedas.sh`).
 - [ ] Teste com queda de energia de verdade e dias seguidos de uso.
 - [x] Métricas no formato do Prometheus.

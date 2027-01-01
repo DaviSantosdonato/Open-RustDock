@@ -13,7 +13,7 @@ use rd_engine::util::parse_when;
 use serde_json::{json, Value};
 
 use super::http::{gone, Conn, Request};
-use super::{create, exec, filters, name, wait, wrong, Api};
+use super::{create, exec, filters, name, permit, wait, wrong, Api};
 use crate::commands::containers::tail;
 
 const RAW: &str = "application/vnd.docker.raw-stream";
@@ -37,7 +37,7 @@ pub fn list(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
 
 pub fn prune(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
     let f = filters(r)?;
-    let go: Vec<String> = api.engine.filter_containers(true, &f)?.into_iter().map(|x| x.config.id).collect();
+    let go: Vec<String> = api.engine.filter_containers(true, &f)?.into_iter().filter(|x| permit::is_free(&c.who) || !permit::is_strong(&x.config)).map(|x| x.config.id).collect();
     let (removed, freed) = api.engine.prune_containers(&|x| !go.contains(&x.config.id))?;
     Ok(c.json(200, &json!({"ContainersDeleted": removed, "SpaceReclaimed": freed}))?)
 }
@@ -50,6 +50,7 @@ pub fn commit(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
         changes: r.all("changes"),
         pause: r.q("pause").is_empty() || r.yes("pause"),
     };
+    c.note = format!("{} em {}", r.q("container"), options.name.clone().unwrap_or_default());
     let id = api.engine.commit_container(name(r.q("container")), &options)?;
     Ok(c.json(201, &json!({"Id": format!("sha256:{id}")}))?)
 }
@@ -58,7 +59,12 @@ pub fn one(api: &Api, r: &Request, c: &mut Conn, method: &str, id: &str, what: &
     let e = &api.engine;
     let time = |name: &str| r.q(name).parse::<i64>().ok().map(|t| if t < 0 { u64::from(u32::MAX) } else { t as u64 });
     match (method, what) {
-        ("GET", "json") => return Ok(c.json(200, &e.container_view(&e.get_container(id)?))?),
+        ("GET", "json") => {
+            let rec = e.get_container(id)?;
+            let mut view = e.container_view(&rec);
+            permit::hide_container(&c.who, &rec.config, &mut view);
+            return Ok(c.json(200, &view)?);
+        }
         ("GET", "logs") => return logs(api, id, r, c),
         ("GET", "stats") => return stats(api, id, r, c),
         ("GET", "top") => {

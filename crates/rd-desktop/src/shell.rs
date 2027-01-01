@@ -41,6 +41,7 @@ impl App {
                 Page::Volumes => self.volumes(ui),
                 Page::Networks => self.networks(ui),
                 Page::Kubernetes => self.kubernetes(ui, ctx),
+                Page::Team => self.team_page(ui, ctx),
                 Page::Settings => self.settings(ui, ctx),
             });
         });
@@ -151,6 +152,7 @@ impl App {
             (Page::Volumes, ph::HARD_DRIVES, "Volumes"),
             (Page::Networks, ph::SHARE_NETWORK, "Redes"),
             (Page::Kubernetes, ph::STEERING_WHEEL, "Kubernetes"),
+            (Page::Team, ph::USERS_THREE, "Time"),
         ] {
             if theme::nav(ui, &p, icon, name, self.page == page, narrow).clicked() {
                 self.go(page);

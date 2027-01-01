@@ -108,14 +108,7 @@ impl Config {
 }
 
 /// Só o dono lê: a chave do cluster está lá dentro.
-fn keep_secret(file: &Path, bytes: &[u8]) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = file.parent().context("arquivo sem pasta")?;
-    std::fs::create_dir_all(dir)?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-    write_atomic(file, bytes)?;
-    Ok(std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600))?)
-}
+use crate::team::keep_secret;
 
 /// Como o cluster está, para quem pergunta de fora.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -335,7 +328,7 @@ impl Cluster {
             ensure_pause(&self.engine).map_err(|e| Trouble("CreateContainerError", crate::output::explain(&e)))?;
         }
         let mut warnings = Vec::new();
-        let made = crate::serve::create::options(&self.engine, Some(name.into()), None, body, &mut warnings).and_then(|o| Ok(self.engine.create_container(o)?));
+        let made = crate::serve::create::options(&self.engine, true, Some(name.into()), None, body, &mut warnings).and_then(|o| Ok(self.engine.create_container(o)?));
         let made = made.map_err(|e| Trouble("CreateContainerError", crate::output::explain(&e)))?;
         if let Err(e) = self.engine.start_container(&made.config.id) {
             let _ = self.engine.remove_container(&made.config.id, true, true);

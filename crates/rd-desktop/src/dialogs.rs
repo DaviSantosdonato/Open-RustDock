@@ -35,6 +35,8 @@ pub enum Dialog {
     Name { title: &'static str, label: &'static str, hint: &'static str, action: &'static str, value: String },
     Login { user: String, password: String },
     Send { image: String, images: Vec<String>, target: Target, name: String },
+    /// Alguém do time: uma pessoa nova, ou só a chave dela de novo.
+    Person { name: String, role: &'static str, folder: String, renew: bool },
     Confirm { title: String, text: String, yes: &'static str, payloads: Vec<Value> },
 }
 
@@ -174,6 +176,42 @@ impl App {
                     }
                     "Enviar"
                 }
+                Dialog::Person { name, role, folder, renew } => {
+                    if *renew {
+                        ui.label(theme::strong(format!("Trocar a chave de {name}"), 18.0));
+                        ui.label(theme::muted(&p, "A chave antiga para de valer na hora."));
+                    } else {
+                        ui.label(theme::strong("Nova pessoa", 18.0));
+                        let field = theme::field(ui, &p, "Nome", name, "ana");
+                        if focus {
+                            field.request_focus();
+                        }
+                        ui.label(theme::muted(&p, "Papel"));
+                        for (id, label, about) in crate::team::ROLES {
+                            ui.scope(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                ui.radio_value(role, id, label);
+                                ui.horizontal_top(|ui| {
+                                    ui.add_space(18.0);
+                                    ui.add(egui::Label::new(theme::note(&p, about)).wrap());
+                                });
+                            });
+                        }
+                    }
+                    theme::field(ui, &p, "Onde guardar a pasta com a chave", folder, "");
+                    #[cfg(windows)]
+                    if theme::secondary(ui, &p, ph::FOLDER_OPEN, "Escolher pasta").clicked() {
+                        let (tx, ctx) = (self.tx.clone(), ui.ctx().clone());
+                        std::thread::spawn(move || {
+                            if let Some(folder) = rfd::FileDialog::new().set_title("Escolha onde guardar a chave").pick_folder() {
+                                let _ = tx.send(Message::Folder(folder));
+                                ctx.request_repaint();
+                            }
+                        });
+                    }
+                    ui.add(egui::Label::new(theme::note(&p, "A chave vale como uma senha por um ano. Entregue só para a pessoa.")).wrap());
+                    if *renew { "Trocar a chave" } else { "Criar" }
+                }
                 Dialog::New(n) => {
                     ui.label(theme::strong("Novo contêiner", 18.0));
                     let field = theme::field(ui, &p, "Imagem", &mut n.image, "nginx:alpine");
@@ -287,11 +325,24 @@ impl App {
                 };
                 self.act(ctx, image, &format!("Enviando {name}"), payload);
             }
+            Dialog::Person { name, role, folder, renew } => {
+                let (name, folder) = (name.trim(), folder.trim());
+                if name.is_empty() || folder.is_empty() {
+                    return Err("Preencha o nome e a pasta".into());
+                }
+                let folder = if cfg!(windows) { backend::linux_path(folder) } else { folder.to_string() };
+                let payload = match renew {
+                    true => json!({"action": "team_renew", "name": name, "folder": folder}),
+                    false => json!({"action": "team_add", "name": name, "role": role, "folder": folder}),
+                };
+                self.act(ctx, name, "Fazendo a chave", payload);
+            }
             Dialog::Confirm { payloads, .. } => {
                 self.selected.clear();
                 for payload in payloads {
                     let target = ["id", "image", "name", "project"].iter().find_map(|k| payload[k].as_str()).unwrap_or(if payload["action"] == "kube_reset" { "kube" } else { "" }).to_string();
-                    self.act(ctx, &target, "Removendo", payload.clone());
+                    let doing = if payload["action"] == "team_role" { "Mudando o papel" } else { "Removendo" };
+                    self.act(ctx, &target, doing, payload.clone());
                 }
             }
         }

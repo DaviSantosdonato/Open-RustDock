@@ -70,4 +70,4 @@ rm loja/compose.override.yaml; (cd loja && $R compose config > ../o 2>&1); grep 
 tem "watch" "$($K watch 2>&1)" "não funciona em outro"; tem "arquivo fora da pasta" "$($R compose -f loja/compose.yaml --env-file env ps 2>&1)" "fora da pasta do projeto"; $K down -t 0 > /dev/null 2>&1; quero "down" "$($R ps -aq --filter label=com.docker.compose.project=loja | wc -l)" 0
 # segurança do lado de lá
 F=$($R -c default __remote send ../x y 2>&1); tem "pasta recusada" "$F" "recusado"; tem "projeto não é provisório" "$($R -c default __remote forget projeto-x 2>&1)" "não é provisória"
-$R rm -ft 0 um c3 > /dev/null 2>&1; quero "nada ficou lá" "$(ls ../$C/tmp | wc -l)" 0; echo "falhas: $falhas em ${SECONDS}s"
+$R rm -f um c3 > /dev/null 2>&1; quero "nada ficou lá" "$(ls ../$C/tmp | wc -l)" 0; echo "falhas: $falhas em ${SECONDS}s"

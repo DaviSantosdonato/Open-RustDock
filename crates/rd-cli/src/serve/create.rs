@@ -68,11 +68,17 @@ fn from_windows(path: &str) -> String {
     path.to_string()
 }
 
-fn mounts(body: &Value, host: &Value) -> Result<Vec<Mount>> {
+/// `free` é de quem pode usar as pastas do computador.
+fn mounts(body: &Value, host: &Value, free: bool) -> Result<Vec<Mount>> {
     let mut out = Vec::new();
+    let closed = || wrong(403, "só um administrador pode usar pastas e arquivos do computador; use um volume");
     for bind in texts(host, "Binds") {
         let mut mount = parse::volume(&bind)?;
         if let Source::Path(path) = &mut mount.source {
+            // Antes de olhar: nem saber se a pasta existe cabe a essa pessoa.
+            if !free {
+                return Err(closed());
+            }
             *path = from_windows(path);
             // Como o Docker: a pasta que não existe é criada.
             if !Path::new(path).exists() {
@@ -84,6 +90,7 @@ fn mounts(body: &Value, host: &Value) -> Result<Vec<Mount>> {
     for m in host["Mounts"].as_array().into_iter().flatten() {
         let target = text(m, "Target").and_then(|t| rd_engine::util::clean_container_path(&t)).ok_or_else(|| wrong(400, "falta o destino de uma montagem"))?;
         let source = match (m["Type"].as_str().unwrap_or("volume"), text(m, "Source")) {
+            ("bind", _) if !free => return Err(closed()),
             ("bind", Some(path)) => Source::Path(from_windows(&path)),
             ("volume", name) => Source::Volume(name),
             ("tmpfs", _) => Source::Memory(memory_options(positive(&m["TmpfsOptions"], "SizeBytes"), positive(&m["TmpfsOptions"], "Mode").map(|m| m as u32))),
@@ -142,7 +149,7 @@ fn extra(body: &Value, host: &Value, warnings: &mut Vec<String>) -> Result<Extra
     Ok(extra)
 }
 
-pub fn options(engine: &Engine, name: Option<String>, platform: Option<String>, body: &Value, warnings: &mut Vec<String>) -> Result<CreateOptions> {
+pub fn options(engine: &Engine, free: bool, name: Option<String>, platform: Option<String>, body: &Value, warnings: &mut Vec<String>) -> Result<CreateOptions> {
     let host = &body["HostConfig"];
     let image_name = text(body, "Image").ok_or_else(|| wrong(400, "falta a imagem"))?;
     let image = engine.ensure_image(&image_name, platform.as_deref(), PullPolicy::Never, None)?;
@@ -164,7 +171,7 @@ pub fn options(engine: &Engine, name: Option<String>, platform: Option<String>, 
     let declared = body["ExposedPorts"].as_object().into_iter().flatten().map(|(p, _)| p).chain(image.config.config.exposed_ports.iter().flat_map(|p| p.keys()));
     let ports = ports(yes(host, "PublishAllPorts"), wanted, declared)?;
 
-    let mounts = mounts(body, host)?;
+    let mounts = mounts(body, host, free)?;
     let borrowed = borrow_volumes(engine, &texts(host, "VolumesFrom"), &mounts)?;
     let mut mounts: Vec<MountSpec> = mounts.into_iter().map(|m| resolve(engine, m)).collect::<Result<_>>()?;
     mounts.extend(borrowed);
@@ -234,7 +241,12 @@ pub fn options(engine: &Engine, name: Option<String>, platform: Option<String>, 
 pub fn create(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
     let body = c.body()?;
     let mut warnings = Vec::new();
-    let made = api.engine.create_container(options(&api.engine, r.some("name"), r.some("platform"), &body, &mut warnings)?)?;
+    let image = text(&body, "Image").unwrap_or_default();
+    c.note = r.some("name").map_or(image.clone(), |n| format!("{n} ({image})"));
+    let wanted = options(&api.engine, super::permit::is_free(&c.who), r.some("name"), r.some("platform"), &body, &mut warnings)?;
+    super::permit::creation(&api.engine, &c.who, &wanted)?;
+    let made = api.engine.create_container(wanted)?;
+    c.note = format!("{} ({})", made.config.name, made.config.image_ref);
     warnings.extend(made.state.warnings);
     Ok(c.json(201, &json!({"Id": made.config.id, "Warnings": warnings}))?)
 }
@@ -252,7 +264,7 @@ mod tests {
         assert_eq!((e.stdin_once, e.ipc_mode, e.ulimits.len()), (true, None, 1));
         assert_eq!(from_windows(r"C:\Users\eu"), "/mnt/c/Users/eu");
         assert_eq!(from_windows("/c:/x"), "/c:/x");
-        let m = mounts(&json!({"Volumes": {"/a": {}, "/b": {}}}), &json!({"Mounts": [{"Type": "volume", "Source": "v", "Target": "/a"}], "Tmpfs": {"/t": ""}})).unwrap();
+        let m = mounts(&json!({"Volumes": {"/a": {}, "/b": {}}}), &json!({"Mounts": [{"Type": "volume", "Source": "v", "Target": "/a"}], "Tmpfs": {"/t": ""}}), true).unwrap();
         assert_eq!(m.iter().map(|m| m.target.as_str()).collect::<Vec<_>>(), ["/a", "/t", "/b"]);
     }
 }

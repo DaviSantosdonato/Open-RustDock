@@ -9,6 +9,8 @@ use std::os::unix::net::UnixStream;
 use anyhow::{Context, Result};
 use serde_json::Value;
 
+use crate::team::Who;
+
 const MAX_HEAD: usize = 256 * 1024;
 const MAX_JSON: u64 = 16 * 1024 * 1024;
 
@@ -24,6 +26,11 @@ impl Request {
     /// Um valor do endereço, ou nada.
     pub fn q(&self, name: &str) -> &str {
         self.query.iter().find(|(k, _)| k == name).map_or("", |(_, v)| v)
+    }
+
+    pub fn set(&mut self, name: &str, value: String) {
+        self.query.retain(|(k, _)| k != name);
+        self.query.push((name.into(), value));
     }
 
     pub fn all(&self, name: &str) -> Vec<String> {
@@ -81,6 +88,11 @@ pub struct Conn {
     /// A resposta a este pedido já começou.
     pub started: bool,
     pub keep: bool,
+    pub who: Who,
+    /// De que trata o pedido, quando só o corpo diz. Vai para o histórico.
+    pub note: String,
+    /// O que deu errado depois de a resposta começar.
+    pub trouble: Option<String>,
 }
 
 /// O outro lado foi embora de vez. Fechar só o que ele manda não conta.
@@ -95,7 +107,11 @@ fn bad(why: &str) -> io::Error {
 
 impl Conn {
     pub fn new(stream: UnixStream) -> io::Result<Conn> {
-        Ok(Conn { reader: BufReader::new(stream.try_clone()?), stream, body: Body::Exact(0), started: false, keep: true })
+        Conn::of(stream, Who::here("programa"))
+    }
+
+    pub fn of(stream: UnixStream, who: Who) -> io::Result<Conn> {
+        Ok(Conn { reader: BufReader::new(stream.try_clone()?), stream, body: Body::Exact(0), started: false, keep: true, who, note: String::new(), trouble: None })
     }
 
     fn line(&mut self) -> io::Result<String> {
@@ -111,6 +127,8 @@ impl Conn {
         // O que o pedido passado mandou e ninguém leu.
         io::copy(self, &mut io::sink())?;
         self.started = false;
+        self.note.clear();
+        self.trouble = None;
         let first = self.line()?;
         let mut words = first.split(' ');
         let (Some(method), Some(target), Some(version)) = (words.next(), words.next(), words.next()) else { return Ok(None) };

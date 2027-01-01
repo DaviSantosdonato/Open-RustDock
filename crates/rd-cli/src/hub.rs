@@ -404,10 +404,11 @@ fn changed(m: &std::fs::Metadata) -> Option<SystemTime> {
     m.modified().ok()
 }
 
-fn wait_for(hub: &Hub, asked: &str) -> Result<State> {
+/// Espera o motor responder a um pedido.
+pub fn wait_for(state: impl Fn() -> State, asked: &str) -> Result<State> {
     let until = Instant::now() + Duration::from_secs(15);
     loop {
-        let now = hub.state();
+        let now = state();
         if now.alive() && now.asked == asked {
             return Ok(now);
         }
@@ -441,7 +442,7 @@ pub fn turn_on(engine: &Engine, port: Option<u16>) -> Result<String> {
     if !state.alive() {
         rd_engine::runtime::call_attendant(engine)?;
     }
-    let now = wait_for(&hub, &config.asked)?;
+    let now = wait_for(|| hub.state(), &config.asked)?;
     if now.state == "error" {
         // Não fica tentando sozinho o que a pessoa já viu que falhou.
         write_atomic(&hub.root.join("config.json"), &serde_json::to_vec(&Config { on: false, port: before.port, ..config })?)?;
@@ -457,7 +458,7 @@ pub fn turn_off(engine: &Engine) -> Result<()> {
         let config = Config { on: false, asked: random_hex(8), ..config };
         write_atomic(&hub.root.join("config.json"), &serde_json::to_vec(&config)?)?;
         if hub.state().alive() {
-            wait_for(&hub, &config.asked)?;
+            wait_for(|| hub.state(), &config.asked)?;
         }
     }
     Ok(())

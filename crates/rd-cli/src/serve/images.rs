@@ -11,7 +11,7 @@ use rd_engine::Engine;
 use serde_json::{json, Value};
 
 use super::http::{Chunks, Conn, Request};
-use super::{filters, wrong, Api};
+use super::{filters, permit, wrong, Api};
 
 const JSON: [(&str, &str); 1] = [("Content-Type", "application/json")];
 
@@ -25,9 +25,9 @@ fn full_name(name: &str, tag: &str) -> String {
 }
 
 /// Com o login que veio no pedido, se veio.
-fn engine_for(api: &Api, r: &Request, image: &str) -> Result<Option<Engine>> {
+fn engine_for(engine: &Engine, r: &Request, image: &str) -> Result<Option<Engine>> {
     let Some((user, pass)) = rd_core::auth::from_header(r.header("x-registry-auth")) else { return Ok(None) };
-    Ok(Some(api.engine.with_login(&Reference::parse(image)?.registry, &user, &pass)?))
+    Ok(Some(engine.with_login(&Reference::parse(image)?.registry, &user, &pass)?))
 }
 
 pub fn route(api: &Api, r: &Request, c: &mut Conn, method: &str, parts: &[&str]) -> Result<()> {
@@ -46,18 +46,22 @@ pub fn route(api: &Api, r: &Request, c: &mut Conn, method: &str, parts: &[&str])
         }
         ("GET", ["search"]) => {
             let limit = r.q("limit").parse().unwrap_or(25);
-            let rows = e.registry.search(r.q("term"), limit, 1)?.list.into_iter().map(|s| json!({"name": s.name, "description": s.description, "star_count": s.stars, "is_official": s.official, "is_automated": false}));
+            let rows = api.engine_for(&c.who).registry.search(r.q("term"), limit, 1)?.list.into_iter().map(|s| json!({"name": s.name, "description": s.description, "star_count": s.stars, "is_official": s.official, "is_automated": false}));
             Ok(c.json(200, &rows.collect())?)
         }
         ("GET", ["get"]) => save(api, &r.all("names").iter().flat_map(|n| n.split(',')).map(String::from).collect::<Vec<_>>(), c),
         // O nome da imagem pode ter barras.
-        ("GET", [name @ .., "json"]) => Ok(c.json(200, &e.inspect_image(&name.join("/"))?)?),
+        ("GET", [name @ .., "json"]) => {
+            let mut view = e.inspect_image(&name.join("/"))?;
+            permit::hide_image(&c.who, &mut view);
+            Ok(c.json(200, &view)?)
+        }
         ("GET", [name @ .., "get"]) => save(api, &[name.join("/")], c),
         ("GET", [name @ .., "history"]) => {
             let name = name.join("/");
             let id = e.inspect_image(&name)?["Id"].clone();
             let rows = e.image_history(&name)?.into_iter().enumerate().map(|(i, h)| {
-                json!({"Id": if i == 0 { id.clone() } else { json!("<missing>") }, "Created": h.created.as_deref().map_or(0, rd_engine::docker::unix_time), "CreatedBy": h.created_by, "Comment": h.comment, "Size": h.size.unwrap_or(0), "Tags": null})
+                json!({"Id": if i == 0 { id.clone() } else { json!("<missing>") }, "Created": h.created.as_deref().map_or(0, rd_engine::docker::unix_time), "CreatedBy": permit::hide_step(&c.who, &h.created_by), "Comment": h.comment, "Size": h.size.unwrap_or(0), "Tags": null})
             });
             Ok(c.json(200, &rows.collect())?)
         }
@@ -108,6 +112,7 @@ impl Later<'_> {
             (Err(e), false) => return Err(e),
             (Err(e), true) => {
                 let text = crate::output::explain(&e);
+                self.conn.trouble = Some(text.clone());
                 self.say(&json!({"errorDetail": {"message": text}, "error": text}));
             }
             (Ok(()), _) => {}
@@ -131,10 +136,12 @@ impl Later<'_> {
 
 fn pull(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
     let image = full_name(r.q("fromImage"), r.q("tag"));
-    let other = engine_for(api, r, &image)?;
+    c.note = image.clone();
+    let engine = api.engine_for(&c.who);
+    let other = engine_for(engine, r, &image)?;
     let tag = Reference::parse(&image)?.reference_or_tag();
     let mut out = Later { conn: c, out: None };
-    let done = other.as_ref().unwrap_or(&api.engine).pull(&image, r.some("platform").as_deref(), &mut |event| out.progress(&tag, event));
+    let done = other.as_ref().unwrap_or(engine).pull(&image, r.some("platform").as_deref(), &mut |event| out.progress(&tag, event));
     let done = done.map(|pulled| {
         out.say(&json!({"status": "Pull complete", "id": tag}));
         out.say(&json!({"status": format!("Digest: {}", pulled.manifest_digest)}));
@@ -145,12 +152,14 @@ fn pull(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
 }
 
 fn push(api: &Api, image: &str, r: &Request, c: &mut Conn) -> Result<()> {
-    let other = engine_for(api, r, image)?;
+    c.note = image.into();
+    let engine = api.engine_for(&c.who);
+    let other = engine_for(engine, r, image)?;
     api.engine.inspect_image(image)?;
     let tag = Reference::parse(image)?.reference_or_tag();
     let mut out = Later { conn: c, out: None };
     out.say(&json!({"status": format!("The push refers to repository [{}]", Reference::parse(image)?.name())}));
-    let done = other.as_ref().unwrap_or(&api.engine).push(image, &mut |event| out.progress(&tag, event));
+    let done = other.as_ref().unwrap_or(engine).push(image, &mut |event| out.progress(&tag, event));
     let done = done.map(|digest| {
         out.say(&json!({"status": format!("{tag}: digest: {digest} size: 0")}));
         out.say(&json!({"progressDetail": {}, "aux": {"Tag": tag, "Digest": digest.to_string(), "Size": 0}}));
@@ -226,8 +235,12 @@ pub fn build(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
     cmd.arg("build").arg("--iidfile").arg(&id_file).env("RUSTDOCK_HOME", api.engine.store.root());
     let dockerfile = r.some("dockerfile").unwrap_or_else(|| "Dockerfile".into());
     let dockerfile = dockerfile.trim_start_matches('/');
-    cmd.arg("--file").arg(if address.is_some() { dockerfile.into() } else { files.join(dockerfile) });
+    // O Dockerfile pode ser um link, ou ter `..`: nunca sai da pasta do build.
+    let inside = |name: &str| rd_core::layer::resolve_in_root(&files, std::path::Path::new(name), true);
+    cmd.arg("--file").arg(if address.is_some() { dockerfile.into() } else { inside(dockerfile)? });
+    cmd.env(crate::team::record::TOLD, "1").env(crate::team::GUEST, if permit::is_free(&c.who) { "" } else { "1" });
     let tags: Vec<String> = r.all("t").into_iter().filter(|t| !t.is_empty()).collect();
+    c.note = tags.join(", ");
     for tag in &tags {
         cmd.arg(format!("--tag={tag}"));
     }
@@ -283,6 +296,7 @@ pub fn build(api: &Api, r: &Request, c: &mut Conn) -> Result<()> {
         }
         None => {
             let why = last.trim_start_matches("erro: ");
+            c.trouble = Some(why.into());
             out.json(&json!({"errorDetail": {"message": why}, "error": why}))?;
         }
     }

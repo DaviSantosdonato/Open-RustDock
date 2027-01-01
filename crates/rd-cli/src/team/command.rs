@@ -1,0 +1,136 @@
+//! `rustdock team`.
+
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use rd_engine::Engine;
+
+use super::{record, turn_off, turn_on, Role, Team, Wish};
+use crate::args::TeamCmd;
+use crate::output::Table;
+
+/// O horário daqui, sem os segundos quebrados.
+fn local(time: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(time).map_or(time.into(), |t| t.with_timezone(&chrono::Local).format("%d/%m/%Y %H:%M:%S").to_string())
+}
+
+fn date(day: &str) -> String {
+    chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").map_or(day.into(), |d| d.format("%d/%m/%Y").to_string())
+}
+
+fn place(folder: Option<PathBuf>) -> Result<PathBuf> {
+    folder.map_or_else(|| std::env::current_dir().context("achar a pasta de agora"), Ok)
+}
+
+fn tell_key(name: &str, folder: &std::path::Path) {
+    println!("A chave de {name} está em {}", folder.display());
+    println!("Ela vale como uma senha: entregue só para {name}. O LEIA-ME.txt explica como usar.");
+}
+
+/// No WSL, o Windows não deixa outros computadores chegarem.
+fn inside_windows() -> bool {
+    std::fs::read_to_string("/proc/version").is_ok_and(|v| v.to_ascii_lowercase().contains("microsoft"))
+}
+
+pub fn run(engine: &Engine, command: TeamCmd) -> Result<i32> {
+    let team = Team::of(engine);
+    match command {
+        TeamCmd::On { porta, rede, local, nomes } => {
+            let open = if rede { Some(true) } else if local { Some(false) } else { None };
+            let config = turn_on(engine, Wish { port: porta, open, names: nomes })?;
+            if config.open {
+                println!("O time entra pela porta {}, também de outros computadores.", config.port);
+                #[cfg(target_os = "linux")]
+                println!("Endereços: {}", super::keys::addresses(&config).join(", "));
+                if inside_windows() {
+                    println!("Aviso: no Windows, outros computadores ainda não chegam no motor. Por enquanto, use um servidor Linux para isso.");
+                }
+            } else {
+                println!("O time entra em localhost:{}, só neste computador. Para abrir na rede: rustdock team on --rede", config.port);
+            }
+            if team.users()?.is_empty() {
+                println!("Ainda não há ninguém: rustdock team add NOME --papel operador");
+            }
+        }
+        TeamCmd::Off => {
+            turn_off(engine)?;
+            println!("Acesso do time desligado. Os usuários continuam guardados.");
+        }
+        TeamCmd::Status => {
+            let view = team.view()?;
+            let place = if view["open"] == true { "na rede" } else { "só neste computador" };
+            let shown = match view["state"].as_str().unwrap_or("") {
+                "on" => format!("ligado na porta {}, {place}", view["port"]),
+                "off" => "desligado".into(),
+                "error" => format!("com problema: {}", view["error"].as_str().unwrap_or("")),
+                _ => "ligado, mas o motor não está atendendo".into(),
+            };
+            println!("Acesso do time: {shown}");
+            println!("  Usuários: {}", view["users"].as_array().map_or(0, Vec::len));
+            return Ok(i32::from(view["state"] != "on"));
+        }
+        TeamCmd::Ls => {
+            let seen = team.seen();
+            let mut table = Table::new(["NOME", "PAPEL", "ESTADO", "CHAVE ATÉ", "VISTO"], &[]);
+            let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+            for (name, user) in team.users()? {
+                let state = if user.blocked { "bloqueado" } else if user.until < today { "chave vencida" } else { "ativo" };
+                let last = seen.get(&name).map_or("nunca".into(), |t| local(t));
+                table.row([name, user.role.name().into(), state.into(), date(&user.until), last]);
+            }
+            table.print();
+        }
+        TeamCmd::Add { name, papel, dias, pasta } => {
+            let folder = team.add(&name, papel, dias, &place(pasta)?)?;
+            println!("{name} entrou no time como {}.", papel.name());
+            if papel == Role::Administrador {
+                println!("Aviso: um administrador manda no computador inteiro, como o root.");
+            }
+            tell_key(&name, &folder);
+            if !team.config().on {
+                println!("O acesso está desligado; ligue com: rustdock team on");
+            }
+        }
+        TeamCmd::Role { name, papel } => {
+            team.edit(&name, |u| u.role = papel)?;
+            println!("{name} agora é {}.", papel.name());
+        }
+        TeamCmd::Renew { name, dias, pasta } => {
+            let folder = team.renew(&name, dias, &place(pasta)?)?;
+            println!("A chave antiga de {name} parou de valer.");
+            tell_key(&name, &folder);
+        }
+        TeamCmd::Block { name } => {
+            team.edit(&name, |u| u.blocked = true)?;
+            println!("{name} não entra mais, até você desbloquear.");
+        }
+        TeamCmd::Unblock { name } => {
+            team.edit(&name, |u| u.blocked = false)?;
+            println!("{name} pode entrar de novo.");
+        }
+        TeamCmd::Rm { names } => {
+            return crate::output::each(&names, |name| {
+                team.remove(name)?;
+                Ok(name.to_string())
+            })
+        }
+        TeamCmd::History { count, usuario, negados, json } => {
+            let fits = |e: &record::Entry| usuario.as_ref().is_none_or(|u| e.who == *u) && (!negados || e.result == "negado");
+            let list = record::last(engine.store.root(), count.max(1), fits);
+            if json {
+                for entry in list.iter().rev() {
+                    println!("{}", serde_json::to_string(entry)?);
+                }
+                return Ok(0);
+            }
+            let mut table = Table::new(["QUANDO", "QUEM", "DE ONDE", "O QUE FEZ", "EM QUÊ", "RESULTADO"], &[]);
+            for e in list.into_iter().rev() {
+                let who = if e.who.is_empty() { "este computador".into() } else { e.who };
+                let result = if e.why.is_empty() { e.result } else { format!("{}: {}", e.result, e.why) };
+                table.row([local(&e.at), who, e.from, e.what, crate::output::short_line(&e.on, 48), result]);
+            }
+            table.print();
+        }
+    }
+    Ok(0)
+}

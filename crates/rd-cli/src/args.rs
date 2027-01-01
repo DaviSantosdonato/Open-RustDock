@@ -6,6 +6,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use rd_engine::PullPolicy;
 
+use crate::team::Role;
+
 #[derive(Parser, Debug)]
 #[command(
     name = "rustdock",
@@ -157,6 +159,9 @@ pub enum Cmd {
     /// O seu Hub: guarda e entrega imagens neste computador, sem conta nem limite
     #[command(subcommand)]
     Hub(HubCmd),
+    /// Outras pessoas usando este motor: usuários, papéis e histórico
+    #[command(subcommand)]
+    Team(TeamCmd),
     /// Outros computadores: guarda o endereço e escolhe onde os comandos valem
     #[command(subcommand)]
     Context(ContextCmd),
@@ -1770,6 +1775,93 @@ mod tests {
     fn no_option_is_repeated() {
         <Cli as clap::CommandFactory>::command().debug_assert();
     }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TeamCmd {
+    /// Abre a porta do time, no começo só para este computador
+    On {
+        /// Porta (padrão: 2376)
+        #[arg(long, value_name = "PORTA")]
+        porta: Option<u16>,
+        /// Atende também quem está em outros computadores
+        #[arg(long, conflicts_with = "local")]
+        rede: bool,
+        /// Volta a atender só neste computador
+        #[arg(long)]
+        local: bool,
+        /// Outro nome ou IP por onde chegam aqui; pode repetir
+        #[arg(long = "nome", value_name = "NOME")]
+        nomes: Vec<String>,
+    },
+    /// Fecha a porta; os usuários continuam guardados
+    Off,
+    /// Diz se está aberta e quantos usuários há
+    Status,
+    /// Lista os usuários
+    Ls,
+    /// Cria um usuário e uma pasta com a chave dele
+    Add {
+        #[arg(value_name = "NOME")]
+        name: String,
+        /// O que ele pode fazer
+        #[arg(long, value_enum, default_value = "leitor")]
+        papel: Role,
+        /// Por quantos dias a chave vale
+        #[arg(long, default_value_t = crate::team::DAYS)]
+        dias: u32,
+        /// Onde deixar a pasta da chave (padrão: a pasta de agora)
+        #[arg(long, value_name = "PASTA")]
+        pasta: Option<PathBuf>,
+    },
+    /// Muda o papel de um usuário
+    Role {
+        #[arg(value_name = "NOME")]
+        name: String,
+        #[arg(value_enum, value_name = "PAPEL")]
+        papel: Role,
+    },
+    /// Dá uma chave nova; a antiga para de valer
+    Renew {
+        #[arg(value_name = "NOME")]
+        name: String,
+        /// Por quantos dias a chave vale
+        #[arg(long, default_value_t = crate::team::DAYS)]
+        dias: u32,
+        /// Onde deixar a pasta da chave (padrão: a pasta de agora)
+        #[arg(long, value_name = "PASTA")]
+        pasta: Option<PathBuf>,
+    },
+    /// Não deixa entrar, sem apagar
+    Block {
+        #[arg(value_name = "NOME")]
+        name: String,
+    },
+    /// Deixa entrar de novo
+    Unblock {
+        #[arg(value_name = "NOME")]
+        name: String,
+    },
+    /// Apaga usuários
+    Rm {
+        #[arg(value_name = "NOME", required = true)]
+        names: Vec<String>,
+    },
+    /// Mostra quem fez o quê
+    History {
+        /// Quantos mostrar
+        #[arg(short = 'n', long = "numero", default_value_t = 50, value_name = "NÚMERO")]
+        count: usize,
+        /// Só os deste usuário
+        #[arg(long, value_name = "NOME")]
+        usuario: Option<String>,
+        /// Só o que foi negado
+        #[arg(long)]
+        negados: bool,
+        /// Uma linha JSON para cada um
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]

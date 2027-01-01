@@ -11,7 +11,9 @@ mod hub;
 mod images;
 mod keep;
 mod metrics;
+mod permit;
 mod system;
+mod team;
 mod wait;
 
 use std::collections::HashMap;
@@ -28,6 +30,7 @@ use rd_engine::filter::Filters;
 use rd_engine::Engine;
 use serde_json::json;
 
+use crate::team::{record, Who};
 use http::{Conn, Request};
 pub use keep::Until;
 pub use rd_engine::runtime::default_socket;
@@ -38,10 +41,18 @@ pub const API_MIN: &str = "1.24";
 
 pub struct Api {
     pub engine: Engine,
+    /// Para quem não é administrador.
+    guest: Engine,
     pub execs: Mutex<HashMap<String, Arc<exec::Exec>>>,
     pub buildkit: Arc<buildkit::Hub>,
     /// Pedidos no meio da resposta. Uma conexão parada não conta.
     open: AtomicUsize,
+}
+
+impl Api {
+    pub fn engine_for(&self, who: &Who) -> &Engine {
+        if permit::is_free(who) { &self.engine } else { &self.guest }
+    }
 }
 
 pub fn serve(socket: Option<PathBuf>, restore: bool, metrics: Option<SocketAddr>, until: Until) -> Result<i32> {
@@ -55,7 +66,7 @@ pub fn serve(socket: Option<PathBuf>, restore: bool, metrics: Option<SocketAddr>
             std::thread::spawn(move || after_boot(&again));
         }
     })?;
-    let api = Arc::new(Api { engine, execs: Mutex::default(), buildkit: Arc::default(), open: AtomicUsize::new(0) });
+    let api = Arc::new(Api { guest: engine.for_guest()?, engine, execs: Mutex::default(), buildkit: Arc::default(), open: AtomicUsize::new(0) });
     let _ = crate::parse::SOCKET.set(std::path::absolute(&socket)?);
     println!("atendendo em unix://{}", socket.display());
     let asked = std::env::var("RUSTDOCK_METRICS").ok().filter(|m| !m.is_empty());
@@ -66,6 +77,8 @@ pub fn serve(socket: Option<PathBuf>, restore: bool, metrics: Option<SocketAddr>
     let kube = root.clone();
     std::thread::spawn(move || crate::kube::watch(kube));
     std::thread::spawn(move || hub::watch(root));
+    let door = api.clone();
+    std::thread::spawn(move || team::watch(&door));
     if until != Until::Told {
         let busy = api.clone();
         turn.watch(Engine::open_at(api.engine.store.root())?, &socket, move || busy.open.load(Ordering::SeqCst) > 0);
@@ -74,19 +87,31 @@ pub fn serve(socket: Option<PathBuf>, restore: bool, metrics: Option<SocketAddr>
         let Ok(stream) = stream else { continue };
         let api = api.clone();
         std::thread::spawn(move || {
-            if let Ok(mut conn) = Conn::new(stream) {
-                while let Ok(Some(request)) = conn.next_request() {
-                    api.open.fetch_add(1, Ordering::SeqCst);
-                    let failed = answer(&api, &request, &mut conn).is_err();
-                    api.open.fetch_sub(1, Ordering::SeqCst);
-                    if failed || !conn.keep {
-                        break;
-                    }
-                }
+            if let Ok(conn) = Conn::new(stream) {
+                let who = conn.who.clone();
+                attend(&api, conn, || Some(who.clone()));
             }
         });
     }
     Ok(0)
+}
+
+/// Responde um pedido depois do outro. `still` diz quem é a pessoa agora: a
+/// chave dela pode ter deixado de valer no meio da conversa.
+fn attend(api: &Arc<Api>, mut conn: Conn, still: impl Fn() -> Option<Who>) {
+    while let Ok(Some(mut request)) = conn.next_request() {
+        let Some(who) = still() else {
+            let _ = conn.json(403, &json!({"message": "a sua chave não vale mais aqui"}));
+            return;
+        };
+        conn.who = who;
+        api.open.fetch_add(1, Ordering::SeqCst);
+        let failed = answer(api, &mut request, &mut conn).is_err();
+        api.open.fetch_sub(1, Ordering::SeqCst);
+        if failed || !conn.keep {
+            return;
+        }
+    }
 }
 
 fn after_boot(engine: &Engine) {
@@ -133,8 +158,33 @@ pub fn dial(socket: Option<PathBuf>) -> Result<i32> {
     }
 }
 
-fn answer(api: &Arc<Api>, request: &Request, conn: &mut Conn) -> std::io::Result<()> {
-    let result = route(api, request, conn);
+fn answer(api: &Arc<Api>, request: &mut Request, conn: &mut Conn) -> std::io::Result<()> {
+    let path = request.path.clone();
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    let mut told = record::asked(&request.method, &parts);
+    // Muitos programas só usam o ID, que não diz nada a quem lê depois.
+    if let (Some((_, on)), Some(&"containers")) = (&mut told, parts.first()) {
+        if let Ok(found) = api.engine.get_container(on) {
+            *on = found.config.name;
+        }
+    }
+    let write = |who: &Who, what: &str, on: &str, result: &str, why: &str| record::write(api.engine.store.root(), who, what, on, result, why);
+    let result = permit::check(api, request, conn).and_then(|()| {
+        // Esta conversa pode durar horas: anota no começo.
+        if let (Some((what, on)), Some(&"attach")) = (&told, parts.last()) {
+            write(&conn.who, what, on, "começou", "");
+        }
+        route(api, request, conn)
+    });
+    let why = result.as_ref().err().map(crate::output::explain).or_else(|| conn.trouble.take());
+    let denied = result.as_ref().err().is_some_and(|e| status_of(e) == 403);
+    let quiet = why.is_none() && parts.last() == Some(&"attach");
+    // O que é negado fica anotado mesmo quando a pessoa só queria olhar.
+    let told = told.or_else(|| denied.then(|| ("fazer um pedido", format!("{} {path}", request.method))));
+    if let Some((what, on)) = told.filter(|_| !quiet) {
+        let on = if conn.note.is_empty() { on } else { std::mem::take(&mut conn.note) };
+        write(&conn.who, what, &on, if denied { "negado" } else if why.is_some() { "erro" } else { "ok" }, why.as_deref().unwrap_or(""));
+    }
     let Err(e) = result else { return Ok(()) };
     if conn.started {
         // O começo da resposta já foi: só resta cortar.

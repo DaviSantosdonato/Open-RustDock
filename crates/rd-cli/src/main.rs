@@ -18,6 +18,9 @@ mod parse;
 mod remote;
 #[cfg(target_os = "linux")]
 mod serve;
+// Quem atende o time só existe no Linux.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod team;
 mod template;
 mod update;
 #[cfg(windows)]
@@ -72,6 +75,23 @@ fn act(args: Vec<String>) -> Result<i32> {
     if only_prints(&command) {
         output::end_quietly_when_nobody_reads();
     }
+    let told = team::record::typed(&command).filter(|_| std::env::var_os(team::record::TOLD).is_none());
+    let Some((what, on)) = told else { return obey(command, cli.context) };
+    let note = |result: &str, why: &str| team::record::write(&rd_core::auth::default_home(), &team::record::at_terminal(), what, &on, result, why);
+    if team::record::is_long(&command) {
+        note("começou", "");
+        return obey(command, cli.context);
+    }
+    let result = obey(command, cli.context);
+    match &result {
+        Ok(0) => note("ok", ""),
+        Ok(_) => note("erro", ""),
+        Err(e) => note("erro", &output::explain(e)),
+    }
+    result
+}
+
+fn obey(command: Cmd, context: Option<String>) -> Result<i32> {
     let engine = Engine::open;
     match command {
         // Chamados pelo próprio motor: nada pode ser escrito na tela antes.
@@ -98,7 +118,8 @@ fn act(args: Vec<String>) -> Result<i32> {
             Ok(1)
         }
         Cmd::Hub(c) => hub::run(&engine()?, c),
-        Cmd::Context(c) => context::run(c, cli.context),
+        Cmd::Team(c) => team::command::run(&engine()?, c),
+        Cmd::Context(c) => context::run(c, context),
         Cmd::Remote(c) => remote::there::run(c, |words| act(["--context".into(), context::HERE.into()].into_iter().chain(words).collect())),
         Cmd::Service { command } => service::run(command),
         Cmd::EngineReplace => motor::replace(),
@@ -134,6 +155,7 @@ fn act(args: Vec<String>) -> Result<i32> {
         Cmd::Events(a) => watch::events(&engine()?, &a),
         Cmd::Container(_) | Cmd::Image(_) => unreachable!("trocados acima pelo comando de verdade"),
 
+        Cmd::Build(a) if std::env::var(team::GUEST).is_ok_and(|g| !g.is_empty()) => build::build(&engine()?.for_guest()?, a),
         Cmd::Build(a) => build::build(&engine()?, a),
         Cmd::Builder(c) => build::cache(&engine()?, c),
         Cmd::Images(a) => images::list(&engine()?, &a),
@@ -182,6 +204,7 @@ fn only_prints(command: &Cmd) -> bool {
             | Cmd::Events(_)
             | Cmd::Info
             | Cmd::Version
+            | Cmd::Team(args::TeamCmd::Ls | args::TeamCmd::Status | args::TeamCmd::History { .. })
             | Cmd::Hub(args::HubCmd::Ls | args::HubCmd::Status)
             | Cmd::Compose(ComposeArgs { command: ComposeCmd::Ps { .. } | ComposeCmd::Logs { .. } | ComposeCmd::Config { .. } | ComposeCmd::Ls { .. } | ComposeCmd::Images { .. } | ComposeCmd::Volumes { .. } | ComposeCmd::Port { .. } | ComposeCmd::Top { .. } | ComposeCmd::Stats { .. } | ComposeCmd::Version { .. }, .. })
             | Cmd::Volume(VolumeCmd::Ls { .. } | VolumeCmd::Inspect { .. })
