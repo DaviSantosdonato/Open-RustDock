@@ -39,6 +39,8 @@ pub enum Dialog {
     Person { name: String, role: &'static str, team: String, folder: String, renew: bool },
     /// A equipe de alguém; vazia tira a pessoa da que ela está.
     Group { name: String, team: String },
+    /// A senha de alguém no Hub: primeiro a pergunta, depois a resposta.
+    HubPassword { name: String, had: bool, given: Value },
     Confirm { title: String, text: String, yes: &'static str, payloads: Vec<Value> },
 }
 
@@ -187,6 +189,30 @@ impl App {
                     ui.add(egui::Label::new(theme::note(&p, "A pessoa só vê o que é da equipe dela. Vazio, só o que não é de nenhuma. O que ela já criou continua onde está.")).wrap());
                     "Salvar"
                 }
+                Dialog::HubPassword { name, had, given } => {
+                    ui.label(theme::strong(format!("Senha de {name} no Hub"), 18.0));
+                    if given.is_null() {
+                        let about = if *had { "Sai uma senha nova, e a atual para de valer na hora." } else { "Com ela, a pessoa baixa as imagens da equipe e, se for operador, também envia." };
+                        ui.add(egui::Label::new(theme::muted(&p, about)).wrap());
+                        if *had { "Trocar" } else { "Dar senha" }
+                    } else {
+                        ui.add(egui::Label::new(theme::muted(&p, "Ela só aparece agora. Entregue só para a pessoa.")).wrap());
+                        let enter = format!("rustdock login {} -u {name} --confere {}", text(given, "address"), text(given, "print"));
+                        for (label, value) in [("Senha", text(given, "password")), ("Para entrar, em outro computador", enter.as_str())] {
+                            ui.horizontal(|ui| {
+                                ui.label(theme::muted(&p, label));
+                                if theme::mini(ui, &p, ph::COPY, &format!("Copiar: {label}")).clicked() {
+                                    ui.ctx().copy_text(value.into());
+                                }
+                            });
+                            theme::well(&p).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.add(egui::Label::new(RichText::new(value).monospace()).wrap());
+                            });
+                        }
+                        "Copiar a senha e fechar"
+                    }
+                }
                 Dialog::Person { name, role, team, folder, renew } => {
                     if *renew {
                         ui.label(theme::strong(format!("Trocar a chave de {name}"), 18.0));
@@ -280,7 +306,9 @@ impl App {
                         theme::primary(ui, "", confirm).clicked() || (enter && !typing)
                     }
                 };
-                close = theme::secondary(ui, &p, "", "Cancelar").clicked();
+                // Com a senha já feita, não há o que cancelar.
+                let made = matches!(dialog, Dialog::HubPassword { ref given, .. } if !given.is_null());
+                close = theme::secondary(ui, &p, "", if made { "Fechar" } else { "Cancelar" }).clicked();
             });
         });
         if go {
@@ -339,6 +367,13 @@ impl App {
                     Target::DockerHub => json!({"action": "hub_send", "image": image, "to": name}),
                 };
                 self.act(ctx, image, &format!("Enviando {name}"), payload);
+            }
+            Dialog::HubPassword { name, given, .. } if given.is_null() => {
+                self.ask(ctx, json!({"action": "team_password", "name": name}), Message::Password);
+            }
+            Dialog::HubPassword { given, .. } => {
+                ctx.copy_text(text(given, "password").into());
+                self.say("Senha copiada", false);
             }
             Dialog::Group { name, team } => {
                 self.act(ctx, name, "Mudando a equipe", json!({"action": "team_group", "name": name, "team": team.trim()}));

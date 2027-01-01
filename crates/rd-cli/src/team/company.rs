@@ -174,8 +174,10 @@ impl Team {
             ensure!(known.is_none_or(|u| u.company == id), "já existe outra pessoa chamada {name} neste servidor; fale com quem cuida dele");
             ensure!(!known.is_some_and(|u| u.blocked), "{name} está bloqueado neste servidor");
             let created = known.map_or_else(|| now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true), |u| u.created.clone());
+            // A senha do Hub continua a mesma de uma entrada para a outra.
+            let hub = known.map_or_else(String::new, |u| u.hub.clone());
             let ends = now.timestamp() + i64::from(company.hours) * 3600;
-            users.insert(name.clone(), super::User { role: rule.role, team: rule.team.clone(), blocked: false, created, key: key.print.clone(), until: key.until.clone(), ends, company: id });
+            users.insert(name.clone(), super::User { role: rule.role, team: rule.team.clone(), blocked: false, created, key: key.print.clone(), until: key.until.clone(), ends, company: id, hub });
             Ok(())
         })?;
         Ok(Entry { key, name, role: rule.role, team: rule.team.clone() })

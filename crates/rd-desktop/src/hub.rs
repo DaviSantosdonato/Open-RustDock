@@ -678,6 +678,8 @@ impl App {
                     }
                 });
             });
+            ui.add_space(2.0);
+            self.own_door(ui, ctx, &hub);
         });
         ui.add_space(6.0);
         let all: Vec<(&str, &Value)> = hub["repos"].as_array().into_iter().flatten().flat_map(|r| r["tags"].as_array().into_iter().flatten().map(move |t| (text(r, "name"), t))).collect();
@@ -718,6 +720,41 @@ impl App {
                     }
                 });
             }
+        });
+    }
+
+    /// A entrada do time no Hub, pela rede.
+    fn own_door(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, hub: &Value) {
+        let p = self.palette;
+        let (open, address) = (hub["net"] == true, text(hub, "net_address"));
+        ui.horizontal(|ui| {
+            theme::dot(ui, if open { p.success } else { p.text3 }, open, if open { "Aberto para o time" } else { "Fechado para o time" });
+            ui.add_space(2.0);
+            ui.label(theme::strong("Time", 14.0));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.busy("hub") {
+                    ui.add(egui::Spinner::new().size(18.0).color(p.primary));
+                } else if open {
+                    if theme::secondary(ui, &p, ph::LOCK, "Fechar").clicked() {
+                        self.act(ctx, "hub", "Fechando o Hub para o time", json!({"action": "hub_on", "net": false}));
+                    }
+                    if theme::icon(ui, &p, ph::COPY, "Copiar o endereço do time").clicked() {
+                        ui.ctx().copy_text(address.into());
+                        self.say("Endereço copiado", false);
+                    }
+                } else if theme::secondary(ui, &p, ph::GLOBE, "Abrir para o time").clicked() {
+                    self.act(ctx, "hub", "Abrindo o Hub para o time", json!({"action": "hub_on", "net": true}));
+                }
+                let about = match open {
+                    false => "Cada pessoa entra com a sua senha e vê só as imagens da equipe dela.".to_string(),
+                    // Os outros computadores ainda não chegam ao Linux de dentro do Windows.
+                    true if cfg!(windows) => format!("{address}   ·   no Windows, por enquanto só chega deste computador"),
+                    true => format!("{address}   ·   as senhas ficam na página Time"),
+                };
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(egui::Label::new(theme::muted(&p, about)).truncate());
+                });
+            });
         });
     }
 

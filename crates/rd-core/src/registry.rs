@@ -5,6 +5,7 @@ mod auth;
 pub mod hub;
 mod outside;
 mod transfer;
+pub mod trust;
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -54,6 +55,8 @@ pub struct PulledImage {
 pub struct RegistryClient {
     store: Store,
     http: Client,
+    /// Os registros com certificado próprio; ver `trust`.
+    own: Mutex<HashMap<String, (Vec<u8>, Client)>>,
     /// A serviço de alguém de fora; ver `outside`.
     careful: bool,
     creds: AuthConfig,
@@ -73,15 +76,15 @@ impl RegistryClient {
 
     /// Com estes logins no lugar dos guardados.
     pub fn with_logins(store: Store, creds: AuthConfig) -> Result<Self> {
-        let http = client(false)?;
+        let http = client(false, Vec::new())?;
         let plain = std::env::var("RUSTDOCK_INSECURE_REGISTRIES").unwrap_or_default();
         let plain = plain.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-        Ok(RegistryClient { store, http, careful: false, creds, grants: Mutex::default(), plain, site: hub::SITE.into() })
+        Ok(RegistryClient { store, http, own: Mutex::default(), careful: false, creds, grants: Mutex::default(), plain, site: hub::SITE.into() })
     }
 
     /// Não alcança os programas deste computador.
     pub fn careful(self) -> Result<Self> {
-        Ok(RegistryClient { http: client(true)?, careful: true, ..self })
+        Ok(RegistryClient { http: client(true, Vec::new())?, own: Mutex::default(), careful: true, ..self })
     }
 
     fn check(&self, url: &str) -> Result<()> {
@@ -129,8 +132,9 @@ impl RegistryClient {
         self.check(&self.url(r, ""))?;
         let scope = format!("repository:{}:{access}", r.repository);
         let key = (r.registry.clone(), scope);
+        let http = self.http(&r.registry)?;
         let go = |grant: Option<&str>| {
-            let request = build(&self.http)?;
+            let request = build(&http)?;
             let request = if let Some(g) = grant { request.header(AUTHORIZATION, g) } else { request };
             request.send().map_err(|e| network(r, e))
         };
@@ -402,8 +406,8 @@ impl RegistryClient {
     }
 }
 
-fn client(careful: bool) -> Result<Client> {
-    let client = Client::builder().user_agent(concat!("rustdock/", env!("CARGO_PKG_VERSION"))).connect_timeout(Duration::from_secs(20));
+fn client(careful: bool, trusted: Vec<reqwest::Certificate>) -> Result<Client> {
+    let client = trusted.into_iter().fold(Client::builder(), |c, one| c.add_root_certificate(one)).user_agent(concat!("rustdock/", env!("CARGO_PKG_VERSION"))).connect_timeout(Duration::from_secs(20));
     let client = if careful { outside::only(client) } else { client };
     client.build().map_err(|e| Error::other(format!("não deu para preparar a conexão: {e}")))
 }

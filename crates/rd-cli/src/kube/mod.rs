@@ -29,7 +29,7 @@ mod spdy;
 mod store;
 mod streams;
 mod tables;
-mod tls;
+pub mod tls;
 mod volumes;
 
 pub mod command;

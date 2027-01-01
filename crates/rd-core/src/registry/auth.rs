@@ -77,7 +77,7 @@ impl RegistryClient {
         let mut query = Vec::new();
         query.extend(service.as_deref().map(|s| ("service", s)));
         query.extend((!scope.is_empty()).then_some(("scope", scope)));
-        let mut request = self.http.get(realm).query(&query);
+        let mut request = self.http(&r.registry)?.get(realm).query(&query);
         let has_creds = creds.is_some();
         if let Some(header) = creds {
             request = request.header(AUTHORIZATION, header);
@@ -106,7 +106,7 @@ impl RegistryClient {
         let r = Reference { registry: registry.into(), repository: String::new(), tag: None, digest: None };
         let ask = |grant: Option<String>| {
             self.check(&self.url(&r, ""))?;
-            let request = self.http.get(self.url(&r, ""));
+            let request = self.http(registry)?.get(self.url(&r, ""));
             let request = if let Some(g) = grant { request.header(AUTHORIZATION, g) } else { request };
             request.send().map_err(|e| network(&r, e))
         };

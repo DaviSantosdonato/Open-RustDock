@@ -84,6 +84,8 @@ enum Message {
     Hub(hub::Ask, u64, Result<Value, String>),
     /// O histórico do time.
     Team(Result<Value, String>),
+    /// A senha nova de alguém no Hub.
+    Password(Result<Value, String>),
     /// A pasta escolhida para a chave de alguém.
     #[cfg(windows)]
     Folder(std::path::PathBuf),
@@ -351,6 +353,7 @@ impl App {
                 }
                 Message::Hub(what, serial, result) => self.heard_hub(what, serial, result),
                 Message::Team(result) => self.heard_team(result),
+                Message::Password(result) => self.heard_password(result),
                 #[cfg(windows)]
                 Message::Folder(path) => {
                     if let Some(Dialog::Person { folder, .. }) = &mut self.dialog {
@@ -723,6 +726,8 @@ mod tests {
             Dialog::login(),
             Dialog::Person { name: String::new(), role: "operador", team: "loja".into(), folder: "x".into(), renew: false },
             Dialog::Group { name: "ana".into(), team: "loja".into() },
+            Dialog::HubPassword { name: "ana".into(), had: true, given: Value::Null },
+            Dialog::HubPassword { name: "ana".into(), had: false, given: json!({"password": "rdh_0", "address": "10.0.0.5:5443", "print": "00"}) },
             Dialog::Person { name: "ana".into(), role: "", team: String::new(), folder: "x".into(), renew: true },
             app.sending("nginx:alpine", dialogs::Target::Mine),
             app.sending("", dialogs::Target::DockerHub),

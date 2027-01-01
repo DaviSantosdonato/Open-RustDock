@@ -1,6 +1,8 @@
 //! O Hub próprio atendendo: a parte da OCI Distribution (a Docker Registry
 //! API v2) que o `push` e o `pull` de qualquer programa usam.
 
+mod door;
+
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, ErrorKind, Read, Seek, SeekFrom};
 use std::net::{IpAddr, Ipv4Addr, TcpListener};
@@ -9,13 +11,14 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use rd_core::store::random_hex;
 use rd_core::Digest;
 use serde_json::{json, Value};
 
+use self::door::{Clock, Door};
 use super::http::{Conn, Request};
 use crate::hub::{good_name, refused, Config, Hub, Refused, State};
 
@@ -33,17 +36,18 @@ pub fn watch(root: PathBuf) {
             failed = None;
             say("off", String::new(), &config.asked);
         } else if failed.as_ref() != Some(&config) {
-            match TcpListener::bind((Ipv4Addr::LOCALHOST, config.port)).and_then(|l| l.set_nonblocking(true).map(|()| l)) {
-                Ok(listener) => {
+            let ready = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port)).and_then(|l| l.set_nonblocking(true).map(|()| l)).map_err(|e| match e.kind() {
+                ErrorKind::AddrInUse => format!("a porta {} do computador já está em uso; escolha outra com `rustdock hub on --porta 5001`", config.port),
+                _ => format!("não deu para atender na porta {}: {e}", config.port),
+            });
+            let door = || config.net.then(|| Door::open(&hub, &root, config.net_port)).transpose().map_err(|e| format!("{e:#}"));
+            match ready.and_then(|listener| Ok((listener, door()?))) {
+                Ok((listener, door)) => {
                     say("on", String::new(), &config.asked);
-                    attend(&hub, &listener, &config);
+                    attend(&hub, &listener, &config, door.as_deref());
                     continue;
                 }
-                Err(e) => {
-                    let why = match e.kind() {
-                        ErrorKind::AddrInUse => format!("a porta {} do computador já está em uso; escolha outra com `rustdock hub on --porta 5001`", config.port),
-                        _ => format!("não deu para atender na porta {}: {e}", config.port),
-                    };
+                Err(why) => {
                     say("error", why, &config.asked);
                     failed = Some(config);
                 }
@@ -54,8 +58,9 @@ pub fn watch(root: PathBuf) {
 }
 
 /// Atende até o pedido mudar.
-fn attend(hub: &Arc<Hub>, listener: &TcpListener, config: &Config) {
+fn attend(hub: &Arc<Hub>, listener: &TcpListener, config: &Config, door: Option<&Door>) {
     let stop = Arc::new(AtomicBool::new(false));
+    let (mut clock, mut tidied) = (Clock::new(), Instant::now());
     while hub.config() == *config {
         let mut fd = libc::pollfd { fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0 };
         unsafe { libc::poll(&mut fd, 1, EVERY.as_millis() as i32) };
@@ -65,8 +70,19 @@ fn attend(hub: &Arc<Hub>, listener: &TcpListener, config: &Config) {
             // Para o sistema, ler e escrever num TCP ou num socket local é igual.
             std::thread::spawn(move || converse(&hub, UnixStream::from(OwnedFd::from(stream)), &stop));
         }
+        if let Some(door) = door {
+            clock.tick(door);
+        }
+        // Envios que pararam no meio não ocupam o disco para sempre.
+        if tidied.elapsed() > Duration::from_secs(3600) {
+            tidied = Instant::now();
+            let _ = hub.tidy();
+        }
     }
     stop.store(true, Ordering::SeqCst);
+    if let Some(door) = door {
+        door.close();
+    }
 }
 
 fn converse(hub: &Hub, stream: UnixStream, stop: &AtomicBool) {
@@ -83,15 +99,16 @@ fn converse(hub: &Hub, stream: UnixStream, stop: &AtomicBool) {
         }
         let _ = conn.reader.get_ref().set_read_timeout(Some(Duration::from_secs(300)));
         let Ok(Some(request)) = conn.next_request() else { return };
-        if answer(hub, &request, &mut conn).is_err() || !conn.keep || stop.load(Ordering::SeqCst) {
+        if answer(hub, None, &request, &mut conn).is_err() || !conn.keep || stop.load(Ordering::SeqCst) {
             return;
         }
         let _ = conn.reader.get_ref().set_read_timeout(idle);
     }
 }
 
-fn answer(hub: &Hub, r: &Request, c: &mut Conn) -> io::Result<()> {
-    let Err(e) = route(hub, r, c) else { return Ok(()) };
+/// `door` é por onde veio quem é do time; sem ela, é este computador.
+fn answer(hub: &Hub, door: Option<&Door>, r: &Request, c: &mut Conn) -> io::Result<()> {
+    let Err(e) = route(hub, door, r, c) else { return Ok(()) };
     if c.started {
         return Err(io::Error::other(e.to_string()));
     }
@@ -102,29 +119,42 @@ fn answer(hub: &Hub, r: &Request, c: &mut Conn) -> io::Result<()> {
 }
 
 /// Uma página aberta no navegador não pode mexer no Hub por trás da pessoa.
-fn from_a_page(r: &Request) -> bool {
+fn from_a_page(r: &Request, door: Option<&Door>) -> bool {
     let host = r.header("host");
     let name = host.rsplit_once(':').filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit())).map_or(host, |h| h.0);
     let ours = !name.contains('.') || name.ends_with(".internal") || name.trim_matches(['[', ']']).parse::<IpAddr>().is_ok();
-    !r.header("origin").is_empty() || !ours
+    // Pela rede o nome pode ser qualquer um: quem protege é a senha.
+    !r.header("origin").is_empty() || door.is_none() && !ours
 }
 
 fn digest(text: &str) -> Result<Digest> {
     text.parse().map_err(|_| refused(400, "DIGEST_INVALID", "digest inválido"))
 }
 
-fn route(hub: &Hub, r: &Request, c: &mut Conn) -> Result<()> {
-    if from_a_page(r) {
-        return Err(refused(403, "DENIED", "o Hub só atende programas deste computador"));
+fn route(hub: &Hub, door: Option<&Door>, r: &Request, c: &mut Conn) -> Result<()> {
+    if from_a_page(r, door) {
+        return Err(refused(403, "DENIED", "o Hub não atende páginas da internet"));
     }
     let parts: Vec<&str> = r.path.split('/').filter(|p| !p.is_empty()).collect();
+    let who = c.who.clone();
     let name = |parts: &[&str]| {
         let name = parts.join("/");
-        if good_name(&name) { Ok(name) } else { Err(refused(400, "NAME_INVALID", "nome inválido")) }
+        if !good_name(&name) {
+            return Err(refused(400, "NAME_INVALID", "nome inválido"));
+        }
+        if let Some(door) = door {
+            door.allow(&who, &name, !matches!(r.method.as_str(), "GET" | "HEAD"))?;
+        }
+        Ok(name)
+    };
+    let note = |what: &str, on: String| {
+        if let Some(door) = door {
+            door.done(&who, what, &on);
+        }
     };
     match (r.method.as_str(), parts.as_slice()) {
         ("GET" | "HEAD", [] | ["v2"]) => Ok(c.reply(200, &[("Content-Type", "application/json")], if r.method == "HEAD" { b"" } else { b"{}" })?),
-        ("GET", ["_catalog"]) => page(c, r, "/v2/_catalog", hub.index()?.into_keys().collect(), |names| json!({"repositories": names})),
+        ("GET", ["_catalog"]) => page(c, r, "/v2/_catalog", hub.index()?.into_keys().filter(|n| door.is_none() || door::reads(&who, n)).collect(), |names| json!({"repositories": names})),
         ("GET", [repo @ .., "tags", "list"]) => {
             let name = name(repo)?;
             let index = hub.index()?;
@@ -142,7 +172,8 @@ fn route(hub: &Hub, r: &Request, c: &mut Conn) -> Result<()> {
             }
             let kind = Some(r.header("content-type").to_string()).filter(|k| !k.is_empty());
             let kind = kind.or_else(|| serde_json::from_slice::<Value>(&bytes).ok()?["mediaType"].as_str().map(String::from));
-            let (digest, subject) = hub.put(&name, reference, &kind.unwrap_or_else(|| "application/vnd.oci.image.manifest.v1+json".into()), &bytes)?;
+            let (digest, subject) = hub.put(&name, reference, &kind.unwrap_or_else(|| "application/vnd.oci.image.manifest.v1+json".into()), &bytes, &|part| has(hub, door, &name, part))?;
+            note("guardar imagem no Hub", format!("{name}:{reference}"));
             let (digest, place) = (digest.encoded(), format!("/v2/{name}/manifests/{}", digest.encoded()));
             let mut headers = vec![("Location", place.as_str()), ("Docker-Content-Digest", &digest)];
             if !subject.is_empty() {
@@ -151,16 +182,27 @@ fn route(hub: &Hub, r: &Request, c: &mut Conn) -> Result<()> {
             Ok(c.reply(201, &headers, b"")?)
         }
         ("DELETE", [repo @ .., "manifests", reference]) => {
-            hub.remove(&name(repo)?, Some(reference))?;
+            let name = name(repo)?;
+            hub.remove(&name, Some(reference))?;
+            note("apagar imagem do Hub", format!("{name}:{reference}"));
             Ok(c.reply(202, &[], b"")?)
         }
-        ("POST", [repo @ .., "blobs", "uploads"]) => begin(hub, r, c, &name(repo)?),
-        (method, [repo @ .., "blobs", "uploads", id]) => upload(hub, r, c, method, &name(repo)?, id),
+        ("POST", [repo @ .., "blobs", "uploads"]) => begin(hub, door, r, c, &name(repo)?),
+        (method, [repo @ .., "blobs", "uploads", id]) => upload(hub, door, r, c, method, &name(repo)?, id),
         ("GET" | "HEAD", [repo @ .., "blobs", wanted]) => {
-            name(repo)?;
-            blob(hub, r, c, &digest(wanted)?)
+            let (name, wanted) = (name(repo)?, digest(wanted)?);
+            blob(hub, r, c, &wanted, has(hub, door, &name, &wanted))
         }
         _ => Err(refused(405, "UNSUPPORTED", "o Hub não faz isso")),
+    }
+}
+
+/// Quem pede por este repositório pode usar esta parte? O que o motor já tem
+/// só serve para quem está neste computador.
+fn has(hub: &Hub, door: Option<&Door>, name: &str, part: &Digest) -> bool {
+    match door {
+        None => hub.has(part),
+        Some(door) => hub.blob(part).is_file() && hub.index().is_ok_and(|index| door.owns(&index, name, part)),
     }
 }
 
@@ -220,8 +262,8 @@ fn range(text: &str, size: u64) -> Option<(u64, u64)> {
     (from <= to).then_some((from, to))
 }
 
-fn blob(hub: &Hub, r: &Request, c: &mut Conn, wanted: &Digest) -> Result<()> {
-    if !hub.has(wanted) {
+fn blob(hub: &Hub, r: &Request, c: &mut Conn, wanted: &Digest, here: bool) -> Result<()> {
+    if !here {
         return Err(refused(404, "BLOB_UNKNOWN", "essa parte não está no seu Hub"));
     }
     let mut file = File::open(hub.blob(wanted))?;
@@ -257,10 +299,13 @@ fn progress(c: &mut Conn, status: u16, name: &str, id: &str, size: u64) -> Resul
     Ok(c.reply(status, &[("Location", &place), ("Range", &range), ("Docker-Upload-UUID", id)], b"")?)
 }
 
-fn begin(hub: &Hub, r: &Request, c: &mut Conn, name: &str) -> Result<()> {
+fn begin(hub: &Hub, door: Option<&Door>, r: &Request, c: &mut Conn, name: &str) -> Result<()> {
     if let Some(mount) = r.some("mount") {
         let mount = digest(&mount)?;
-        if hub.has(&mount) {
+        let from = r.q("from");
+        let lent = door.is_some_and(|_| good_name(from) && door::reads(&c.who, from)) && has(hub, door, from, &mount);
+        if lent || has(hub, door, name, &mount) {
+            keep(door, name, &mount);
             return created(c, name, &mount);
         }
     }
@@ -273,9 +318,16 @@ fn begin(hub: &Hub, r: &Request, c: &mut Conn, name: &str) -> Result<()> {
         let wanted = digest(&wanted)?;
         receive(c, &mut file, &path)?;
         hub.adopt(&path, &wanted)?;
+        keep(door, name, &wanted);
         return created(c, name, &wanted);
     }
     progress(c, 202, name, &id, 0)
+}
+
+fn keep(door: Option<&Door>, name: &str, part: &Digest) {
+    if let Some(door) = door {
+        door.arrived(name, part);
+    }
 }
 
 /// Recebe o corpo. Se ele parar no meio, o que chegou é jogado fora.
@@ -289,7 +341,7 @@ fn receive(c: &mut Conn, file: &mut File, path: &std::path::Path) -> Result<()> 
     }).context("receber a camada")
 }
 
-fn upload(hub: &Hub, r: &Request, c: &mut Conn, method: &str, name: &str, id: &str) -> Result<()> {
+fn upload(hub: &Hub, door: Option<&Door>, r: &Request, c: &mut Conn, method: &str, name: &str, id: &str) -> Result<()> {
     let unknown = || refused(404, "BLOB_UPLOAD_UNKNOWN", "este envio não existe mais; comece de novo");
     if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(unknown());
@@ -316,6 +368,7 @@ fn upload(hub: &Hub, r: &Request, c: &mut Conn, method: &str, name: &str, id: &s
             receive(c, &mut file, &path)?;
             drop(file);
             hub.adopt(&path, &wanted)?;
+            keep(door, name, &wanted);
             created(c, name, &wanted)
         }
         _ => Err(refused(405, "UNSUPPORTED", "o Hub não faz isso")),

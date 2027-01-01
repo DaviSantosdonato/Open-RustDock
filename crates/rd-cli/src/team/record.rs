@@ -200,6 +200,8 @@ pub fn typed(command: &Cmd) -> Option<(&'static str, String)> {
             };
             (what, a.project_name.clone().unwrap_or_default())
         }
+        Cmd::Hub(HubCmd::On { rede: true, .. }) => ("abrir o Hub para o time", String::new()),
+        Cmd::Hub(HubCmd::On { local: true, .. }) => ("fechar o Hub para o time", String::new()),
         Cmd::Hub(HubCmd::On { .. }) => ("ligar o Hub", String::new()),
         Cmd::Hub(HubCmd::Off) => ("desligar o Hub", String::new()),
         Cmd::Hub(HubCmd::Push { image, .. }) => ("guardar imagem no Hub", image.clone()),
@@ -223,6 +225,8 @@ pub fn typed(command: &Cmd) -> Option<(&'static str, String)> {
             TeamCmd::Sso(crate::args::SsoCmd::Off) => ("desligar o login da empresa", String::new()),
             TeamCmd::Sso(crate::args::SsoCmd::Oidc { endereco, .. } | crate::args::SsoCmd::Ldap { endereco, .. }) => ("ligar o login da empresa", endereco.clone()),
             TeamCmd::Renew { name, .. } => ("trocar a chave do usuário", name.clone()),
+            TeamCmd::Password { name, tirar: false } => ("dar senha do Hub", name.clone()),
+            TeamCmd::Password { name, tirar: true } => ("tirar a senha do Hub", name.clone()),
             TeamCmd::Block { name } => ("bloquear usuário", name.clone()),
             TeamCmd::Unblock { name } => ("desbloquear usuário", name.clone()),
             TeamCmd::Rm { names } => ("remover usuário", many(names)),
@@ -265,6 +269,8 @@ pub fn clicked(request: &serde_json::Value) -> Option<(&'static str, String)> {
         "hub_send" => ("enviar imagem", get("to")),
         "login" => ("entrar em um registro", get("server")),
         "logout" => ("sair de um registro", get("server")),
+        "hub_on" if request["net"] == true => ("abrir o Hub para o time", String::new()),
+        "hub_on" if request["net"] == false => ("fechar o Hub para o time", String::new()),
         "hub_on" => ("ligar o Hub", String::new()),
         "hub_off" => ("desligar o Hub", String::new()),
         "hub_keep" => ("guardar imagem no Hub", get("name")),
@@ -283,6 +289,7 @@ pub fn clicked(request: &serde_json::Value) -> Option<(&'static str, String)> {
         "team_role" => ("mudar o papel do usuário", format!("{} ({})", get("name"), get("role"))),
         "team_group" => ("mudar a equipe do usuário", format!("{}{}", get("name"), in_team(&get("team")))),
         "team_renew" => ("trocar a chave do usuário", get("name")),
+        "team_password" => ("dar senha do Hub", get("name")),
         "team_block" if request["blocked"] == true => ("bloquear usuário", get("name")),
         "team_block" => ("desbloquear usuário", get("name")),
         "team_remove" => ("remover usuário", get("name")),

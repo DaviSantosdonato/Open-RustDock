@@ -94,6 +94,9 @@ fn server(text: &str) -> Result<&str> {
 
 pub fn login(engine: &Engine, a: LoginArgs) -> Result<i32> {
     let server = server(&a.server)?;
+    if server != rd_core::reference::DOCKER_HUB && !server.starts_with("localhost") && !server.starts_with("127.") {
+        crate::team::login::trust_hub(engine.store.root(), server, a.confere.as_deref(), a.password_stdin)?;
+    }
     let terminal = std::io::stdin().is_terminal();
     let user = match a.username {
         Some(user) => user,

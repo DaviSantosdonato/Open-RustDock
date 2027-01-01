@@ -68,6 +68,14 @@ impl App {
         self.team.past = Some(result.map(|v| v.as_array().cloned().unwrap_or_default()));
     }
 
+    /// A senha que o motor acabou de fazer. Só aparece nesta janela.
+    pub fn heard_password(&mut self, result: Result<Value, String>) {
+        match result {
+            Ok(given) => self.open(Dialog::HubPassword { name: text(&given, "name").into(), had: true, given }),
+            Err(e) => self.say(e, true),
+        }
+    }
+
     fn new_person(&mut self) {
         self.open(Dialog::Person { name: String::new(), role: "operador", team: String::new(), folder: first_folder(), renew: false });
     }
@@ -156,12 +164,19 @@ impl App {
             self.act(ctx, name, about, json!({"action": "team_block", "name": name, "blocked": !blocked}));
         }
         // O papel, a equipe e a chave de quem entra pela empresa vêm de lá.
-        if user["company"] == true {
+        let (company, hub) = (user["company"] == true, self.data["hub"]["net"] == true && self.data["hub"]["state"] == "on");
+        if company && !hub {
             return;
         }
         let more = theme::icon(ui, &p, ph::DOTS_THREE_VERTICAL, "Mais");
         egui::Popup::menu(&more).show(|ui| {
             ui.set_min_width(220.0);
+            if hub && menu_item(ui, ph::PASSWORD, if user["hub"] == true { "Trocar a senha do Hub" } else { "Dar senha do Hub" }) {
+                self.open(Dialog::HubPassword { name: name.into(), had: user["hub"] == true, given: Value::Null });
+            }
+            if company {
+                return;
+            }
             for (id, label, about) in ROLES.iter().filter(|r| r.0 != role) {
                 let button = egui::Button::new(format!("{}   Mudar para {}", ph::USER_SWITCH, label.to_lowercase())).frame_when_inactive(false).min_size(Vec2::new(220.0, 32.0));
                 if ui.add(button).on_hover_text(*about).clicked() {
@@ -203,7 +218,7 @@ impl App {
                     ("on", false) => format!("localhost:{port}   ·   só neste computador"),
                     ("on", true) => format!("porta {port}   ·   também de outros computadores"),
                     ("error", _) => text(team, "error").into(),
-                    _ => "Ninguém do time entra enquanto ela estiver assim.".into(),
+                    _ => "Ninguém do time usa este motor enquanto ela estiver assim.".into(),
                 };
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if self.busy("time") {

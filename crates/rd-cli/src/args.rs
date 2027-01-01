@@ -1184,6 +1184,9 @@ pub struct LoginArgs {
     /// Lê a senha de uma linha da entrada padrão
     #[arg(long = "password-stdin")]
     pub password_stdin: bool,
+    /// O código do servidor, para entrar no Hub de um time
+    #[arg(long, value_name = "CÓDIGO")]
+    pub confere: Option<String>,
 }
 
 #[derive(Args, Debug)]
@@ -1891,6 +1894,14 @@ pub enum TeamCmd {
         #[arg(long, value_name = "PASTA")]
         pasta: Option<PathBuf>,
     },
+    /// Dá uma senha para o Hub na rede; a anterior para de valer
+    Password {
+        #[arg(value_name = "NOME")]
+        name: String,
+        /// Só tira a que ele tem
+        #[arg(long)]
+        tirar: bool,
+    },
     /// Não deixa entrar, sem apagar
     Block {
         #[arg(value_name = "NOME")]
@@ -2012,6 +2023,15 @@ pub enum HubCmd {
         /// Porta neste computador (padrão: 5000)
         #[arg(long, value_name = "PORTA")]
         porta: Option<u16>,
+        /// Atende também o time, pela rede, com criptografia e senha
+        #[arg(long, conflicts_with = "local")]
+        rede: bool,
+        /// Volta a atender só neste computador
+        #[arg(long)]
+        local: bool,
+        /// Porta do time (padrão: 5443)
+        #[arg(long, value_name = "PORTA")]
+        porta_rede: Option<u16>,
     },
     /// Desliga; as imagens continuam guardadas
     Off,

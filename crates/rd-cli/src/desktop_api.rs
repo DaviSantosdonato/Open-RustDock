@@ -174,7 +174,11 @@ enum Request {
         server: String,
     },
     /// O Hub próprio, neste computador.
-    HubOn {},
+    HubOn {
+        /// Abre ou fecha para o time; sem dizer, fica como estava.
+        #[serde(default)]
+        net: Option<bool>,
+    },
     HubOff {},
     HubKeep {
         image: String,
@@ -210,6 +214,9 @@ enum Request {
     TeamRenew {
         name: String,
         folder: String,
+    },
+    TeamPassword {
+        name: String,
     },
     TeamBlock {
         name: String,
@@ -669,14 +676,19 @@ fn execute(request: Request) -> Result<Value> {
             engine.logout(&server)?;
             json!({"message": "Você saiu da conta"})
         }
-        Request::HubOn {} => json!({"message": format!("Seu Hub está em {}", hub::turn_on(&engine, None)?)}),
+        Request::HubOn { net } => {
+            let address = hub::turn_on(&engine, &hub::Wish { net, ..Default::default() })?;
+            let hub = Hub::of(&engine);
+            let config = hub.config();
+            json!({"message": if config.net { format!("O time já entra no Hub em {}", hub.net_address(&config)) } else { format!("Seu Hub está em {address}, só neste computador") }})
+        }
         Request::HubOff {} => {
             hub::turn_off(&engine)?;
             json!({"message": "Hub desligado. As imagens continuam guardadas"})
         }
         Request::HubKeep { image, name } => {
             required(&image, "imagem")?;
-            hub::turn_on(&engine, None)?;
+            hub::turn_on(&engine, &hub::Wish::default())?;
             json!({"message": format!("Guardada em {}", hub::push(&engine, &image, &name, &mut Progress::default().sink())?)})
         }
         Request::HubRemove { name, tag } => {
@@ -697,6 +709,15 @@ fn execute(request: Request) -> Result<Value> {
             required(&folder, "pasta")?;
             let made = Team::of(&engine).add(name.trim(), role, team.trim(), team::DAYS, folder.as_ref())?;
             json!({"message": key_ready(&made)})
+        }
+        Request::TeamPassword { name } => {
+            let password = Team::of(&engine).new_password(&name)?;
+            let hub = Hub::of(&engine);
+            #[cfg(target_os = "linux")]
+            let print = team::keys::own_print(&Team::of(&engine).root)?;
+            #[cfg(not(target_os = "linux"))]
+            let print = "";
+            json!({"message": format!("{name} já tem senha no Hub"), "name": name, "password": password, "address": hub.net_address(&hub.config()), "print": print})
         }
         Request::TeamRenew { name, folder } => {
             required(&folder, "pasta")?;

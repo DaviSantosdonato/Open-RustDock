@@ -23,7 +23,7 @@
 - **No Windows, liga sozinho:** o motor já vem dentro do aplicativo, que cria um Linux só para ele no WSL 2.
 - **Vários contêineres juntos:** abra um `compose.yaml` e o projeto inteiro sobe na ordem certa. [Como usar](#subir-vários-contêineres-juntos).
 - **Kubernetes no seu computador ou em vários servidores:** ligue um cluster com um botão e use o `kubectl` de sempre. [Como usar](#kubernetes).
-- **Hub:** procure e baixe do Docker Hub sem sair do aplicativo e guarde as suas imagens em um Hub só seu. [Como usar](#hub).
+- **Hub:** procure e baixe do Docker Hub sem sair do aplicativo e guarde as suas imagens em um Hub só seu, ou do seu time. [Como usar](#hub).
 - **Imagens OCI e do Docker:** baixar, construir com Dockerfile e enviar a um registro.
 - **Volumes e pastas:** os dados continuam existindo quando o contêiner é removido.
 - **Redes:** portas TCP e UDP, internet sem precisar do `iptables` e contêineres que se acham pelo nome.
@@ -90,7 +90,36 @@ rustdock run localhost:5000/minha/app:1.0
 - Também há `hub ls`, `status`, `rm`, `prune` (apaga as versões antigas que ficaram sem nome) e `off`, que guarda as imagens. Se a porta 5000 estiver ocupada, use `rustdock hub on --porta 5001`.
 - Ele fala a língua padrão dos registros (OCI), então `push` e `pull` comuns funcionam com o endereço `localhost:5000`.
 - A imagem que o motor já tem não é copiada de novo no disco.
-- Só os programas deste computador chegam nele. Ainda não dá para abrir para a rede, com senha.
+- No começo, só os programas deste computador chegam nele.
+
+### Hub do time
+
+O mesmo Hub pode atender as pessoas do [time](#time), pela rede, com criptografia e uma senha para cada uma. No aplicativo, use **Abrir para o time**, na página **Hub**, e dê as senhas na página **Time**. No terminal:
+
+```sh
+rustdock hub on --rede
+rustdock team password ana
+```
+
+O segundo comando mostra a senha da Ana, uma vez só, e a linha que ela usa para entrar, no computador dela:
+
+```sh
+rustdock login 10.0.0.5:5443 -u ana --confere CÓDIGO
+rustdock pull 10.0.0.5:5443/loja/web:1.0
+```
+
+| Imagem | Quem baixa | Quem envia e apaga |
+| --- | --- | --- |
+| `loja/web`, com o nome da equipe no começo | a equipe `loja` | os operadores da equipe `loja` |
+| `base`, sem barra no nome | todos do time | os operadores que não estão em nenhuma equipe |
+| qualquer uma | os administradores | os administradores |
+
+- O código mostra que o servidor é mesmo o seu: o programa só manda a senha depois de conferir. Ele aparece também em `rustdock hub status`.
+- Com o programa `docker` no Linux, ponha o `ca.pem` da pasta da pessoa em `/etc/docker/certs.d/10.0.0.5:5443/ca.crt` e use `docker login`.
+- Bloquear, remover, mudar o papel ou a equipe e trocar a senha valem na hora, até para quem está no meio de um download. `rustdock team password ana --tirar` só tira a senha. Ela vale enquanto a chave da pessoa valer.
+- O histórico do time mostra o que foi enviado, apagado e negado.
+- `rustdock hub on --local` fecha a porta do time, e `--porta-rede` muda a 5443. No Windows, outros computadores ainda não chegam: use um servidor Linux.
+- As imagens ainda não são assinadas nem passam por uma busca de falhas conhecidas.
 
 ## Time
 
@@ -245,7 +274,7 @@ rustdock compose up -d
 | Entrar e copiar | `exec`, `attach`, `cp` |
 | Imagens | `pull`, `push`, `search`, `build`, `images`, `tag`, `rmi`, `history`, `commit`, `save`, `load`, `export`, `import` |
 | Hub próprio | `hub` (`on`, `off`, `status`, `ls`, `push`, `rm`, `prune`) |
-| Time | `team` (`on`, `off`, `status`, `ls`, `add`, `role`, `group`, `renew`, `block`, `unblock`, `rm`, `sso`, `login`, `history`) |
+| Time | `team` (`on`, `off`, `status`, `ls`, `add`, `role`, `group`, `renew`, `password`, `block`, `unblock`, `rm`, `sso`, `login`, `history`) |
 | Segredos | `secret` (`create`, `ls`, `inspect`, `rm`, `key`) |
 | Redes e volumes | `network` (com `connect` e `disconnect`), `volume` |
 | Outros computadores | `context` |
@@ -367,9 +396,9 @@ Para o aplicativo do Windows levar o motor dentro:
 | `rd-update` | achar, conferir e instalar a versão publicada |
 | `rd-desktop` | o aplicativo, feito com [egui](https://github.com/emilk/egui) |
 
-O aplicativo conversa com o motor pela entrada e saída do programa, sem abrir portas. Os programas do Docker são atendidos por um socket no Linux e por um pipe no Windows, também sem portas. O Kubernetes, quando ligado, atende em `127.0.0.1:6443`, com HTTPS e chave, e só abre portas na rede se você convidar outro servidor. O seu Hub, quando ligado, atende em `127.0.0.1:5000`, só para este computador e sem senha: outros usuários da mesma máquina também chegam nele. A porta do time, quando ligada, atende na 2376, com HTTPS, e só aceita quem tem uma chave feita por este motor.
+O aplicativo conversa com o motor pela entrada e saída do programa, sem abrir portas. Os programas do Docker são atendidos por um socket no Linux e por um pipe no Windows, também sem portas. O Kubernetes, quando ligado, atende em `127.0.0.1:6443`, com HTTPS e chave, e só abre portas na rede se você convidar outro servidor. O seu Hub, quando ligado, atende em `127.0.0.1:5000`, só para este computador e sem senha: outros usuários da mesma máquina também chegam nele. Aberto para o time, ele atende também na 5443, com HTTPS e a senha de cada pessoa. A porta do time, quando ligada, atende na 2376, com HTTPS, e só aceita quem tem uma chave feita por este motor.
 
-`cargo test --workspace --locked` roda os testes de código. Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `tela.sh` (o que o aplicativo pede ao motor), `construtor.sh`, `compose.sh`, `compose-mais.sh` (`include`, `watch` e os outros comandos), os `docker-*.sh`, `boot.sh`, `motor-dificil.sh`, `seg.sh` e os demais. O `hub.sh` testa o Hub próprio, e o `equipe.sh`, os papéis do time, e o `equipes.sh`, a separação entre as equipes, com tentativas de burlar cada coisa, e o `empresa.sh`, o login da empresa; os quatro rodam sozinhos. O `segredos.sh` procura os valores em todo o disco, e roda sozinho também. O `atendente.sh` confere quem atende com o aplicativo aberto, fechado e atualizado; ele e o `servico.sh` rodam sozinhos. Os `motor-*`, `net` e `seg*` usam a mesma pasta e rodam um de cada vez; o `contextos.sh` imita o SSH dentro do mesmo Linux; o `plataformas.sh` precisa do cliente do Docker; o `docker-rede` e o `redes` rodam sozinhos, porque testes juntos podem repetir endereços; o `compose.sh` e o `compose-mais.sh` não rodam ao mesmo tempo, pelo mesmo motivo; o `carga.sh` (muitos contêineres; `bash testes/carga.sh 400`) e o `quedas.sh` também; os outros podem ir juntos, e no Windows o `bash testes/varios.sh docker-comandos comandos` faz isso. O `kubernetes.sh`, o `kubernetes-mais.sh`, o `kubernetes-rede.sh` (Ingress e NetworkPolicy) e o `kubernetes-tipos.sh` (CRD e escala automática) usam o `kubectl` oficial do Docker Desktop e rodam sozinhos. O `servidores.sh` junta três motores em redes separadas, também com o `kubectl`, e o `servidores-quedas.sh` derruba um de cada vez; os dois podem ir juntos. O `windows.sh` roda no Git Bash, com o aplicativo aberto e o `docker.exe` oficial, e o `windows-comando.sh` testa ali o comando `rustdock`. O `docker-api.sh` usa o cliente oficial do Docker, que precisa estar em `/var/tmp/ow-dock/docker-cli` (`docker` e `plugins/docker-compose`). O `compose.sh` e o `compose-mais.sh` criam uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apagam.
+`cargo test --workspace --locked` roda os testes de código. Os testes com contêineres de verdade ficam em `testes/` e rodam como root no Linux (no Windows, no Ubuntu do WSL). `ciclo.sh` compila, `imagens-registro.sh` baixa o que os outros usam, e depois vêm `comandos.sh`, `tela.sh` (o que o aplicativo pede ao motor), `construtor.sh`, `compose.sh`, `compose-mais.sh` (`include`, `watch` e os outros comandos), os `docker-*.sh`, `boot.sh`, `motor-dificil.sh`, `seg.sh` e os demais. O `hub.sh` testa o Hub próprio, o `hub-time.sh`, o Hub do time pela rede, e o `equipe.sh`, os papéis do time, e o `equipes.sh`, a separação entre as equipes, com tentativas de burlar cada coisa, e o `empresa.sh`, o login da empresa; os cinco rodam sozinhos. O `segredos.sh` procura os valores em todo o disco, e roda sozinho também. O `atendente.sh` confere quem atende com o aplicativo aberto, fechado e atualizado; ele e o `servico.sh` rodam sozinhos. Os `motor-*`, `net` e `seg*` usam a mesma pasta e rodam um de cada vez; o `contextos.sh` imita o SSH dentro do mesmo Linux; o `plataformas.sh` precisa do cliente do Docker; o `docker-rede` e o `redes` rodam sozinhos, porque testes juntos podem repetir endereços; o `compose.sh` e o `compose-mais.sh` não rodam ao mesmo tempo, pelo mesmo motivo; o `carga.sh` (muitos contêineres; `bash testes/carga.sh 400`) e o `quedas.sh` também; os outros podem ir juntos, e no Windows o `bash testes/varios.sh docker-comandos comandos` faz isso. O `kubernetes.sh`, o `kubernetes-mais.sh`, o `kubernetes-rede.sh` (Ingress e NetworkPolicy) e o `kubernetes-tipos.sh` (CRD e escala automática) usam o `kubectl` oficial do Docker Desktop e rodam sozinhos. O `servidores.sh` junta três motores em redes separadas, também com o `kubectl`, e o `servidores-quedas.sh` derruba um de cada vez; os dois podem ir juntos. O `windows.sh` roda no Git Bash, com o aplicativo aberto e o `docker.exe` oficial, e o `windows-comando.sh` testa ali o comando `rustdock`. O `docker-api.sh` usa o cliente oficial do Docker, que precisa estar em `/var/tmp/ow-dock/docker-cli` (`docker` e `plugins/docker-compose`). O `compose.sh` e o `compose-mais.sh` criam uma pasta nova em `/var/tmp/ow-dock` a cada rodada e não a apagam.
 
 ## Documentação
 

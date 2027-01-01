@@ -1,6 +1,6 @@
 //! `rustdock team login`: o lado de quem entra, em qualquer computador.
 
-use std::io::{IsTerminal, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -46,17 +46,48 @@ fn trust(at: &str, ask: &Ask) -> Result<String> {
     // Ainda não se sabe com quem se fala: daqui só sai o certificado.
     let (_, view) = read(client().danger_accept_invalid_certs(true).build()?.get(format!("{at}/login")).send().with_context(|| format!("falar com {at}"))?)?;
     let ca = view["ca"].as_str().context("o servidor não mandou o certificado")?.to_string();
+    confirm(&ca, ask.print.as_deref(), ask.password_stdin, "rustdock team sso status")?;
+    Ok(ca)
+}
+
+/// É mesmo o servidor que a pessoa quer? `place` é onde quem cuida dele vê o
+/// código.
+fn confirm(ca: &str, wanted: Option<&str>, quiet: bool, place: &str) -> Result<()> {
     let found = print(ca.trim().as_bytes());
-    match &ask.print {
+    match wanted {
         Some(wanted) => ensure!(wanted.trim().eq_ignore_ascii_case(&found), "este não é o servidor certo, ou ele foi refeito. O código dele é {found}"),
-        None if std::io::stdin().is_terminal() && !ask.password_stdin => {
+        None if std::io::stdin().is_terminal() && !quiet => {
             println!("Código deste servidor: {found}");
-            println!("Quem cuida dele vê o mesmo código em: rustdock team sso status");
+            println!("Quem cuida dele vê o mesmo código em: {place}");
             ensure!(matches!(line("É igual? (sim/não) ")?.to_lowercase().as_str(), "s" | "sim"), "nada foi enviado");
         }
         None => bail!("confira o código do servidor com quem cuida dele e diga --confere {found}"),
     }
-    Ok(ca)
+    Ok(())
+}
+
+/// O Hub de um time faz o próprio certificado. Antes de mandar uma senha para
+/// ele, a pessoa confere o código; os outros registros passam direto.
+pub fn trust_hub(store: &Path, server: &str, wanted: Option<&str>, quiet: bool) -> Result<()> {
+    let at = format!("https://{server}");
+    if wanted.is_none() && (!rd_core::registry::trust::known(store, server)?.is_empty() || client().build()?.get(format!("{at}/v2/")).send().is_ok()) {
+        return Ok(());
+    }
+    // Ainda não se sabe com quem se fala: daqui só sai o pedido do certificado.
+    let answer = client().danger_accept_invalid_certs(true).build()?.get(format!("{at}/ca.crt")).send();
+    let ca = answer.ok().filter(|r| r.status() == 200).and_then(|r| {
+        let mut text = String::new();
+        r.take(64 * 1024).read_to_string(&mut text).ok().map(|_| text)
+    });
+    match ca.filter(|ca| ca.contains("BEGIN CERTIFICATE")) {
+        Some(ca) => {
+            confirm(&ca, wanted, quiet, "rustdock hub status")?;
+            Ok(rd_core::registry::trust::keep(store, server, ca.as_bytes())?)
+        }
+        None if wanted.is_some() => bail!("{server} não respondeu como o Hub de um time; confira o endereço e se ele está aberto com `rustdock hub on --rede`"),
+        // Não é um Hub nosso: o motivo certo aparece ao entrar.
+        None => Ok(()),
+    }
 }
 
 pub fn run(ask: &Ask) -> Result<i32> {

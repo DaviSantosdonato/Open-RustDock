@@ -28,11 +28,6 @@ fn tell_key(name: &str, folder: &std::path::Path) {
     println!("Ela vale como uma senha: entregue só para {name}. O LEIA-ME.txt explica como usar.");
 }
 
-/// No WSL, o Windows não deixa outros computadores chegarem.
-fn inside_windows() -> bool {
-    std::fs::read_to_string("/proc/version").is_ok_and(|v| v.to_ascii_lowercase().contains("microsoft"))
-}
-
 fn secret(question: &str, stdin: bool) -> Result<String> {
     if !stdin {
         return rpassword::prompt_password(question).context("não deu para ler o segredo");
@@ -93,7 +88,7 @@ fn sso(team: &Team, command: SsoCmd) -> Result<i32> {
             #[cfg(target_os = "linux")]
             {
                 let config = team.config();
-                let address = super::keys::addresses(&config).into_iter().skip(2).last().unwrap_or_else(|| "localhost".into());
+                let address = super::keys::usual_address(&config).unwrap_or_else(|| "localhost".into());
                 println!("Para entrar, cada pessoa usa:\n  rustdock team login {address}:{} --confere {}", config.port, super::keys::own_print(&team.root)?);
                 if !config.on {
                     println!("O acesso do time está desligado; ligue com: rustdock team on");
@@ -114,9 +109,7 @@ pub fn run(engine: &Engine, command: TeamCmd) -> Result<i32> {
                 println!("O time entra pela porta {}, também de outros computadores.", config.port);
                 #[cfg(target_os = "linux")]
                 println!("Endereços: {}", super::keys::addresses(&config).join(", "));
-                if inside_windows() {
-                    println!("Aviso: no Windows, outros computadores ainda não chegam no motor. Por enquanto, use um servidor Linux para isso.");
-                }
+                super::warn_inside_windows();
             } else {
                 println!("O time entra em localhost:{}, só neste computador. Para abrir na rede: rustdock team on --rede", config.port);
             }
@@ -180,6 +173,26 @@ pub fn run(engine: &Engine, command: TeamCmd) -> Result<i32> {
             let folder = team.renew(&name, dias, &place(pasta)?)?;
             println!("A chave antiga de {name} parou de valer.");
             tell_key(&name, &folder);
+        }
+        TeamCmd::Password { name, tirar: true } => {
+            team.edit(&name, |u| u.hub.clear())?;
+            println!("{name} não entra mais no Hub.");
+        }
+        TeamCmd::Password { name, tirar: false } => {
+            let password = team.new_password(&name)?;
+            let hub = crate::hub::Hub::of(engine);
+            let config = hub.config();
+            println!("Senha de {name} no Hub: {password}");
+            println!("Ela só aparece agora; se perder, peça outra com este mesmo comando. A anterior, se havia, parou de valer.");
+            #[cfg(target_os = "linux")]
+            {
+                let address = hub.net_address(&config);
+                println!("Para entrar com o rustdock, em outro computador:\n  rustdock login {address} -u {name} --confere {}", super::keys::own_print(&team.root)?);
+                println!("Com o docker no Linux, ponha antes o ca.pem da chave de {name} em:\n  /etc/docker/certs.d/{address}/ca.crt");
+            }
+            if !(config.on && config.net) {
+                println!("O Hub ainda não está aberto para o time; abra com: rustdock hub on --rede");
+            }
         }
         TeamCmd::Block { name } => {
             team.edit(&name, |u| u.blocked = true)?;

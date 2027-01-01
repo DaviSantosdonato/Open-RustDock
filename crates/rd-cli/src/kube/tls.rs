@@ -83,7 +83,7 @@ pub fn identity(authority_key: &str, addresses: &[IpAddr], names: &[&str]) -> Re
 
 /// Atende até `stop`. Quem chega vira um socket comum, já sem criptografia.
 pub fn serve(listeners: Vec<TcpListener>, config: Arc<ServerConfig>, stop: Arc<AtomicBool>, found: impl Fn(UnixStream, SocketAddr) + Send + Sync + 'static) -> Result<()> {
-    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().context("abrir a API do cluster")?;
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().context("abrir a porta com criptografia")?;
     let (acceptor, found) = (tokio_rustls::TlsAcceptor::from(config), Arc::new(found));
     for listener in listeners {
         listener.set_nonblocking(true)?;

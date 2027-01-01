@@ -9,7 +9,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use chrono::Datelike;
 use rcgen::{date_time_ymd, BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose, SanType};
-use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::WebPkiClientVerifier;
 use rustls::{RootCertStore, ServerConfig};
 
@@ -67,6 +67,11 @@ pub fn addresses(config: &Config) -> Vec<String> {
     all
 }
 
+/// O endereço para dizer a quem está em outro computador.
+pub fn usual_address(config: &Config) -> Option<String> {
+    addresses(config).into_iter().skip(2).last()
+}
+
 fn own_ips() -> Vec<Ipv4Addr> {
     let mut found = Vec::new();
     unsafe {
@@ -121,7 +126,7 @@ pub fn make(root: &Path, name: &str, days: u32) -> Result<Made> {
 pub fn for_user(root: &Path, name: &str, days: u32, folder: &Path, config: &Config) -> Result<(String, String)> {
     let made = make(root, name, days)?;
     let until = chrono::NaiveDate::parse_from_str(&made.until, "%Y-%m-%d")?;
-    let address = addresses(config).into_iter().skip(2).last().unwrap_or_else(|| "localhost".into());
+    let address = usual_address(config).unwrap_or_else(|| "localhost".into());
     let port = config.port;
     let help = format!(
         "Chave de {name} para o Open RustDock\n\nEsta pasta vale como uma senha: não mande por grupo nem guarde em lugar público.\nVale até {}.\n\nCom o programa docker, no Linux ou no macOS:\n\n  export DOCKER_HOST=tcp://{address}:{port} DOCKER_TLS_VERIFY=1 DOCKER_CERT_PATH=\"$PWD\"\n  docker ps\n\nNo PowerShell do Windows:\n\n  $env:DOCKER_HOST=\"tcp://{address}:{port}\"; $env:DOCKER_TLS_VERIFY=\"1\"; $env:DOCKER_CERT_PATH=\"$PWD\"\n  docker ps\n\nSe {address} não for o endereço certo, pergunte a quem cuida do servidor.\n",
@@ -140,10 +145,14 @@ pub fn for_user(root: &Path, name: &str, days: u32, folder: &Path, config: &Conf
     Ok((made.print, made.until))
 }
 
-/// O lado do motor. Só passa daqui quem tem uma chave assinada por nós ou,
-/// com o login da empresa, quem não tem nenhuma e vai pedir uma.
-pub fn server(root: &Path, config: &Config, login: bool) -> Result<Arc<ServerConfig>> {
-    let (ca, ca_key) = own_authority(root)?;
+/// O certificado que assina os outros. Não é segredo.
+pub fn own_ca(root: &Path) -> Result<String> {
+    Ok(own_authority(root)?.0)
+}
+
+/// Um certificado novo para este servidor, com todos os endereços dele.
+pub fn identity(root: &Path, config: &Config) -> Result<(CertificateDer<'static>, PrivateKeyDer<'static>)> {
+    let (_, ca_key) = own_authority(root)?;
     let mut p = CertificateParams::default();
     p.distinguished_name.push(DnType::CommonName, "open-rustdock");
     p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
@@ -157,6 +166,14 @@ pub fn server(root: &Path, config: &Config, login: bool) -> Result<Arc<ServerCon
     day(&mut p, 3650);
     let pair = KeyPair::generate()?;
     let cert = p.signed_by(&pair, &Issuer::new(authority(), ca_key))?;
+    Ok((cert.der().clone(), PrivateKeyDer::from(PrivatePkcs8KeyDer::from(pair.serialize_der()))))
+}
+
+/// O lado do motor. Só passa daqui quem tem uma chave assinada por nós ou,
+/// com o login da empresa, quem não tem nenhuma e vai pedir uma.
+pub fn server(root: &Path, config: &Config, login: bool) -> Result<Arc<ServerConfig>> {
+    let (cert, key) = identity(root, config)?;
+    let ca = own_ca(root)?;
     let mut roots = RootCertStore::empty();
     for one in <rustls::pki_types::CertificateDer as rustls::pki_types::pem::PemObject>::pem_slice_iter(ca.as_bytes()) {
         roots.add(one.map_err(|e| anyhow::anyhow!("ca.pem estragado: {e}"))?)?;
@@ -165,8 +182,7 @@ pub fn server(root: &Path, config: &Config, login: bool) -> Result<Arc<ServerCon
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let verifier = WebPkiClientVerifier::builder_with_provider(roots.into(), provider.clone());
     let verifier = if login { verifier.allow_unauthenticated() } else { verifier }.build()?;
-    let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(pair.serialize_der()));
-    let mut config = ServerConfig::builder_with_provider(provider).with_safe_default_protocol_versions()?.with_client_cert_verifier(verifier).with_single_cert(vec![cert.der().clone()], key)?;
+    let mut config = ServerConfig::builder_with_provider(provider).with_safe_default_protocol_versions()?.with_client_cert_verifier(verifier).with_single_cert(vec![cert], key)?;
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(Arc::new(config))
 }

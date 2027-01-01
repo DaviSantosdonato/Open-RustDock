@@ -71,6 +71,14 @@ pub struct Config {
     pub asked: String,
 }
 
+impl Config {
+    /// Com os endereços da rede, mesmo que a porta do time esteja fechada.
+    #[cfg(target_os = "linux")]
+    pub fn open_too(self) -> Config {
+        Config { open: true, ..self }
+    }
+}
+
 impl Default for Config {
     fn default() -> Config {
         Config { on: false, port: PORT, open: false, names: Vec::new(), asked: String::new() }
@@ -96,6 +104,19 @@ pub struct User {
     /// Quem é a pessoa na empresa; vazio é quem foi criado aqui.
     #[serde(default)]
     pub company: String,
+    /// O resumo da senha dele no Hub. Vazio é quem não entra lá.
+    #[serde(default)]
+    pub hub: String,
+}
+
+impl User {
+    /// O acesso ainda vale? Na dúvida, não.
+    fn stands(&self, team: &Team) -> bool {
+        let now = chrono::Utc::now();
+        let hired = self.company.is_empty() || team.company().is_some_and(|c| self.company.starts_with(&c.mark()));
+        let late = self.ends > 0 && now.timestamp() >= self.ends;
+        !self.blocked && now.format("%Y-%m-%d").to_string() <= self.until && !late && hired
+    }
 }
 
 pub type Users = BTreeMap<String, User>;
@@ -141,6 +162,13 @@ pub fn print(bytes: &[u8]) -> String {
 
 pub fn good_name(name: &str) -> bool {
     (1..=40).contains(&name.len()) && name.starts_with(|c: char| c.is_ascii_alphanumeric()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+/// No WSL, o Windows não deixa outros computadores chegarem.
+pub fn warn_inside_windows() {
+    if std::fs::read_to_string("/proc/version").is_ok_and(|v| v.to_ascii_lowercase().contains("microsoft")) {
+        println!("Aviso: no Windows, outros computadores ainda não chegam no motor. Por enquanto, use um servidor Linux para isso.");
+    }
 }
 
 /// Vira pasta e nome de rede, e lá maiúsculas podem não fazer diferença.
@@ -212,10 +240,21 @@ impl Team {
     /// De quem é esta chave, se ela ainda vale. Na dúvida, de ninguém.
     pub fn who(&self, key: &str, from: &str) -> Option<Who> {
         let (name, user) = self.users().ok()?.into_iter().find(|(_, u)| u.key == key)?;
-        let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
-        let hired = user.company.is_empty() || self.company().is_some_and(|c| user.company.starts_with(&c.mark()));
-        let late = user.ends > 0 && chrono::Utc::now().timestamp() >= user.ends;
-        (!user.blocked && today <= user.until && !late && hired).then(|| Who { name, role: user.role, team: user.team, from: from.into() })
+        user.stands(self).then(|| Who { name, role: user.role, team: user.team, from: from.into() })
+    }
+
+    /// Quem entra no Hub com este nome e o resumo desta senha.
+    pub fn at_hub(&self, name: &str, password: &str, from: &str) -> Option<Who> {
+        let user = self.users().ok()?.remove(name)?;
+        (!user.hub.is_empty() && user.hub == password && user.stands(self)).then(|| Who { name: name.into(), role: user.role, team: user.team, from: from.into() })
+    }
+
+    /// Uma senha nova para o Hub, no lugar da que houver. Só aparece agora:
+    /// aqui fica o resumo. É sorteada e longa, então não dá para adivinhar.
+    pub fn new_password(&self, name: &str) -> Result<String> {
+        let password = format!("rdh_{}", random_hex(20));
+        self.edit(name, |u| u.hub = print(password.as_bytes()))?;
+        Ok(password)
     }
 
     /// Cria a pessoa, ou troca a chave de quem já existe, e deixa os arquivos
@@ -235,7 +274,7 @@ impl Team {
                 (Some(user), None) => (user.key, user.until) = (key, until),
                 (None, Some((role, team))) => {
                     let created = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-                    users.insert(name.into(), User { role, team: team.into(), blocked: false, created, key, until, ends: 0, company: String::new() });
+                    users.insert(name.into(), User { role, team: team.into(), blocked: false, created, key, until, ends: 0, company: String::new(), hub: String::new() });
                 }
             }
             Ok(())
@@ -310,7 +349,7 @@ impl Team {
             _ => state.state.as_str(),
         };
         let users: Vec<Value> = self.users()?.iter().map(|(name, u)| {
-            json!({"name": name, "role": u.role, "team": u.team, "blocked": u.blocked, "until": u.until, "created": u.created, "company": !u.company.is_empty(), "seen": seen.get(name)})
+            json!({"name": name, "role": u.role, "team": u.team, "blocked": u.blocked, "until": u.until, "created": u.created, "company": !u.company.is_empty(), "hub": !u.hub.is_empty(), "seen": seen.get(name)})
         }).collect();
         Ok(json!({"state": now, "error": state.error, "port": config.port, "open": config.open, "users": users, "history": self.root.parent().map_or(0, record::mark)}))
     }
@@ -354,7 +393,7 @@ pub fn turn_on(engine: &Engine, wish: Wish) -> Result<Config> {
     if !state.alive() {
         rd_engine::runtime::call_attendant(engine)?;
     }
-    let now = wait_for(|| team.state(), &config.asked)?;
+    let now = wait_for(engine, || team.state(), &config.asked)?;
     if now.state == "error" {
         team.write("config.json", &Config { on: false, asked: random_hex(8), ..before })?;
         bail!("{}", now.error);
@@ -369,7 +408,7 @@ pub fn turn_off(engine: &Engine) -> Result<()> {
         let config = Config { on: false, asked: random_hex(8), ..config };
         team.write("config.json", &config)?;
         if team.state().alive() {
-            wait_for(|| team.state(), &config.asked)?;
+            wait_for(engine, || team.state(), &config.asked)?;
         }
     }
     Ok(())
@@ -383,7 +422,7 @@ mod tests {
     fn only_a_valid_key_opens() {
         let root = std::env::temp_dir().join(format!("rd-team-{}", random_hex(6)));
         let team = Team::at(&root);
-        let user = |key: &str, until: &str| User { role: Role::Operador, team: "loja".into(), blocked: false, created: String::new(), key: key.into(), until: until.into(), ends: 0, company: String::new() };
+        let user = |key: &str, until: &str| User { role: Role::Operador, team: "loja".into(), blocked: false, created: String::new(), key: key.into(), until: until.into(), ends: 0, company: String::new(), hub: String::new() };
         team.change(|users| {
             users.insert("ana".into(), user("a", "2999-01-01"));
             users.insert("beto".into(), user("b", "2020-01-01"));
@@ -397,6 +436,19 @@ mod tests {
         team.edit("ana", |u| u.blocked = false).unwrap();
         team.remove("ana").unwrap();
         assert!(team.who("a", "").is_none() && team.remove("ana").is_err());
+        // A senha do Hub abre só o Hub, e só com o nome certo.
+        team.change(|users| {
+            users.insert("ana".into(), user("a", "2999-01-01"));
+            Ok(())
+        }).unwrap();
+        assert!(team.at_hub("ana", "", "").is_none());
+        let first = team.new_password("ana").unwrap();
+        let second = print(team.new_password("ana").unwrap().as_bytes());
+        assert!(team.at_hub("ana", &print(first.as_bytes()), "").is_none() && team.at_hub("beto", &second, "").is_none());
+        assert!(team.at_hub("ana", &second, "").is_some() && team.who(&second, "").is_none());
+        team.edit("ana", |u| u.blocked = true).unwrap();
+        assert!(team.at_hub("ana", &second, "").is_none() && team.new_password("lia").is_err());
+        team.remove("ana").unwrap();
         // Da empresa: cai na hora marcada e quando o login dela é desligado.
         let hired = |ends: i64| team.change(|users| {
             users.insert("lia".into(), User { ends, company: "https://e 7".into(), ..user("l", "2999-01-01") });

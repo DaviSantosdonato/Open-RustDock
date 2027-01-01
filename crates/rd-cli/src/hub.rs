@@ -1,5 +1,6 @@
 //! O Hub próprio: um registro de imagens neste computador, sem conta nem
-//! limite. Aqui está o que ele guarda; quem atende fica em `serve/hub.rs`.
+//! limite. Aqui está o que ele guarda; quem atende fica em `serve/hub.rs`, e
+//! o time, pela rede, em `serve/hub/door.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -17,19 +18,24 @@ use crate::args::HubCmd;
 use crate::output::{Progress, Table};
 
 pub const PORT: u16 = 5000;
+/// A do time, na rede, com criptografia e senha.
+pub const NET_PORT: u16 = 5443;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub on: bool,
     pub port: u16,
+    /// Atende também o time, pela rede.
+    pub net: bool,
+    pub net_port: u16,
     /// Muda a cada pedido para ligar: uma falha antiga é tentada de novo.
     pub asked: String,
 }
 
 impl Default for Config {
     fn default() -> Config {
-        Config { on: false, port: PORT, asked: String::new() }
+        Config { on: false, port: PORT, net: false, net_port: NET_PORT, asked: String::new() }
     }
 }
 
@@ -235,7 +241,8 @@ impl Hub {
     }
 
     /// Guarda um manifesto, conferindo que tudo o que ele cita está aqui.
-    pub fn put(&self, name: &str, reference: &str, kind: &str, bytes: &[u8]) -> Result<(Digest, String)> {
+    /// `has` diz se quem envia pode usar uma parte que já está aqui.
+    pub fn put(&self, name: &str, reference: &str, kind: &str, bytes: &[u8], has: &dyn Fn(&Digest) -> bool) -> Result<(Digest, String)> {
         let digest = Digest::sha256_bytes(bytes);
         if !good_name(name) {
             return Err(refused(400, "NAME_INVALID", "nome inválido; use letras minúsculas, números, ponto, traço e barra"));
@@ -260,7 +267,7 @@ impl Hub {
                 if part["urls"].as_array().is_some_and(|u| !u.is_empty()) {
                     continue;
                 }
-                if !self.has(&at) {
+                if !has(&at) {
                     return Err(refused(400, "MANIFEST_BLOB_UNKNOWN", format!("falta enviar {}", at.encoded())));
                 }
                 kept.parts.insert(at.encoded(), part["size"].as_u64().unwrap_or(0));
@@ -273,6 +280,10 @@ impl Hub {
             let missing = |c: &&String| !index.get(name).is_some_and(|r| r.manifests.contains_key(*c));
             if let Some(child) = kept.children.iter().find(missing) {
                 return Err(refused(400, "MANIFEST_BLOB_UNKNOWN", format!("falta enviar {child}")));
+            }
+            // Uma limpeza pode ter passado entre a conferência e agora.
+            if let Some(part) = kept.parts.keys().find(|d| !d.parse().is_ok_and(|d| self.blob(&d).is_file())) {
+                return Err(refused(400, "MANIFEST_BLOB_UNKNOWN", format!("falta enviar {part}")));
             }
             write_atomic(&self.blob(&digest), bytes)?;
             let repo = index.entry(name.to_string()).or_default();
@@ -340,20 +351,29 @@ impl Hub {
     /// Apaga as versões que perderam o nome para uma mais nova e as sobras de
     /// envios que não terminaram.
     pub fn prune(&self) -> Result<u64> {
-        const DAY: Duration = Duration::from_secs(24 * 3600);
         self.change(|index| {
             let gone = index.values_mut().flat_map(Repo::forget_loose).collect();
             index.retain(|_, r| !r.manifests.is_empty());
-            let mut freed = self.sweep(index, gone);
-            let used: BTreeSet<String> = index.values().flat_map(|r| &r.manifests).flat_map(|(d, m)| m.parts.keys().chain([d])).map(|d| d.trim_start_matches("sha256:").to_string()).collect();
-            for file in [self.blobs(), self.uploads()].iter().flat_map(std::fs::read_dir).flatten().flatten() {
-                let old = file.metadata().ok().and_then(|m| changed(&m)).and_then(|t| t.elapsed().ok()).is_some_and(|age| age > DAY);
-                if old && !used.contains(&*file.file_name().to_string_lossy()) {
-                    freed += self.erase(&file.path()).unwrap_or(0);
-                }
-            }
-            Ok(freed)
+            Ok(self.sweep(index, gone) + self.leftovers(index))
         })
+    }
+
+    /// Só as sobras de envios que pararam no meio.
+    pub fn tidy(&self) -> Result<u64> {
+        self.change(|index| Ok(self.leftovers(index)))
+    }
+
+    fn leftovers(&self, index: &Index) -> u64 {
+        const DAY: Duration = Duration::from_secs(24 * 3600);
+        let used: BTreeSet<&str> = index.values().flat_map(|r| &r.manifests).flat_map(|(d, m)| m.parts.keys().chain([d])).map(|d| d.trim_start_matches("sha256:")).collect();
+        let mut freed = 0;
+        for file in [self.blobs(), self.uploads()].iter().flat_map(std::fs::read_dir).flatten().flatten() {
+            let old = file.metadata().ok().and_then(|m| changed(&m)).and_then(|t| t.elapsed().ok()).is_some_and(|age| age > DAY);
+            if old && !used.contains(&*file.file_name().to_string_lossy()) {
+                freed += self.erase(&file.path()).unwrap_or(0);
+            }
+        }
+        freed
     }
 
     /// Tudo o que a tela mostra.
@@ -390,9 +410,21 @@ impl Hub {
             _ => state.state.as_str(),
         };
         Ok(json!({
+            "net": config.net, "net_address": self.net_address(&config),
             "state": state_now, "error": state.error, "address": format!("localhost:{}", config.port), "repos": repos,
             "size": named.values().sum::<u64>(), "loose": loose.values().sum::<u64>(),
         }))
+    }
+}
+
+impl Hub {
+    /// O endereço que o time usa.
+    pub fn net_address(&self, config: &Config) -> String {
+        #[cfg(target_os = "linux")]
+        let host = self.root.parent().and_then(|store| crate::team::keys::usual_address(&crate::team::Team::at(store).config().open_too()));
+        #[cfg(not(target_os = "linux"))]
+        let host: Option<String> = None;
+        format!("{}:{}", host.as_deref().unwrap_or("localhost"), config.net_port)
     }
 }
 
@@ -405,12 +437,18 @@ fn changed(m: &std::fs::Metadata) -> Option<SystemTime> {
 }
 
 /// Espera o motor responder a um pedido.
-pub fn wait_for(state: impl Fn() -> State, asked: &str) -> Result<State> {
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+pub fn wait_for(engine: &Engine, state: impl Fn() -> State, asked: &str) -> Result<State> {
     let until = Instant::now() + Duration::from_secs(15);
     loop {
         let now = state();
         if now.alive() && now.asked == asked {
             return Ok(now);
+        }
+        // Quem atendia podia estar de saída.
+        #[cfg(target_os = "linux")]
+        if !now.alive() {
+            rd_engine::runtime::call_attendant(engine)?;
         }
         if Instant::now() > until {
             // Só um motor atende por computador, e ele olha uma pasta de dados só.
@@ -424,28 +462,39 @@ pub fn wait_for(state: impl Fn() -> State, asked: &str) -> Result<State> {
     }
 }
 
+/// O que muda ao ligar; nada fica como estava.
+#[derive(Default)]
+pub struct Wish {
+    pub port: Option<u16>,
+    pub net: Option<bool>,
+    pub net_port: Option<u16>,
+}
+
 /// Liga e devolve o endereço.
-pub fn turn_on(engine: &Engine, port: Option<u16>) -> Result<String> {
+pub fn turn_on(engine: &Engine, wish: &Wish) -> Result<String> {
     rd_engine::runtime::ensure_supported()?;
     let hub = Hub::of(engine);
     let before = hub.config();
-    let port = port.unwrap_or(before.port);
-    ensure!(port > 0, "0 não é uma porta");
+    let (port, net_port) = (wish.port.unwrap_or(before.port), wish.net_port.unwrap_or(before.net_port));
+    ensure!(port > 0 && net_port > 0, "0 não é uma porta");
+    ensure!(port != net_port, "a porta do time precisa ser outra, diferente da deste computador");
+    let config = Config { on: true, port, net: wish.net.unwrap_or(before.net), net_port, asked: random_hex(8) };
     let address = format!("localhost:{port}");
     let state = hub.state();
-    if before.on && before.port == port && state.alive() && state.state == "on" {
+    if state.alive() && state.state == "on" && (Config { asked: before.asked.clone(), ..config.clone() }) == before {
         return Ok(address);
     }
-    let config = Config { on: true, port, asked: random_hex(8) };
     write_atomic(&hub.root.join("config.json"), &serde_json::to_vec(&config)?)?;
     #[cfg(target_os = "linux")]
     if !state.alive() {
         rd_engine::runtime::call_attendant(engine)?;
     }
-    let now = wait_for(|| hub.state(), &config.asked)?;
+    let now = wait_for(engine, || hub.state(), &config.asked)?;
     if now.state == "error" {
         // Não fica tentando sozinho o que a pessoa já viu que falhou.
-        write_atomic(&hub.root.join("config.json"), &serde_json::to_vec(&Config { on: false, port: before.port, ..config })?)?;
+        // Se já estava ligado de outro jeito, volta a ele.
+        let worked = before.on && (Config { asked: config.asked.clone(), ..before.clone() }) != config;
+        write_atomic(&hub.root.join("config.json"), &serde_json::to_vec(&Config { on: worked, asked: random_hex(8), ..before })?)?;
         bail!("{}", now.error);
     }
     Ok(address)
@@ -458,7 +507,7 @@ pub fn turn_off(engine: &Engine) -> Result<()> {
         let config = Config { on: false, asked: random_hex(8), ..config };
         write_atomic(&hub.root.join("config.json"), &serde_json::to_vec(&config)?)?;
         if hub.state().alive() {
-            wait_for(|| hub.state(), &config.asked)?;
+            wait_for(engine, || hub.state(), &config.asked)?;
         }
     }
     Ok(())
@@ -490,9 +539,16 @@ pub fn push(engine: &Engine, image: &str, name: &str, on_event: &mut dyn FnMut(r
 pub fn run(engine: &Engine, command: HubCmd) -> Result<i32> {
     let hub = Hub::of(engine);
     match command {
-        HubCmd::On { porta } => {
-            let address = turn_on(engine, porta)?;
-            println!("O seu Hub está em {address}, só para este computador.");
+        HubCmd::On { porta, rede, local, porta_rede } => {
+            let net = if rede { Some(true) } else if local { Some(false) } else { None };
+            let address = turn_on(engine, &Wish { port: porta, net, net_port: porta_rede })?;
+            if hub.config().net {
+                println!("O seu Hub está em {address} neste computador e em {} para o time, com senha.", hub.net_address(&hub.config()));
+                println!("Para dar a senha de alguém do time: rustdock team password NOME");
+                crate::team::warn_inside_windows();
+            } else {
+                println!("O seu Hub está em {address}, só para este computador.");
+            }
             println!("Para guardar uma imagem nele: rustdock hub push alpine");
         }
         HubCmd::Off => {
@@ -508,6 +564,11 @@ pub fn run(engine: &Engine, command: HubCmd) -> Result<i32> {
                 _ => "ligado, mas o motor não está atendendo".into(),
             };
             println!("Seu Hub: {shown}");
+            if view["state"] == "on" && view["net"] == true {
+                println!("  Time:    {}, com senha", view["net_address"].as_str().unwrap_or(""));
+                #[cfg(target_os = "linux")]
+                println!("  Código:  {}", crate::team::keys::own_print(&crate::team::Team::of(engine).root)?);
+            }
             println!("  Imagens: {}", view["repos"].as_array().map_or(0, Vec::len));
             println!("  Disco:   {}", rd_engine::util::human_size(view["size"].as_u64().unwrap_or(0)));
             if let Some(loose @ 1..) = view["loose"].as_u64() {
@@ -571,6 +632,10 @@ mod tests {
         serde_json::to_vec(&m).unwrap()
     }
 
+    fn put(hub: &Hub, name: &str, reference: &str, kind: &str, bytes: &[u8]) -> Result<(Digest, String)> {
+        hub.put(name, reference, kind, bytes, &|d| hub.has(d))
+    }
+
     fn files(hub: &Hub) -> usize {
         std::fs::read_dir(hub.blobs()).map_or(0, |d| d.count())
     }
@@ -579,9 +644,9 @@ mod tests {
     fn keeps_and_forgets_images() {
         let (hub, root) = new();
         let (one, two) = (image(&root, "um", Value::Null), image(&root, "dois", Value::Null));
-        let (first, _) = hub.put("loja/web", "1", "k", &one).unwrap();
-        hub.put("loja/web", "latest", "k", &one).unwrap();
-        hub.put("loja/web", "2", "k", &two).unwrap();
+        let (first, _) = put(&hub, "loja/web", "1", "k", &one).unwrap();
+        put(&hub, "loja/web", "latest", "k", &one).unwrap();
+        put(&hub, "loja/web", "2", "k", &two).unwrap();
         // Configuração, duas camadas e dois manifestos.
         assert_eq!(files(&hub), 5);
         let view = hub.view().unwrap();
@@ -596,7 +661,7 @@ mod tests {
         assert!(hub.remove("loja/web", Some("latest")).is_err());
 
         // Uma versão nova no lugar deixa a antiga sem nome, até limpar.
-        hub.put("loja/web", "2", "k", &one).unwrap();
+        put(&hub, "loja/web", "2", "k", &one).unwrap();
         assert!(hub.view().unwrap()["loose"].as_u64().unwrap() > 0 && files(&hub) == 5);
         hub.prune().unwrap();
         assert_eq!((files(&hub), hub.view().unwrap()["loose"].as_u64()), (3, Some(0)));
@@ -613,11 +678,11 @@ mod tests {
         let (hub, root) = new();
         let one = image(&root, "um", Value::Null);
         let list = |d: &Digest| serde_json::to_vec(&json!({"schemaVersion": 2, "manifests": [{"digest": d.encoded()}]})).unwrap();
-        assert!(hub.put("x", "1", "k", &list(&Digest::sha256_bytes(&one))).unwrap_err().to_string().contains("falta enviar"));
-        let (child, _) = hub.put("x", &Digest::sha256_bytes(&one).encoded(), "k", &one).unwrap();
-        let (whole, _) = hub.put("x", "1", "k", &list(&child)).unwrap();
+        assert!(put(&hub, "x", "1", "k", &list(&Digest::sha256_bytes(&one))).unwrap_err().to_string().contains("falta enviar"));
+        let (child, _) = put(&hub, "x", &Digest::sha256_bytes(&one).encoded(), "k", &one).unwrap();
+        let (whole, _) = put(&hub, "x", "1", "k", &list(&child)).unwrap();
         let signature = image(&root, "assinatura", json!({"digest": whole.encoded()}));
-        let (_, subject) = hub.put("x", &Digest::sha256_bytes(&signature).encoded(), "k", &signature).unwrap();
+        let (_, subject) = put(&hub, "x", &Digest::sha256_bytes(&signature).encoded(), "k", &signature).unwrap();
         assert_eq!(subject, whole.encoded());
         assert_eq!(hub.view().unwrap()["loose"].as_u64(), Some(0));
         hub.remove("x", Some("1")).unwrap();
@@ -630,9 +695,9 @@ mod tests {
         let (hub, root) = new();
         let one = image(&root, "um", Value::Null);
         for (name, tag) in [("Loja", "1"), ("../x", "1"), ("a//b", "1"), ("x", ".1"), ("x", "a/b"), ("x", "sha256:00")] {
-            assert!(hub.put(name, tag, "k", &one).is_err(), "{name}:{tag}");
+            assert!(put(&hub, name, tag, "k", &one).is_err(), "{name}:{tag}");
         }
-        assert!(hub.put("x", "1", "k", b"{}").is_err() && hub.put("x", "1", "k", b"oi").is_err());
+        assert!(put(&hub, "x", "1", "k", b"{}").is_err() && put(&hub, "x", "1", "k", b"oi").is_err());
         let file = root.join("chegou");
         std::fs::write(&file, "trocado").unwrap();
         assert!(hub.adopt(&file, &Digest::sha256_bytes(b"certo")).is_err() && !file.exists());
