@@ -5,8 +5,10 @@ mod admit;
 mod api;
 mod base64;
 mod control;
+mod crd;
 mod cron;
 mod dns;
+mod hpa;
 mod ingress;
 mod kinds;
 mod metrics;
@@ -246,6 +248,8 @@ impl Cluster {
         cluster.forget_ready(|p| !up.contains(uid(p)));
         let c = cluster.clone();
         std::thread::spawn(move || control::run(&c));
+        let c = cluster.clone();
+        std::thread::spawn(move || hpa::run(&c));
         let c = cluster.clone();
         std::thread::spawn(move || pods::run(&c));
         // Os pods chegam pelo endereço da rede deles.

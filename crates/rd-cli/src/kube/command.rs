@@ -9,6 +9,7 @@ use reqwest::blocking::{Client, Response};
 use rd_engine::Engine;
 use serde_json::{json, Value};
 
+use super::crd::{self, CRD};
 use super::kinds::{self, Kind};
 use super::store::{list, name, space, text};
 use super::{folder, Config, State};
@@ -78,6 +79,13 @@ fn kind_named(word: &str) -> Result<&'static Kind> {
     kinds::spoken(word).ok_or_else(|| anyhow!("não conheço o tipo '{word}'"))
 }
 
+/// Fica sabendo dos tipos que ensinaram ao cluster.
+fn learn(api: &Api) -> Result<()> {
+    let all: Value = api.ask("GET", &path(kinds::of(CRD), "", ""), "", "application/json", None)?.json()?;
+    crd::learn_more(list(&all, "/items"));
+    Ok(())
+}
+
 /// Os objetos de um arquivo YAML, ou da entrada com `-`.
 fn objects(file: &str, ns: &str) -> Result<Vec<(&'static Kind, Value)>> {
     let mut source = String::new();
@@ -86,20 +94,25 @@ fn objects(file: &str, ns: &str) -> Result<Vec<(&'static Kind, Value)>> {
     } else {
         source = std::fs::read_to_string(file).with_context(|| format!("ler {file}"))?;
     }
-    let mut out = Vec::new();
+    let (mut out, mut all) = (Vec::new(), Vec::new());
     for document in crate::compose::yaml::read(&source).map_err(|e| anyhow!("{file}: {e}"))? {
         let several = if text(&document, "/kind") == "List" { list(&document, "/items").to_vec() } else { vec![document] };
-        for mut o in several.into_iter().filter(|o| !o.is_null()) {
-            let word = text(&o, "/kind");
-            ensure!(!word.is_empty(), "{file}: falta dizer o tipo (kind) de um objeto");
-            let kind = kind_named(word)?;
-            ensure!(text(&o, "/apiVersion") == kind.api_version(), "{file}: {word} existe em {}, não em {}", kind.api_version(), text(&o, "/apiVersion"));
-            ensure!(!name(&o).is_empty(), "{file}: falta o nome de um {word}");
-            if kind.namespaced && space(&o).is_empty() {
-                o["metadata"]["namespace"] = json!(ns);
-            }
-            out.push((kind, o));
+        all.extend(several.into_iter().filter(|o| !o.is_null()));
+    }
+    // O mesmo arquivo pode ensinar um tipo e já usar.
+    let taught: Vec<Value> = all.iter().filter(|o| text(o, "/kind") == CRD).cloned().collect();
+    crd::learn_more(&taught);
+    for mut o in all {
+        let (word, version) = (text(&o, "/kind"), text(&o, "/apiVersion"));
+        ensure!(!word.is_empty(), "{file}: falta dizer o tipo (kind) de um objeto");
+        let exact = kinds::every().into_iter().find(|k| k.kind == word && k.api_version() == version);
+        let kind = exact.map_or_else(|| kind_named(word), Ok)?;
+        ensure!(exact.is_some(), "{file}: {word} existe em {}, não em {version}", kind.api_version());
+        ensure!(!name(&o).is_empty(), "{file}: falta o nome de um {word}");
+        if kind.namespaced && space(&o).is_empty() {
+            o["metadata"]["namespace"] = json!(ns);
         }
+        out.push((kind, o));
     }
     ensure!(!out.is_empty(), "{file}: não há nenhum objeto");
     Ok(out)
@@ -191,6 +204,7 @@ pub fn reset(engine: &Engine) -> Result<()> {
 /// Cria ou muda o que está no arquivo, na ordem dele. Diz o que houve com cada um.
 pub fn apply(engine: &Engine, file: &str, ns: &str, mut say: impl FnMut(String)) -> Result<()> {
     let api = Api::open(engine)?;
+    learn(&api)?;
     for (kind, o) in objects(file, ns)? {
         let at = path(kind, space(&o), name(&o));
         let before = api.ask("GET", &at, "", "application/json", None).ok().and_then(|r| r.json::<Value>().ok());
@@ -206,7 +220,9 @@ pub fn apply(engine: &Engine, file: &str, ns: &str, mut say: impl FnMut(String))
 }
 
 pub fn delete(engine: &Engine, kind: &str, ns: &str, name: &str) -> Result<()> {
-    Api::open(engine)?.ask("DELETE", &path(kind_named(kind)?, ns, name), "", "application/json", None).map(drop)
+    let api = Api::open(engine)?;
+    learn(&api)?;
+    api.ask("DELETE", &path(kind_named(kind)?, ns, name), "", "application/json", None).map(drop)
 }
 
 /// Uma mudança pequena, que só diz os campos que mudam.
@@ -254,6 +270,7 @@ pub fn run(engine: &Engine, command: KubeCmd) -> Result<i32> {
         KubeCmd::Apply { file, namespace } => apply(engine, &file, &namespace, |line| println!("{line}"))?,
         KubeCmd::Delete { file, what, namespace } => {
             let api = Api::open(engine)?;
+            learn(&api)?;
             let targets: Vec<(&Kind, String, String)> = match (&file, what.as_slice()) {
                 (Some(file), []) => objects(file, &namespace)?.into_iter().rev().map(|(k, o)| (k, space(&o).to_string(), name(&o).to_string())).collect(),
                 (None, [kind, names @ ..]) if !names.is_empty() => {
@@ -276,7 +293,8 @@ pub fn run(engine: &Engine, command: KubeCmd) -> Result<i32> {
         }
         KubeCmd::Get { kind, name, namespace, all } => {
             let api = Api::open(engine)?;
-            let kinds: Vec<&Kind> = if kind == "all" { kinds::KINDS.iter().filter(|k| k.in_all).collect() } else { kind.split(',').map(kind_named).collect::<Result<_>>()? };
+            learn(&api)?;
+            let kinds: Vec<&Kind> = if kind == "all" { kinds::every().into_iter().filter(|k| k.in_all).collect() } else { kind.split(',').map(kind_named).collect::<Result<_>>()? };
             let mut some = false;
             for k in &kinds {
                 let at = path(k, if all { "" } else { &namespace }, name.as_deref().unwrap_or(""));

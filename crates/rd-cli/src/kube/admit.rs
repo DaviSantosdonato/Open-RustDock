@@ -3,7 +3,8 @@
 
 use serde_json::{json, Value};
 
-use super::kinds::Kind;
+use super::crd;
+use super::kinds::{self, Kind};
 use super::selector::matches;
 use super::store::{list, text};
 
@@ -122,6 +123,10 @@ pub fn admit(kind: &Kind, object: &mut Value, old: Option<&Value>) -> Result<(),
     if let Some((k, _)) = object["metadata"]["labels"].as_object().into_iter().flatten().find(|(_, v)| !v.is_string()) {
         return no(format!("metadata.labels.{k}: Invalid value: o valor precisa ser um texto, entre aspas"));
     }
+    if let Some(custom) = kind.custom {
+        crd::settle(&custom.schema, object);
+        return crd::check(&custom.schema, object).map_err(Refused);
+    }
     if matches!(kind.kind, "Deployment" | "ReplicaSet" | "StatefulSet") {
         default(&mut object["spec"], "replicas", json!(1));
         if object["spec"]["replicas"].as_u64().is_none() {
@@ -226,6 +231,8 @@ pub fn admit(kind: &Kind, object: &mut Value, old: Option<&Value>) -> Result<(),
             default(object, "spec", json!({"finalizers": ["kubernetes"]}));
         }
         "Ingress" => ingress(object)?,
+        "HorizontalPodAutoscaler" => super::hpa::admit(object).map_err(Refused)?,
+        crd::CRD => crd::admit(object, old, |group| kinds::KINDS.iter().any(|k| k.group == group) || group == "metrics.k8s.io").map_err(Refused)?,
         "IngressClass" => {
             if text(object, "/spec/controller").is_empty() {
                 return no("spec.controller: Required value: falta dizer quem cuida desta classe");

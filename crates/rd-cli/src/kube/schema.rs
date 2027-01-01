@@ -303,6 +303,11 @@ pub fn describe<'a>(wanted: impl Iterator<Item = &'a kinds::Kind>) -> Value {
     }
     let mut out = Map::new();
     for k in wanted {
+        if let Some(custom) = k.custom {
+            let (title, schema) = super::crd::described(k, custom);
+            out.insert(title, schema);
+            continue;
+        }
         add(k.kind, &mut out);
         let one = &mut out[&title(k.kind)];
         one["properties"]["apiVersion"] = json!({"type": "string"});

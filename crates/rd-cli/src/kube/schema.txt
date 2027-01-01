@@ -267,6 +267,24 @@ NetworkPolicyEgressRule 1:ports:[NetworkPolicyPort 2:to:[NetworkPolicyPeer
 NetworkPolicyPort 1:protocol:&string 2:port:&intstr 3:endPort:&int
 NetworkPolicyPeer 1:podSelector:&LabelSelector 2:namespaceSelector:&LabelSelector 3:ipBlock:&IPBlock
 IPBlock 1:cidr:string 2:except:[string
+CustomResourceDefinition 1:metadata:ObjectMeta 2:spec:CustomResourceDefinitionSpec 3:status:CustomResourceDefinitionStatus
+CustomResourceDefinitionSpec 1:group:string 3:names:CustomResourceDefinitionNames 4:scope:string 7:versions:[CustomResourceDefinitionVersion 9:conversion:&raw 10:preserveUnknownFields:bool
+CustomResourceDefinitionNames 1:plural:string 2:singular:string 3:shortNames:[string 4:kind:string 5:listKind:string 6:categories:[string
+CustomResourceDefinitionVersion 1:name:string 2:served:bool 3:storage:bool 4:schema:&CustomResourceValidation 5:subresources:&raw 6:additionalPrinterColumns:[CustomResourceColumnDefinition 7:deprecated:bool 8:deprecationWarning:&string 9:selectableFields:[raw
+CustomResourceValidation 1:openAPIV3Schema:&raw
+CustomResourceColumnDefinition 1:name:string 2:type:string 3:format:string 4:description:string 5:priority:int 6:jsonPath:string
+CustomResourceDefinitionStatus 1:conditions:[raw 2:acceptedNames:CustomResourceDefinitionNames 3:storedVersions:[string 4:observedGeneration:int
+HorizontalPodAutoscaler 1:metadata:ObjectMeta 2:spec:HorizontalPodAutoscalerSpec 3:status:HorizontalPodAutoscalerStatus
+HorizontalPodAutoscalerSpec 1:scaleTargetRef:CrossVersionObjectReference 2:minReplicas:&int 3:maxReplicas:int 4:metrics:[MetricSpec 5:behavior:&HorizontalPodAutoscalerBehavior
+CrossVersionObjectReference 1:kind:string 2:name:string 3:apiVersion:string
+MetricSpec 1:type:string 2:object:&raw 3:pods:&raw 4:resource:&ResourceMetricSource 5:external:&raw 7:containerResource:&ContainerResourceMetricSource
+ResourceMetricSource 1:name:string 2:target:MetricTarget
+ContainerResourceMetricSource 1:name:string 2:target:MetricTarget 3:container:string
+MetricTarget 1:type:string 2:value:&quantity 3:averageValue:&quantity 4:averageUtilization:&int
+HorizontalPodAutoscalerBehavior 1:scaleUp:&HPAScalingRules 2:scaleDown:&HPAScalingRules
+HPAScalingRules 1:selectPolicy:&string 2:policies:[HPAScalingPolicy 3:stabilizationWindowSeconds:&int 4:tolerance:&quantity
+HPAScalingPolicy 1:type:string 2:value:int 3:periodSeconds:int
+HorizontalPodAutoscalerStatus 1:observedGeneration:&int 2:lastScaleTime:&time 3:currentReplicas:int 4:desiredReplicas:int 5:currentMetrics:[raw 6:conditions:[raw
 StorageClass 1:metadata:ObjectMeta 2:provisioner:string 3:parameters:{string 4:reclaimPolicy:&string 5:mountOptions:[string 6:allowVolumeExpansion:&bool 7:volumeBindingMode:&string 8:allowedTopologies:[TopologySelectorTerm
 TopologySelectorTerm 1:matchLabelExpressions:[TopologySelectorLabelRequirement
 TopologySelectorLabelRequirement 1:key:string 2:values:[string

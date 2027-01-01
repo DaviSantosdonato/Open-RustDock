@@ -20,7 +20,7 @@ pub struct Meter(Mutex<HashMap<String, Sample>>);
 /// CPU, em milésimos de um processador, e memória, em bytes.
 type Usage = (u64, u64);
 
-fn measure(c: &Cluster) -> HashMap<(String, String), Usage> {
+pub fn measure(c: &Cluster) -> HashMap<(String, String), Usage> {
     let running: Vec<_> = containers(c, "").into_iter().filter(|r| r.state.status.is_active() && r.config.labels.get(CONTAINER).is_some_and(|n| n != "POD")).collect();
     let mut last = c.meter.0.lock().unwrap();
     last.retain(|id, s| running.iter().any(|r| r.config.id == *id) && (1..120).contains(&s.when.elapsed().as_secs()));

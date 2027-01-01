@@ -10,7 +10,8 @@ use anyhow::{Context, Result};
 use rd_core::store::random_hex;
 use serde_json::{json, Value};
 
-use super::kinds::{self, Kind, KINDS};
+use super::crd::{self, CRD};
+use super::kinds::{self, Kind};
 
 /// Quantas mudanças ficam na lembrança.
 const MEMORY: usize = 4000;
@@ -89,9 +90,12 @@ impl Store {
             Err(_) => json!({}),
         };
         let mut objects = BTreeMap::new();
+        // Os tipos ensinados vêm antes dos objetos deles.
+        let crds: Vec<Value> = list(&saved, "/objects").iter().filter(|o| text(o, "/kind") == CRD).cloned().collect();
+        crd::learn(0, &crds, true);
         for o in saved["objects"].as_array().into_iter().flatten() {
-            if let Some(kind) = KINDS.iter().find(|k| k.kind == text(o, "/kind")) {
-                objects.insert((kind.kind, space(o).to_string(), name(o).to_string()), o.clone());
+            if let Some(kind) = kinds::of_object(o) {
+                objects.insert((kind.id, space(o).to_string(), name(o).to_string()), o.clone());
             }
         }
         // Quem acompanhava antes de desligar não pode achar que não perdeu nada.
@@ -122,7 +126,8 @@ impl Store {
     }
 
     pub fn get(&self, kind: &str, ns: &str, name: &str) -> Option<Value> {
-        self.lock().objects.get(&(kinds::of(kind).kind, ns.to_string(), name.to_string())).cloned()
+        let id = kinds::find(kind)?.id;
+        self.lock().objects.get(&(id, ns.to_string(), name.to_string())).cloned()
     }
 
     /// Todos de um tipo; `ns` vazio é em qualquer lugar.
@@ -156,7 +161,7 @@ impl Store {
     /// Guarda um objeto novo. `None` se o nome já existe.
     pub fn create(&self, kind: &'static Kind, mut object: Value) -> Option<Value> {
         let mut state = self.lock();
-        let key = (kind.kind, space(&object).to_string(), name(&object).to_string());
+        let key = (kind.id, space(&object).to_string(), name(&object).to_string());
         if state.objects.contains_key(&key) {
             return None;
         }
@@ -174,9 +179,9 @@ impl Store {
     /// Muda um objeto de uma vez. Se nada mudou, a versão fica a mesma. O erro
     /// de `change` desiste da mudança.
     pub fn edit<E>(&self, kind: &str, ns: &str, name: &str, change: impl FnOnce(&mut Value) -> std::result::Result<(), E>) -> std::result::Result<Option<Value>, E> {
-        let kind = kinds::of(kind);
+        let Some(kind) = kinds::find(kind) else { return Ok(None) };
         let mut state = self.lock();
-        let key = (kind.kind, ns.to_string(), name.to_string());
+        let key = (kind.id, ns.to_string(), name.to_string());
         let Some(old) = state.objects.get(&key).cloned() else { return Ok(None) };
         let mut new = old.clone();
         change(&mut new)?;
@@ -190,10 +195,11 @@ impl Store {
         if new == old {
             return Ok(Some(old));
         }
-        if new["spec"] != old["spec"] {
+        let rest = |o: &Value| o.as_object().into_iter().flatten().filter(|(k, _)| !matches!(k.as_str(), "metadata" | "status" | "apiVersion")).map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>();
+        if new["spec"] != old["spec"] || kind.custom.is_some() && rest(&new) != rest(&old) {
             new["metadata"]["generation"] = json!(number(&old, "/metadata/generation").unwrap_or(0) + 1);
         }
-        if leaving(&new) && list(&new, "/metadata/finalizers").is_empty() && kind.kind != "Pod" && kind.kind != "Namespace" {
+        if leaving(&new) && list(&new, "/metadata/finalizers").is_empty() && kind.id != "Pod" && kind.id != "Namespace" {
             state.objects.remove(&key);
             return Ok(Some(self.note(&mut state, kind, "DELETED", new)));
         }
@@ -214,7 +220,7 @@ impl Store {
     /// Cria ou deixa igual a `object`, sem mexer no que ele não diz.
     pub fn keep(&self, kind: &'static Kind, object: Value) {
         let (ns, name) = (space(&object).to_string(), name(&object).to_string());
-        let changed = self.change(kind.kind, &ns, &name, |old| {
+        let changed = self.change(kind.id, &ns, &name, |old| {
             for (field, value) in object.as_object().into_iter().flatten().filter(|(k, _)| *k != "metadata") {
                 old[field] = value.clone();
             }
@@ -226,9 +232,9 @@ impl Store {
 
     /// Tira de vez.
     pub fn remove(&self, kind: &str, ns: &str, name: &str) -> Option<Value> {
-        let kind = kinds::of(kind);
+        let kind = kinds::find(kind)?;
         let mut state = self.lock();
-        let old = state.objects.remove(&(kind.kind, ns.to_string(), name.to_string()))?;
+        let old = state.objects.remove(&(kind.id, ns.to_string(), name.to_string()))?;
         Some(self.note(&mut state, kind, "DELETED", old))
     }
 
@@ -251,6 +257,12 @@ impl Store {
             }
             state = self.changed.wait_timeout(state, left).unwrap_or_else(|e| e.into_inner()).0;
         }
+    }
+
+    /// Atualiza os tipos ensinados com as definições de agora.
+    pub fn learn(&self) {
+        let (crds, version) = self.snapshot(CRD, "");
+        crd::learn(version, &crds, false);
     }
 
     /// A pessoa partiu de uma versão que já mudou?

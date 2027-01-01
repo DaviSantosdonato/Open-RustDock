@@ -110,6 +110,8 @@ fn columns(kind: &Kind) -> &'static [&'static str] {
         "Ingress" => &["Name", "Class", "Hosts", "Address", "Ports", "Age"],
         "IngressClass" => &["Name", "Controller", "Parameters", "Age"],
         "NetworkPolicy" => &["Name", "Pod-Selector", "Age"],
+        "HorizontalPodAutoscaler" => &["Name", "Reference", "Targets", "MinPods", "MaxPods", "Replicas", "Age"],
+        "CustomResourceDefinition" => &["Name", "Created At"],
         "StorageClass" => &["Name", "Provisioner", "ReclaimPolicy", "VolumeBindingMode", "AllowVolumeExpansion", "Age"],
         "EndpointSlice" => &["Name", "AddressType", "Ports", "Endpoints", "Age"],
         _ => &["Name", "Age"],
@@ -189,6 +191,11 @@ fn cells(kind: &Kind, o: &Value) -> Vec<Value> {
         }
         "IngressClass" => vec![n, o["spec"]["controller"].clone(), json!(or(text(o, "/spec/parameters/name"), "<none>")), old],
         "NetworkPolicy" => vec![n, json!(pairs(&o["spec"]["podSelector"])), old],
+        "HorizontalPodAutoscaler" => {
+            let to = format!("{}/{}", text(o, "/spec/scaleTargetRef/kind"), text(o, "/spec/scaleTargetRef/name"));
+            vec![n, json!(to), json!(super::hpa::targets(o)), json!(number(o, "/spec/minReplicas").unwrap_or(1)), json!(count(o, "/spec/maxReplicas")), json!(count(o, "/status/currentReplicas")), old]
+        }
+        "CustomResourceDefinition" => vec![n, o["metadata"]["creationTimestamp"].clone()],
         "StorageClass" => vec![n, o["provisioner"].clone(), o["reclaimPolicy"].clone(), o["volumeBindingMode"].clone(), json!(o["allowVolumeExpansion"] == true), old],
         "EndpointSlice" => {
             let ports = joined(list(o, "/ports").iter().map(|p| count(p, "/port").to_string()));
@@ -200,13 +207,22 @@ fn cells(kind: &Kind, o: &Value) -> Vec<Value> {
 }
 
 pub fn table(kind: &Kind, objects: &[Value], include: &str, version: &str) -> Value {
-    let columns: Vec<Value> = columns(kind)
+    let custom = |c: &super::crd::Custom| {
+        let one = |c: &Value| json!({"name": c["name"], "type": c["type"], "format": text(c, "/format"), "description": text(c, "/description"), "priority": count(c, "/priority")});
+        let mut all = vec![json!({"name": "Name", "type": "string", "format": "name", "description": "", "priority": 0})];
+        all.extend(c.columns.iter().map(one));
+        if c.columns.is_empty() {
+            all.push(json!({"name": "Age", "type": "string", "format": "", "description": "", "priority": 0}));
+        }
+        all
+    };
+    let usual = columns(kind)
         .iter()
         .map(|c| {
             let (name, priority) = c.strip_prefix('+').map_or((*c, 0), |c| (c, 1));
             json!({"name": name, "type": "string", "format": if name == "Name" { "name" } else { "" }, "description": "", "priority": priority})
-        })
-        .collect();
+        });
+    let columns: Vec<Value> = kind.custom.map_or_else(|| usual.collect(), custom);
     let rows: Vec<Value> = objects
         .iter()
         .map(|o| {
@@ -215,7 +231,7 @@ pub fn table(kind: &Kind, objects: &[Value], include: &str, version: &str) -> Va
                 "Object" => o.clone(),
                 _ => json!({"kind": "PartialObjectMetadata", "apiVersion": "meta.k8s.io/v1", "metadata": o["metadata"]}),
             };
-            json!({"cells": cells(kind, o), "object": object})
+            json!({"cells": kind.custom.map_or_else(|| cells(kind, o), |c| super::crd::cells(c, o)), "object": object})
         })
         .collect();
     json!({"kind": "Table", "apiVersion": "meta.k8s.io/v1", "metadata": {"resourceVersion": version}, "columnDefinitions": columns, "rows": rows})

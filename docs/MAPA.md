@@ -52,7 +52,8 @@ O alvo: tudo o que se faz com o Docker, com motor, terminal e aplicativo própri
 - [x] Kubernetes local: ligar um cluster de um nó com um botão e ver pods, Services e cargas no aplicativo. O cluster é nosso, escrito em Rust dentro do motor, e é testado com o `kubectl` oficial.
 - [x] Aplicar arquivos do Kubernetes pela tela, pelo `kubectl` e pelo `rustdock kube` (`apply`, `get`, `logs`, `delete`).
 - [x] Kubernetes: Ingress (HTTP, HTTPS e WebSocket) e NetworkPolicy, testados também por quem tenta passar sem poder.
-- [ ] Kubernetes: tipos novos (CRD), escala automática e teste com o Helm.
+- [x] Kubernetes: tipos novos (CRD) e escala automática por CPU e memória.
+- [ ] Kubernetes: webhooks de admissão e de conversão, regras CEL e teste com o Helm.
 - [ ] Gerar arquivos do Kubernetes a partir de um Compose.
 - [x] Página do Hub: procurar, ver versões, baixar e enviar imagens do Docker Hub.
 - [x] Terminal dentro do contêiner e navegação pelos arquivos dele, no próprio aplicativo.

@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use super::kinds::{self, Kind};
 use super::store::{leaving, name, number, space, text, uid, Store};
 use super::rbac::{self, Who, Wish};
-use super::{admit, patch, schema, selector, streams, tables, Cluster};
+use super::{admit, crd, patch, schema, selector, streams, tables, Cluster};
 use crate::serve::http::{gone, Conn, Request};
 
 /// Um erro no formato que o `kubectl` mostra.
@@ -117,6 +117,15 @@ fn route(cluster: &Cluster, who: &Who, r: &Request, c: &mut Conn) -> Answer<()> 
         _ => None,
     };
     let p = place.ok_or_else(|| fail(404, "NotFound", "the server could not find the requested resource"))?;
+    let lacks = match p.sub {
+        "scale" => !p.kind.scalable(),
+        "status" => p.kind.custom.is_some_and(|c| !c.status),
+        "" => false,
+        _ => p.kind.custom.is_some(),
+    };
+    if lacks {
+        return Err(fail(404, "NotFound", "the server could not find the requested resource"));
+    }
     let live = matches!(p.sub, "exec" | "attach" | "portforward");
     let verb = match (r.method.as_str(), p.name.is_empty()) {
         _ if live => "create",
@@ -131,12 +140,12 @@ fn route(cluster: &Cluster, who: &Who, r: &Request, c: &mut Conn) -> Answer<()> 
     };
     let resource = if p.sub.is_empty() { p.kind.plural.to_string() } else { format!("{}/{}", p.kind.plural, p.sub) };
     who.check(&cluster.store, &Wish { verb, group: p.kind.group, resource: &resource, ns: p.ns, name: p.name })?;
-    if p.kind.kind == "ServiceAccount" && p.sub == "token" {
+    if p.kind.id == "ServiceAccount" && p.sub == "token" {
         let token = rbac::token(cluster, p.ns, p.name).ok_or_else(|| missing(p.kind, p.name))?;
         let far = (chrono::Utc::now() + chrono::Duration::days(3650)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
         return Ok(c.json(201, &json!({"kind": "TokenRequest", "apiVersion": "authentication.k8s.io/v1", "metadata": {"name": p.name, "namespace": p.ns}, "spec": {"audiences": [], "expirationSeconds": 315_360_000}, "status": {"token": token, "expirationTimestamp": far}}))?);
     }
-    if p.kind.kind == "Pod" && matches!(p.sub, "log" | "exec" | "attach" | "portforward") {
+    if p.kind.id == "Pod" && matches!(p.sub, "log" | "exec" | "attach" | "portforward") {
         let pod = cluster.store.get("Pod", p.ns, p.name).ok_or_else(|| missing(p.kind, p.name))?;
         return streams::serve(cluster, &pod, p.sub, r, c);
     }
@@ -144,8 +153,8 @@ fn route(cluster: &Cluster, who: &Who, r: &Request, c: &mut Conn) -> Answer<()> 
         ("GET", true) => list(cluster, &p, r, c),
         ("GET", false) if r.yes("watch") => watch(cluster, &p, r, c),
         ("GET", false) => {
-            let object = cluster.store.get(p.kind.kind, p.ns, p.name).ok_or_else(|| missing(p.kind, p.name))?;
-            let object = if p.sub == "scale" { scale_view(&object) } else { object };
+            let object = cluster.store.get(p.kind.id, p.ns, p.name).ok_or_else(|| missing(p.kind, p.name))?;
+            let object = if p.sub == "scale" { scale_view(p.kind, &object) } else { object };
             show(cluster, p.kind, r, c, 200, object)
         }
         ("POST", _) => create(cluster, &p, r, c),
@@ -173,6 +182,7 @@ fn wants_table(r: &Request) -> bool {
 }
 
 fn show(cluster: &Cluster, kind: &Kind, r: &Request, c: &mut Conn, code: u16, object: Value) -> Answer<()> {
+    let object = kind.seen(object);
     let view = if wants_table(r) && r.method == "GET" { tables::table(kind, &[object], r.q("includeObject"), &cluster.store.version().to_string()) } else { object };
     Ok(c.json(code, &view)?)
 }
@@ -185,24 +195,25 @@ fn list(cluster: &Cluster, p: &Place, r: &Request, c: &mut Conn) -> Answer<()> {
     if r.yes("watch") {
         return watch(cluster, p, r, c);
     }
-    let (mut found, version) = cluster.store.snapshot(p.kind.kind, p.ns);
+    let (mut found, version) = cluster.store.snapshot(p.kind.id, p.ns);
     found.retain(|o| wanted(p, r, o));
     let version = version.to_string();
     let view = if wants_table(r) {
         tables::table(p.kind, &found, r.q("includeObject"), &version)
     } else {
-        json!({"kind": format!("{}List", p.kind.kind), "apiVersion": p.kind.api_version(), "metadata": {"resourceVersion": version}, "items": found})
+        let found: Vec<Value> = found.into_iter().map(|o| p.kind.seen(o)).collect();
+        json!({"kind": p.kind.list_kind(), "apiVersion": p.kind.api_version(), "metadata": {"resourceVersion": version}, "items": found})
     };
     Ok(c.json(200, &view)?)
 }
 
 fn watch(cluster: &Cluster, p: &Place, r: &Request, c: &mut Conn) -> Answer<()> {
     let store = &cluster.store;
-    let (now, latest) = store.snapshot(p.kind.kind, p.ns);
+    let (now, latest) = store.snapshot(p.kind.id, p.ns);
     let mut known: BTreeSet<String> = now.iter().filter(|o| wanted(p, r, o)).map(|o| uid(o).to_string()).collect();
     let mut out = c.stream(&[("Content-Type", "application/json")])?;
     let mut send = |what: &str, o: &Value| {
-        let object = if wants_table(r) && what != "BOOKMARK" { tables::table(p.kind, std::slice::from_ref(o), r.q("includeObject"), text(o, "/metadata/resourceVersion")) } else { o.clone() };
+        let object = if wants_table(r) && what != "BOOKMARK" { tables::table(p.kind, std::slice::from_ref(o), r.q("includeObject"), text(o, "/metadata/resourceVersion")) } else { p.kind.seen(o.clone()) };
         out.json(&json!({"type": what, "object": object}))
     };
     let mark = |version: u64, end: bool| {
@@ -272,7 +283,14 @@ fn body(r: &Request, c: &mut Conn) -> Answer<Value> {
 
 /// Campos com nome errado: recusa, avisa ou ignora, como pediram.
 fn typos(kind: &Kind, r: &Request, object: &Value) -> Answer<()> {
-    let schema::Wrong { unknown: found, misfit } = schema::check(kind.kind, object);
+    let schema::Wrong { unknown: found, misfit } = match kind.custom {
+        Some(custom) => {
+            let mut wrong = schema::check("ObjectMeta", &object["metadata"]);
+            wrong.unknown.extend(crd::settle(&custom.schema, &mut object.clone()));
+            wrong
+        }
+        None => schema::check(kind.kind, object),
+    };
     if let Some(why) = misfit {
         return Err(fail(400, "BadRequest", format!("{} in version \"{}\" cannot be handled as a {}: {why}", kind.kind, kind.version, kind.kind)));
     }
@@ -313,33 +331,62 @@ pub fn insert(cluster: &Cluster, kind: &'static Kind, mut object: Value, only_tr
     if kind.namespaced && !cluster.store.get("Namespace", "", &ns).is_some_and(|n| !leaving(&n)) {
         return Err(fail(404, "NotFound", format!("namespaces \"{ns}\" not found")));
     }
+    if kind.custom.is_some() && cluster.store.get(crd::CRD, "", kind.id).is_none_or(|d| leaving(&d)) {
+        return Err(fail(405, "MethodNotAllowed", "create not allowed while custom resource definition is terminating"));
+    }
     // O que está acontecendo quem diz é o cluster.
-    if kind.kind != "Node" {
+    if kind.id != "Node" && kind.custom.is_none_or(|c| c.status) {
         object.as_object_mut().map(|o| o.remove("status"));
     }
     for field in ["resourceVersion", "uid", "creationTimestamp", "deletionTimestamp", "managedFields", "generation", "selfLink"] {
         object["metadata"].as_object_mut().map(|m| m.remove(field));
     }
     admit::admit(kind, &mut object, None).map_err(|e| invalid(kind, &name, &e.0))?;
-    if kind.kind == "Service" {
+    if kind.id == "Service" {
         cluster.net.assign(&cluster.store, &mut object).map_err(|e| invalid(kind, &name, &e))?;
     }
-    if matches!(kind.kind, "Pod") && object["status"].is_null() {
+    if matches!(kind.id, "Pod") && object["status"].is_null() {
         object["status"] = json!({"phase": "Pending", "qosClass": super::pods::quality(&object)});
+    }
+    if kind.id == crd::CRD {
+        object["status"] = crd::status(&object);
     }
     if only_try {
         return Ok(object);
     }
-    cluster.store.create(kind, object).ok_or_else(|| fail(409, "AlreadyExists", format!("{} \"{name}\" already exists", kind.full_name())))
+    let made = cluster.store.create(kind, object);
+    if let Some(d) = made.as_ref().filter(|_| kind.id == crd::CRD) {
+        cluster.store.learn();
+        if crd::rules_ignored(&d["spec"]) {
+            cluster.event(d, "Warning", "RulesIgnored", "as regras x-kubernetes-validations (CEL) desta definição não são conferidas aqui; o resto dela é", "crd-controller", String::new());
+        }
+    }
+    made.ok_or_else(|| fail(409, "AlreadyExists", format!("{} \"{name}\" already exists", kind.full_name())))
 }
 
-fn scale_view(o: &Value) -> Value {
+/// Escreve em um caminho, criando o que falta. Diz se deu.
+pub fn put(o: &mut Value, path: &str, value: Value) -> bool {
+    let mut at = o;
+    for step in path.split('/').skip(1) {
+        if at.is_null() {
+            *at = json!({});
+        }
+        let Some(inside) = at.as_object_mut() else { return false };
+        at = inside.entry(step).or_insert(Value::Null);
+    }
+    *at = value;
+    true
+}
+
+pub fn scale_view(kind: &Kind, o: &Value) -> Value {
+    let usual = ["/spec/replicas", "/status/replicas", ""].map(String::from);
+    let [asked, ready, chosen] = kind.custom.and_then(|c| c.scale.as_ref()).unwrap_or(&usual);
     let labels = o["spec"]["selector"]["matchLabels"].as_object().into_iter().flatten().map(|(k, v)| format!("{k}={}", v.as_str().unwrap_or("")));
     let keep = ["name", "namespace", "uid", "resourceVersion", "creationTimestamp"];
     let meta: serde_json::Map<String, Value> = o["metadata"].as_object().into_iter().flatten().filter(|(k, _)| keep.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
     json!({
-        "kind": "Scale", "apiVersion": "autoscaling/v1", "metadata": meta, "spec": {"replicas": number(o, "/spec/replicas").unwrap_or(0)},
-        "status": {"replicas": number(o, "/status/replicas").unwrap_or(0), "selector": labels.collect::<Vec<_>>().join(",")},
+        "kind": "Scale", "apiVersion": "autoscaling/v1", "metadata": meta, "spec": {"replicas": number(o, asked).unwrap_or(0)},
+        "status": {"replicas": number(o, ready).unwrap_or(0), "selector": if chosen.is_empty() { labels.collect::<Vec<_>>().join(",") } else { text(o, chosen).into() }},
     })
 }
 
@@ -347,10 +394,13 @@ fn change(cluster: &Cluster, p: &Place, r: &Request, c: &mut Conn) -> Answer<()>
     let given = body(r, c)?;
     let how = if r.method == "PUT" { "put" } else { r.header("content-type").split(';').next().unwrap_or("").trim() };
     let applied = how.contains("apply-patch");
+    if how.contains("strategic-merge-patch") && p.kind.custom.is_some() {
+        return Err(fail(415, "UnsupportedMediaType", "the body of the request was in an unknown format - accepted media types include: application/json-patch+json, application/merge-patch+json, application/apply-patch+yaml"));
+    }
     if (applied || r.method == "PUT") && p.sub != "scale" {
         typos(p.kind, r, &given)?;
     }
-    if applied && p.sub.is_empty() && cluster.store.get(p.kind.kind, p.ns, p.name).is_none() {
+    if applied && p.sub.is_empty() && cluster.store.get(p.kind.id, p.ns, p.name).is_none() {
         let mut object = given;
         object["metadata"]["name"] = json!(p.name);
         if p.kind.namespaced {
@@ -360,26 +410,34 @@ fn change(cluster: &Cluster, p: &Place, r: &Request, c: &mut Conn) -> Answer<()>
         return show(cluster, p.kind, r, c, 201, made);
     }
     let mut dry = None;
-    let done = cluster.store.edit(p.kind.kind, p.ns, p.name, |object| {
+    let done = cluster.store.edit(p.kind.id, p.ns, p.name, |object| {
         let old = object.clone();
-        let mut new = if p.sub == "scale" { scale_view(&old) } else { old.clone() };
+        let mut new = if p.sub == "scale" { scale_view(p.kind, &old) } else { old.clone() };
         match how {
             "put" => new = given,
             "application/json-patch+json" => patch::steps(&mut new, &given).map_err(|e| invalid(p.kind, p.name, &e))?,
             "application/merge-patch+json" => patch::merge(&mut new, &given, false),
-            _ => patch::merge(&mut new, &given, true),
+            // Nos tipos ensinados, uma lista é sempre trocada inteira.
+            _ => patch::merge(&mut new, &given, p.kind.custom.is_none()),
         }
         if Store::stale(&new, &old) {
             return Err(fail(409, "Conflict", format!("Operation cannot be fulfilled on {} \"{}\": the object has been modified; please apply your changes to the latest version and try again", p.kind.full_name(), p.name)));
         }
         match p.sub {
             "status" => object["status"] = new["status"].take(),
-            "scale" => object["spec"]["replicas"] = new["spec"]["replicas"].take(),
+            "scale" => {
+                let wanted = new["spec"]["replicas"].take();
+                if wanted.as_u64().is_none() {
+                    return Err(invalid(p.kind, p.name, "spec.replicas: Invalid value: must be greater than or equal to 0"));
+                }
+                put(object, p.kind.custom.and_then(|c| c.scale.as_ref()).map_or("/spec/replicas", |s| &s[0]), wanted);
+            }
             _ => {
                 typos(p.kind, r, &new)?;
                 new["kind"] = old["kind"].clone();
                 new["apiVersion"] = old["apiVersion"].clone();
                 match old.get("status") {
+                    _ if p.kind.custom.is_some_and(|c| !c.status) => {}
                     Some(status) => new["status"] = status.clone(),
                     None => drop(new.as_object_mut().and_then(|n| n.remove("status"))),
                 }
@@ -396,7 +454,7 @@ fn change(cluster: &Cluster, p: &Place, r: &Request, c: &mut Conn) -> Answer<()>
         if !leaving(&old) {
             admit::admit(p.kind, object, Some(&old)).map_err(|e| invalid(p.kind, p.name, &e.0))?;
         }
-        if p.kind.kind == "Service" {
+        if p.kind.id == "Service" {
             for field in ["clusterIP", "clusterIPs"] {
                 if object["spec"][field].is_null() && object["spec"]["type"] != "ExternalName" {
                     object["spec"][field] = old["spec"][field].clone();
@@ -409,8 +467,11 @@ fn change(cluster: &Cluster, p: &Place, r: &Request, c: &mut Conn) -> Answer<()>
         }
         Ok(())
     })?;
+    if p.kind.id == crd::CRD {
+        cluster.store.learn();
+    }
     let done = dry.or(done).ok_or_else(|| missing(p.kind, p.name))?;
-    let done = if p.sub == "scale" { scale_view(&done) } else { done };
+    let done = if p.sub == "scale" { scale_view(p.kind, &done) } else { done };
     show(cluster, p.kind, r, c, 200, done)
 }
 
@@ -430,11 +491,11 @@ fn delete(cluster: &Cluster, p: &Place, r: &Request, c: &mut Conn) -> Answer<()>
     }
     let dry = r.some("dryRun").is_some() || options["dryRun"].as_array().is_some_and(|d| !d.is_empty());
     if !p.name.is_empty() {
-        let old = cluster.store.get(p.kind.kind, p.ns, p.name).ok_or_else(|| missing(p.kind, p.name))?;
+        let old = cluster.store.get(p.kind.id, p.ns, p.name).ok_or_else(|| missing(p.kind, p.name))?;
         let left = if dry { None } else { remove(cluster, p.kind, p.ns, p.name, &options)? };
         return Ok(c.json(200, &left.unwrap_or_else(|| success(p.kind, p.name, uid(&old))))?);
     }
-    let found = cluster.store.list(p.kind.kind, p.ns);
+    let found = cluster.store.list(p.kind.id, p.ns);
     for o in found.iter().filter(|o| wanted(p, r, o) && !dry) {
         remove(cluster, p.kind, space(o), name(o), &options)?;
     }
@@ -444,38 +505,39 @@ fn delete(cluster: &Cluster, p: &Place, r: &Request, c: &mut Conn) -> Answer<()>
 /// Apaga. Devolve o objeto se ele ainda precisa de um tempo para sair.
 pub fn remove(cluster: &Cluster, kind: &'static Kind, ns: &str, name: &str, options: &Value) -> Answer<Option<Value>> {
     let store = &cluster.store;
-    let Some(old) = store.get(kind.kind, ns, name) else { return Err(missing(kind, name)) };
+    let Some(old) = store.get(kind.id, ns, name) else { return Err(missing(kind, name)) };
     let wanted_uid = text(options, "/preconditions/uid");
     if !wanted_uid.is_empty() && wanted_uid != uid(&old) {
         return Err(fail(409, "Conflict", format!("{} \"{name}\": the UID in the precondition does not match", kind.full_name())));
     }
-    if kind.kind == "Namespace" && matches!(name, "default" | "kube-system") {
+    if kind.id == "Namespace" && matches!(name, "default" | "kube-system") {
         return Err(fail(403, "Forbidden", format!("namespaces \"{name}\" is forbidden: this namespace may not be deleted")));
     }
     if options["propagationPolicy"] == "Orphan" || options["orphanDependents"] == true {
         for o in store.all().iter().filter(|o| super::store::list(o, "/metadata/ownerReferences").iter().any(|w| text(w, "/uid") == uid(&old))) {
-            store.change(text(o, "/kind"), space(o), self::name(o), |o| {
+            let Some(kind) = kinds::of_object(o) else { continue };
+            store.change(kind.id, space(o), self::name(o), |o| {
                 o["metadata"]["ownerReferences"].as_array_mut().into_iter().for_each(|l| l.retain(|w| text(w, "/uid") != uid(&old)));
             });
         }
     }
-    let waits = matches!(kind.kind, "Pod" | "Namespace") || !super::store::list(&old, "/metadata/finalizers").is_empty();
+    let waits = matches!(kind.id, "Pod" | "Namespace") || !super::store::list(&old, "/metadata/finalizers").is_empty();
     if !waits {
-        store.remove(kind.kind, ns, name);
+        store.remove(kind.id, ns, name);
         return Ok(None);
     }
     let own = number(&old, "/spec/terminationGracePeriodSeconds").unwrap_or(30);
     let grace = number(options, "/gracePeriodSeconds").unwrap_or(own).max(0);
-    let left = store.change(kind.kind, ns, name, |o| {
+    let left = store.change(kind.id, ns, name, |o| {
         let meta = &mut o["metadata"];
         if meta["deletionTimestamp"].is_null() {
             meta["deletionTimestamp"] = json!(super::store::now());
         }
         // Dá para encurtar a espera, não para aumentar.
-        if kind.kind == "Pod" {
+        if kind.id == "Pod" {
             meta["deletionGracePeriodSeconds"] = json!(grace.min(meta["deletionGracePeriodSeconds"].as_i64().unwrap_or(grace)));
         }
-        if kind.kind == "Namespace" {
+        if kind.id == "Namespace" {
             o["status"]["phase"] = json!("Terminating");
         }
     });

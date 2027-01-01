@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::api::{insert, remove};
+use super::crd::{self, CRD};
 use super::kinds;
 use super::selector::matches;
 use super::store::{leaving, list, name, now, number, space, text, uid};
@@ -25,6 +26,7 @@ pub fn run(c: &Arc<Cluster>) {
         let before = c.store.version();
         namespaces(c);
         orphans(c);
+        definitions(c);
         claims(c);
         for d in c.store.list("Deployment", "").iter().filter(|d| !leaving(d)) {
             deployment(c, d);
@@ -575,7 +577,7 @@ fn namespaces(c: &Cluster) {
         }
         let inside: Vec<Value> = c.store.all().into_iter().filter(|o| space(o) == title).collect();
         for o in inside.iter().filter(|o| !leaving(o)) {
-            let _ = remove(c, kinds::of(text(o, "/kind")), title, name(o), &json!({}));
+            let _ = kinds::of_object(o).map(|k| remove(c, k, title, name(o), &json!({})));
         }
         if inside.is_empty() {
             c.store.remove("Namespace", "", title);
@@ -590,7 +592,19 @@ fn orphans(c: &Cluster) {
     for o in all.iter().filter(|o| !leaving(o)) {
         let owners = list(o, "/metadata/ownerReferences");
         if !owners.is_empty() && !owners.iter().any(|w| alive.contains(text(w, "/uid"))) {
-            let _ = remove(c, kinds::of(text(o, "/kind")), space(o), name(o), &json!({}));
+            let _ = kinds::of_object(o).map(|k| remove(c, k, space(o), name(o), &json!({})));
+        }
+    }
+}
+
+/// Os tipos ensinados: um que sai leva os objetos dele.
+fn definitions(c: &Cluster) {
+    for d in c.store.list(CRD, "") {
+        if !leaving(&d) {
+            set_status(c, &d, crd::status(&d));
+        } else if crd::empty(c, &d) {
+            c.store.change(CRD, "", name(&d), |o| o["metadata"]["finalizers"] = json!([]));
+            c.store.learn();
         }
     }
 }
